@@ -2,6 +2,7 @@ const shopify = require('../config/shopify');
 
 /**
  * Express middleware to verify Shopify webhook signatures using the official Shopify API
+ * Details: https://shopify.dev/docs/apps/build/webhooks/subscribe/https
  */
 async function webhookAuthMiddleware(req, res, next) {
   try {
