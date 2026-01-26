@@ -47,9 +47,8 @@ This project provides a seamless integration between Shopify and Typesense, enab
 ## Usage
 Once the application is running, it will automatically sync products from Shopify to Typesense. Any changes made to products in Shopify will be reflected in Typesense in real-time.
 
-## Instantsearch.js Integration
-To integrate with Instantsearch.js, use the following configuration:
-
+## Shopify InstantSearch.js Integration
+To update your Shopify theme to use Typesense with InstantSearch.js, follow these steps:
 1. **Click Themes in your Shopify admin.**
 
    ![Shopify Sidebar](images/sidebar.png)
