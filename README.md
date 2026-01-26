@@ -1,12 +1,12 @@
 ## Typesense and Shopify Integration
 
-This project provides a seamless integration between Shopify and Typesense, enabling efficient synchronization of product data for enhanced search capabilities.
+This project integrates Shopify with Typesense to synchronize product data and enable fast, relevant search functionality.
 
 ## Features
-- Sync Shopify products to Typesense in real-time
-- Handle product creation, updates, and deletions via Shopify webhooks
-- Initial bulk sync of existing products
-- Easy configuration through environment variables
+- Real-time synchronization of Shopify products to Typesense
+- Webhook-based handling of product creation, updates, and deletions
+- Initial bulk synchronization of existing products
+- Configuration via environment variables
 
 ## Prerequisites
 - Node.js (v20 or higher)
@@ -42,8 +42,6 @@ This project provides a seamless integration between Shopify and Typesense, enab
    ```bash
     node shopify-typesense-app.js
     ```
-6. **Set Up Webhooks in Shopify**
-    Ensure that the webhooks for product creation, updates, and deletions are set up in your Shopify store to point to your server's endpoints.
 ## Usage
 Once the application is running, it will automatically sync products from Shopify to Typesense. Any changes made to products in Shopify will be reflected in Typesense in real-time.
 
