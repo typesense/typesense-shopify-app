@@ -1,0 +1,218 @@
+<section class="typesense-search">
+<div class="typesense-search-section">
+  <div class="typesense-container">
+    
+    <!-- Search box -->
+    <div class="ts-searchbox-wrapper">
+      <div id="searchbox"></div>
+    </div>
+    
+    <!-- Main content -->
+    <div class="ts-content-wrapper">
+      
+      <!-- Filters sidebar -->
+      <aside class="ts-filters">
+        <div class="ts-filter-section">
+          <h3 class="ts-filter-title">Vendor</h3>
+          <div id="vendor-filter"></div>
+        </div>
+        
+        <div class="ts-filter-section">
+          <h3 class="ts-filter-title">Product Type</h3>
+          <div id="product-type-filter"></div>
+        </div>
+        
+        <div class="ts-filter-section">
+          <h3 class="ts-filter-title">Tags</h3>
+          <div id="tags-filter"></div>
+        </div>
+      </aside>
+      
+      <!-- Hits container -->
+      <div class="ts-hits-container">
+        <!-- Stats and sort -->
+        <div class="ts-controls">
+          <div id="stats"></div>
+          <div id="sort-by"></div>
+        </div>
+        
+        <!-- Hits grid -->
+        <div id="hits"></div>
+      </div>
+      
+    </div>
+    
+    <!-- Pagination -->
+    <div class="ts-pagination-wrapper">
+      <div id="pagination"></div>
+    </div>
+    
+  </div>
+</div>
+
+</section>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+
+  // Initialize Typesense adapter
+  const typesenseInstantsearchAdapter = new TypesenseInstantSearchAdapter({
+    server: {
+      apiKey: TYPESENSE_API_KEY, // Use search-only API key
+      nodes: [{
+        host: TYPESENSE_HOST,
+        port: TYPESENSE_PORT,
+        protocol: TYPESENSE_PROTOCOL
+      }]
+    },
+    additionalSearchParameters: {
+      query_by: 'title,body_html,vendor,product_type,tags',
+      query_by_weights: '4,2,1,1,2',
+      num_typos: 2,
+      typo_tokens_threshold: 1
+    }
+  });
+
+  // Initialize InstantSearch
+  const search = instantsearch({
+    indexName: 'products',
+    searchClient: typesenseInstantsearchAdapter.searchClient,
+    routing: true
+  });
+
+  // Add widgets
+  search.addWidgets([
+    
+    // Search box
+    instantsearch.widgets.searchBox({
+      container: '#searchbox',
+      placeholder: 'Search for products...',
+      showReset: true,
+      showSubmit: true,
+      showLoadingIndicator: true
+    }),
+    
+    // Stats
+    instantsearch.widgets.stats({
+      container: '#stats',
+      templates: {
+        text(data, { html }) {
+          let count = '';
+          if (data.hasManyResults) {
+            count += `${data.nbHits} results`;
+          } else if (data.hasOneResult) {
+            count += `1 result`;
+          } else {
+            count += `no result`;
+          }
+          return html`<span>${count} found in ${data.processingTimeMS}ms</span>`;
+        }
+      }
+    }),
+    
+    // Sort by
+    instantsearch.widgets.sortBy({
+      container: '#sort-by',
+      items: [
+        { label: 'Relevance', value: 'products' },
+        { label: 'Price: Low to High', value: 'products/sort/price:asc' },
+        { label: 'Price: High to Low', value: 'products/sort/price:desc' },
+        { label: 'Newest', value: 'products/sort/created_at:desc' }
+      ]
+    }),
+    
+    // Vendor filter
+    instantsearch.widgets.refinementList({
+      container: '#vendor-filter',
+      attribute: 'vendor',
+      limit: 8,
+      showMore: true,
+      showMoreLimit: 20
+    }),
+    
+    // Product type filter
+    instantsearch.widgets.refinementList({
+      container: '#product-type-filter',
+      attribute: 'product_type',
+      limit: 8,
+      showMore: true,
+      showMoreLimit: 20
+    }),
+
+    // Tags filter
+    instantsearch.widgets.refinementList({
+      container: '#tags-filter',
+      attribute: 'tags',
+      limit: 8,
+      showMore: true,
+      showMoreLimit: 20
+    }),
+
+    
+    // Hits
+    instantsearch.widgets.hits({
+      container: '#hits',
+      templates: {
+        item(hit, { html, components }) {
+          // Get first variant image or placeholder
+          const imageUrl = hit.image;
+          
+          // Build product URL
+          const productUrl = `/products/${hit.handle || hit.id}`;
+          
+          // Format price
+          const price = hit.price ? `$${parseFloat(hit.price).toFixed(2)}` : 'N/A';
+          const comparePrice = hit.price_max > hit.price ? `$${parseFloat(hit.price_max).toFixed(2)}` : null;
+          
+          return html`
+            <div class="ts-hit-card">
+              <img 
+                src="${imageUrl}" 
+                alt="${hit.title}"
+                class="ts-hit-image"
+                loading="lazy"
+              />
+              <div class="ts-hit-content">
+                ${hit.vendor ? html`<div class="ts-hit-vendor">${hit.vendor}</div>` : ''}
+                <h3 class="ts-hit-title">
+                  ${components.Highlight({ attribute: 'title', hit })}
+                </h3>
+                <div class="ts-hit-price-wrapper">
+                  <span class="ts-hit-price">${price}</span>
+                  ${comparePrice ? html`<span class="ts-hit-compare-price">${comparePrice}</span>` : ''}
+                </div>
+                <a href="${productUrl}" class="ts-hit-link">View Product</a>
+              </div>
+            </div>
+          `;
+        },
+        empty(results, { html }) {
+          return html`
+            <div class="ais-Hits--empty">
+              <p>No products found for <strong>"${results.query}"</strong>.</p>
+              <p>Try different keywords or check your filters.</p>
+            </div>
+          `;
+        }
+      },
+      cssClasses: {
+        list: 'ais-Hits-list',
+        item: 'ais-Hits-item'
+      }
+    }),
+    
+    // Pagination
+    instantsearch.widgets.pagination({
+      container: '#pagination',
+      padding: 2,
+      showFirst: false,
+      showLast: false
+    })
+    
+  ]);
+
+  // Start search
+  search.start();
+  
+});
+</script>

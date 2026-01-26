@@ -1,0 +1,89 @@
+## Typesense and Shopify Integration
+
+This project provides a seamless integration between Shopify and Typesense, enabling efficient synchronization of product data for enhanced search capabilities.
+
+## Features
+- Sync Shopify products to Typesense in real-time
+- Handle product creation, updates, and deletions via Shopify webhooks
+- Initial bulk sync of existing products
+- Easy configuration through environment variables
+
+## Prerequisites
+- Node.js (v20 or higher)
+- A Shopify store
+- A Shopify private app with API access
+- A Typesense server instance
+  
+## Setup Instructions
+1. **Clone the Repository**
+   ```bash
+   git clone https://github.com/typesense/typesense-shopify-app.git
+   cd typesense-shopify-app
+   ```
+
+2. **Install Dependencies**
+   ```bash
+    npm install
+    ```
+3. **Configure Environment Variables**
+4. **Create a `.env` file in the root directory and add the following variables:**
+   ```env
+   SHOPIFY_CLIENT_ID=<your-shopify-client-id>
+   SHOPIFY_CLIENT_SECRET=<your-shopify-client-secret>
+   SHOPIFY_SHOP_NAME=<your-shop-name>
+   SHOPIFY_HOST_NAME=<your-shopify-host-name>
+   TYPESENSE_HOST=<your-typesense-host>
+   TYPESENSE_PORT=<your-typesense-port>
+   TYPESENSE_PROTOCOL=<your-typesense-protocol>
+   TYPESENSE_API_KEY=<your-typesense-api-key>
+   HOST_URL=<your-host-url>
+   ```
+5. **Run the Application**
+   ```bash
+    node shopify-typesense-app.js
+    ```
+6. **Set Up Webhooks in Shopify**
+    Ensure that the webhooks for product creation, updates, and deletions are set up in your Shopify store to point to your server's endpoints.
+## Usage
+Once the application is running, it will automatically sync products from Shopify to Typesense. Any changes made to products in Shopify will be reflected in Typesense in real-time.
+
+## Instantsearch.js Integration
+To integrate with Instantsearch.js, use the following configuration:
+
+1. **Click Themes in your Shopify admin.**
+   ![alt text](sidebar.png)
+2. **Click three dots next to your current theme and select Edit code.**
+   ![alt text](edit_code.png)
+3. **Create a new snippet named `typesense-search.liquid` in the Sections folder.**
+4. **Copy the content of `components/typesense-search.liquid` into the new snippet.**
+5. **Update the environment variables in the snippet as needed.**
+6. **Edit the `search.json` file in the `templates` folder to include the new snippet:**
+   ```json
+   {
+       "sections": {
+           "main": {
+               "type": "typesense-search",
+               "settings": {}
+           }
+       },
+       "order": [
+           "main"
+       ]
+   }
+   ```
+7. **Add the following to `theme.liquid` in the layout folder before the closing `</head>` tag:**
+   ```html
+    <!-- InstantSearch -->
+    <script src="https://cdn.jsdelivr.net/npm/instantsearch.js@4"></script>
+
+    <!-- Typesense Adapter -->
+    <script src="https://cdn.jsdelivr.net/npm/typesense-instantsearch-adapter@2/dist/typesense-instantsearch-adapter.min.js"></script>
+
+    <!-- InstantSearch CSS -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/instantsearch.css@7/themes/satellite-min.css"
+    />
+   ```
+8. **Copy the CSS styles from `components/typesense.css` into your theme's `base.css` file or design on your own.**
+9. **Save all changes and go to your store's search page (`/search` path of your store) to see the Typesense-powered search in action.**
