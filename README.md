@@ -1,20 +1,25 @@
-## Typesense and Shopify Integration
+# Typesense and Shopify Integration
 
 This project integrates Shopify with Typesense to synchronize product data and enable fast, relevant search functionality.
 
 ## Features
+
 - Real-time synchronization of Shopify products to Typesense
 - Webhook-based handling of product creation, updates, and deletions
 - Initial bulk synchronization of existing products
+- Automatic token refresh for Shopify API authentication
+- Webhook signature verification for security
 - Configuration via environment variables
 
 ## Prerequisites
+
 - Node.js (v20 or higher)
 - A Shopify store
 - A Shopify private app with API access
 - A Typesense server instance
-  
+
 ## Setup Instructions
+
 1. **Clone the Repository**
    ```bash
    git clone https://github.com/typesense/typesense-shopify-app.git
@@ -23,10 +28,12 @@ This project integrates Shopify with Typesense to synchronize product data and e
 
 2. **Install Dependencies**
    ```bash
-    npm install
-    ```
+   npm install
+   ```
+
 3. **Configure Environment Variables**
-4. **Create a `.env` file in the root directory and add the following variables:**
+
+   Create a `.env` file in the root directory and add the following variables:
    ```env
    SHOPIFY_CLIENT_ID=<your-shopify-client-id>
    SHOPIFY_CLIENT_SECRET=<your-shopify-client-secret>
@@ -34,16 +41,42 @@ This project integrates Shopify with Typesense to synchronize product data and e
    SHOPIFY_HOST_NAME=<your-shopify-host-name>
    TYPESENSE_HOST=<your-typesense-host>
    TYPESENSE_PORT=<your-typesense-port>
-   TYPESENSE_PROTOCOL=<your-typesense-protocol>
+   TYPESENSE_PROTOCOL=<your-typesense-protocol> (http or https)
    TYPESENSE_API_KEY=<your-typesense-api-key>
    HOST_URL=<your-host-url>
+   PORT=3000
    ```
-5. **Run the Application**
+
+4. **Run the Application**
    ```bash
-    node shopify-typesense-app.js
-    ```
+   # Production
+   npm start
+
+   # Development (with auto-reload)
+   npm run dev
+   ```
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/` | Health check and token status |
+| POST | `/sync/products` | Sync all products from Shopify |
+| POST | `/initialize` | Re-initialize Typesense collections |
+| POST | `/token/refresh` | Manually refresh access token |
+| POST | `/webhooks/register` | Manually register webhooks |
+| POST | `/webhooks/shopify` | Webhook endpoint for Shopify events |
+
 ## Usage
-Once the application is running, it will automatically sync products from Shopify to Typesense. Any changes made to products in Shopify will be reflected in Typesense in real-time.
+
+Once the application is running, it will automatically:
+
+1. Obtain an access token from Shopify
+2. Initialize Typesense collections
+3. Sync all existing products from Shopify to Typesense
+4. Register webhooks for real-time updates
+
+Any changes made to products in Shopify will be reflected in Typesense in real-time via webhooks.
 
 ## Shopify InstantSearch.js Integration
 To update your Shopify theme to use Typesense with InstantSearch.js, follow these steps:

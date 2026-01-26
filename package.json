@@ -1,10 +1,11 @@
 {
   "name": "shopify-typesense-integration",
   "version": "1.0.0",
-  "description": "",
-  "main": "shopify-typesense-sync.js",
+  "description": "Shopify to Typesense product sync integration",
+  "main": "src/index.js",
   "scripts": {
-    "start": "node shopify-typesense-sync.js"
+    "start": "node src/index.js",
+    "dev": "nodemon src/index.js"
   },
   "keywords": [],
   "author": "",
