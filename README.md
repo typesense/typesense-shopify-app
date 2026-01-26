@@ -51,9 +51,9 @@ Once the application is running, it will automatically sync products from Shopif
 To integrate with Instantsearch.js, use the following configuration:
 
 1. **Click Themes in your Shopify admin.**
-   ![alt text](sidebar.png)
+   ![Shopify Sidebar](images/sidebar.png)
 2. **Click three dots next to your current theme and select Edit code.**
-   ![alt text](edit_code.png)
+   ![Edit Code](images/edit_code.png)
 3. **Create a new snippet named `typesense-search.liquid` in the Sections folder.**
 4. **Copy the content of `components/typesense-search.liquid` into the new snippet.**
 5. **Update the environment variables in the snippet as needed.**
