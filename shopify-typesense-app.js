@@ -209,8 +209,7 @@ async function registerWebhooks() {
 // Routes
 app.get('/', (req, res) => {
   res.json({
-    message: 'Shopify to Typesense Sync API (Products Only)',
-    authentication: 'Using Client Credentials Grant (OAuth 2.0)',
+    message: 'Shopify Typesense App',
     tokenStatus: {
       cached: !!cachedToken,
       expiresAt: tokenExpiry ? new Date(tokenExpiry).toISOString() : null
