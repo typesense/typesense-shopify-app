@@ -3,6 +3,7 @@ const productSchema = {
   enable_nested_fields: true,
   fields: [
     { name: 'id', type: 'string' },
+    { name: 'handle', type: 'string', optional: true },
     { name: 'title', type: 'string' },
     { name: 'body_html', type: 'string', optional: true },
     { name: 'vendor', type: 'string', facet: true },
@@ -24,6 +25,7 @@ const productSchema = {
 function transformProduct(product) {
   return {
     id: product.id.toString(),
+    handle: product.handle || '',
     title: product.title || '',
     body_html: product.body_html || '',
     vendor: product.vendor || '',

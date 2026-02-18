@@ -32,7 +32,7 @@ async function getAccessToken() {
     cachedToken = response.data.access_token;
     tokenExpiry = Date.now() + (response.data.expires_in * 1000);
     
-    console.log('Access token obtained, expires in:', response.data.expires_in, 'seconds');
+    console.log('Access token obtained');
     return cachedToken;
   } catch (error) {
     console.error('Failed to get access token:', error.response?.data || error.message);
