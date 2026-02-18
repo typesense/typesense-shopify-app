@@ -2,7 +2,6 @@ const productSchema = {
   name: 'products',
   enable_nested_fields: true,
   fields: [
-    { name: 'id', type: 'string' },
     { name: 'handle', type: 'string', optional: true },
     { name: 'title', type: 'string' },
     { name: 'body_html', type: 'string', optional: true },
