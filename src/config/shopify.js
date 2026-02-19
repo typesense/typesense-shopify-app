@@ -6,7 +6,7 @@ const shopify = shopifyApi({
   apiKey: process.env.SHOPIFY_CLIENT_ID,
   apiSecretKey: process.env.SHOPIFY_CLIENT_SECRET,
   scopes: ['read_products', 'write_products'],
-  hostName: process.env.SHOPIFY_HOST_NAME,
+  hostName: process.env.SHOPIFY_STORE_URL,
   apiVersion: ApiVersion.January26,
   isEmbeddedApp: false,
   restResources,

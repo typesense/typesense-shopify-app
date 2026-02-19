@@ -16,7 +16,7 @@ async function getAccessToken() {
 
   try {
     const response = await axios.post(
-      `https://${process.env.SHOPIFY_SHOP_NAME}/admin/oauth/access_token`,
+      `https://${process.env.SHOPIFY_STORE_URL}/admin/oauth/access_token`,
       new URLSearchParams({
         grant_type: 'client_credentials',
         client_id: process.env.SHOPIFY_CLIENT_ID,
@@ -47,7 +47,7 @@ async function getAccessToken() {
 async function createSession() {
   const accessToken = await getAccessToken();
   return {
-    shop: process.env.SHOPIFY_SHOP_NAME,
+    shop: process.env.SHOPIFY_STORE_URL,
     accessToken: accessToken
   };
 }
