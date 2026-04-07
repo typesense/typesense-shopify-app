@@ -20,14 +20,27 @@ async function registerWebhooks() {
 
     // First, get existing webhooks to avoid duplicates
     const existingWebhooks = await client.get({ path: 'webhooks' });
-    const existingTopics = existingWebhooks.body.webhooks.map(w => w.topic);
+    const existingByTopic = new Map(
+      existingWebhooks.body.webhooks.map((webhook) => [webhook.topic, webhook])
+    );
 
     for (const webhook of webhooks) {
-      if (existingTopics.includes(webhook.topic)) {
+      const existingWebhook = existingByTopic.get(webhook.topic);
+
+      if (existingWebhook && existingWebhook.address === webhook.address) {
         console.log(`Webhook already exists: ${webhook.topic}`);
         continue;
       }
-      
+
+      if (existingWebhook) {
+        await client.put({
+          path: `webhooks/${existingWebhook.id}`,
+          data: { webhook }
+        });
+        console.log(`Updated: ${webhook.topic}`);
+        continue;
+      }
+
       await client.post({
         path: 'webhooks',
         data: { webhook }

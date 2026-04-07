@@ -2,6 +2,7 @@ const express = require('express');
 const { getTokenStatus, forceRefreshToken } = require('../services/auth');
 const { initializeCollections, syncProducts, upsertProduct, deleteProduct } = require('../services/products');
 const { registerWebhooks } = require('../services/webhooks');
+const { adminAuthMiddleware } = require('../middleware/adminAuth');
 const { webhookAuthMiddleware } = require('../middleware/webhookAuth');
 
 const router = express.Router();
@@ -10,7 +11,6 @@ const router = express.Router();
 router.get('/', (req, res) => {
   res.json({
     message: 'Shopify Typesense App',
-    tokenStatus: getTokenStatus(),
     endpoints: {
       'POST /sync/products': 'Sync all products',
       'POST /initialize': 'Re-initialize Typesense collections',
@@ -21,7 +21,7 @@ router.get('/', (req, res) => {
 });
 
 // Token refresh endpoint
-router.post('/token/refresh', async (req, res) => {
+router.post('/token/refresh', adminAuthMiddleware, async (req, res) => {
   try {
     await forceRefreshToken();
     const status = getTokenStatus();
@@ -37,7 +37,7 @@ router.post('/token/refresh', async (req, res) => {
 });
 
 // Initialize Typesense collections
-router.post('/initialize', async (req, res) => {
+router.post('/initialize', adminAuthMiddleware, async (req, res) => {
   try {
     await initializeCollections();
     res.json({ success: true, message: 'Collections initialized' });
@@ -47,7 +47,7 @@ router.post('/initialize', async (req, res) => {
 });
 
 // Sync all products
-router.post('/sync/products', async (req, res) => {
+router.post('/sync/products', adminAuthMiddleware, async (req, res) => {
   try {
     const result = await syncProducts();
     res.json({ success: true, ...result });
@@ -58,7 +58,7 @@ router.post('/sync/products', async (req, res) => {
 });
 
 // Register webhooks
-router.post('/webhooks/register', async (req, res) => {
+router.post('/webhooks/register', adminAuthMiddleware, async (req, res) => {
   try {
     const result = await registerWebhooks();
     res.json(result);
@@ -84,6 +84,11 @@ router.post('/webhooks/shopify', webhookAuthMiddleware, async (req, res) => {
       await upsertProduct(product);
       console.log(`Product ${topic === 'products/create' ? 'created' : 'updated'}: ${product.id}`);
     } else if (topic === 'products/delete') {
+      if (!product || !product.id) {
+        console.error('Invalid delete payload received');
+        return res.status(400).json({ error: 'Invalid product data' });
+      }
+
       await deleteProduct(product.id);
       console.log(`Product deleted: ${product.id}`);
     }

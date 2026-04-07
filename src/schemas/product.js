@@ -21,15 +21,41 @@ const productSchema = {
 /**
  * Transform a Shopify product to a Typesense document
  */
+function normalizeTags(tags, productId) {
+  if (!tags) {
+    return [];
+  }
+
+  if (Array.isArray(tags)) {
+    return tags.map((tag) => String(tag).trim()).filter(Boolean);
+  }
+
+  if (typeof tags === 'string') {
+    return tags.split(',').map((tag) => tag.trim()).filter(Boolean);
+  }
+
+  throw new Error(`Unsupported tags format for product ${productId || 'unknown'}`);
+}
+
+function normalizeTimestamp(value, fieldName, productId) {
+  const timestamp = new Date(value).getTime();
+
+  if (Number.isNaN(timestamp)) {
+    throw new Error(`Product ${productId || 'unknown'} is missing a valid ${fieldName} timestamp`);
+  }
+
+  return timestamp;
+}
+
 function transformProduct(product) {
-  return {
+  const document = {
     id: product.id.toString(),
     handle: product.handle || '',
     title: product.title || '',
     body_html: product.body_html || '',
     vendor: product.vendor || '',
     product_type: product.product_type || '',
-    tags: product.tags ? product.tags.split(',').map(t => t.trim()) : [],
+    tags: normalizeTags(product.tags, product.id),
     variants: product.variants?.map(variant => ({
       ...variant,
       id: variant.id ? variant.id.toString() : null,
@@ -39,10 +65,15 @@ function transformProduct(product) {
     price: product.variants && product.variants.length > 0 
       ? parseFloat(product.variants[0].price) 
       : 0,
-    created_at: new Date(product.created_at).getTime(),
-    updated_at: new Date(product.updated_at).getTime(),
-    image: product.image ? product.image.src : ''
+    created_at: normalizeTimestamp(product.created_at, 'created_at', product.id),
+    updated_at: normalizeTimestamp(product.updated_at, 'updated_at', product.id)
   };
+
+  if (product.image?.src) {
+    document.image = product.image.src;
+  }
+
+  return document;
 }
 
 module.exports = {

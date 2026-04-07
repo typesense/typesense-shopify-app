@@ -2,6 +2,16 @@
 
 Real-time product synchronization between Shopify and Typesense, with a pre-built search theme based on Dawn.
 
+## Search UI Preview
+
+### Header Search Bar + Autocomplete
+
+![Typesense header search autocomplete preview](images/search-bar.svg)
+
+### Search Results Page
+
+![Typesense search results page preview](images/search-results-page.svg)
+
 ## What's Included
 
 - **Sync App** (`src/`): Node.js backend that keeps your Typesense index in sync with Shopify products via webhooks
@@ -44,6 +54,7 @@ TYPESENSE_HOST=<your-typesense-cluster>
 TYPESENSE_PORT=443
 TYPESENSE_PROTOCOL=https
 TYPESENSE_API_KEY=<your-typesense-admin-api-key>
+ADMIN_API_KEY=<shared-secret-for-admin-endpoints>
 HOST_URL=<your-public-url-for-webhooks>
 PORT=3000
 ```
@@ -83,6 +94,21 @@ Click **Import theme** and  **Upload zip file** and upload the zip
 - Visit `/search` on your store, you should see the Typesense-powered search page with product grid and sidebar filters
 - Type in the header search bar, autocomplete results should appear
 - Create/edit a product in Shopify, it should appear in search within seconds
+
+### 4. Run Automated Tests
+
+```bash
+npm test
+```
+
+This repository now includes automated tests for:
+
+- token caching and refresh behavior
+- product transformation and bulk sync pagination
+- webhook authentication and payload validation
+- Express route behavior for sync and webhook ingestion
+
+Protected admin endpoints (`POST /sync/products`, `POST /initialize`, `POST /token/refresh`, and `POST /webhooks/register`) require `ADMIN_API_KEY` and an `X-Admin-API-Key` header.
 
 ---
 
@@ -172,3 +198,44 @@ Go to **Typesense** tab under **Theme Settings** for your theme and fill in deta
 | POST | `/webhooks/shopify` | Webhook receiver for Shopify events |
 
 ---
+
+## Production Deployment Recommendations
+
+The sync app is stateless, so the simplest production setup is to deploy it as a small Node.js web service and point Shopify webhooks at a stable HTTPS URL.
+
+### Recommended runtime
+
+- Deploy on a managed Node platform such as Render, Fly.io, Railway, or a container service like AWS ECS / Cloud Run
+- Run at least one always-on instance so Shopify webhooks are accepted immediately
+- Use Node.js 20 to match the local prerequisites and GitHub Actions runtime
+
+### Environment and secrets
+
+- Store all `.env` values as platform-managed secrets, never commit them
+- Use a Typesense **admin** key only in the backend service
+- Use a separate Typesense **search-only** key in the Shopify theme settings
+- Set `ADMIN_API_KEY` and send it as `X-Admin-API-Key` when calling admin endpoints
+- Set `HOST_URL` to the final public HTTPS domain for the deployed app before registering webhooks
+
+### Webhook reliability
+
+- Ensure `/webhooks/shopify` is publicly reachable over HTTPS
+- Keep request body handling unchanged for that route so Shopify signature validation continues to work
+- After each production deploy, run `POST /webhooks/register` once if your webhook URL changed
+
+### Scaling and operations
+
+- Add platform health checks against `GET /`
+- Capture stdout/stderr logs so webhook failures and sync errors are visible
+- If you run multiple replicas, keep the app stateless and avoid writing local files
+- Consider a scheduled call to `POST /sync/products` as a backstop in case Shopify webhook delivery is delayed
+
+### Deployment checklist
+
+1. Provision a public HTTPS service and set the environment variables.
+2. Deploy the app and confirm `GET /` returns a healthy JSON response.
+3. Trigger `POST /initialize` once for a new Typesense cluster.
+4. Trigger `POST /sync/products` for the initial backfill if startup sync is disabled or fails.
+5. Trigger `POST /webhooks/register` and verify the registered webhook URL matches `HOST_URL`.
+6. Publish the Shopify theme and add the Typesense search-only credentials in theme settings.
+
