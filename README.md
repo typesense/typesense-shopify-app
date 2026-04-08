@@ -6,11 +6,11 @@ Real-time product synchronization between Shopify and Typesense, with a pre-buil
 
 ### Header Search Bar + Autocomplete
 
-![Typesense header search autocomplete preview](images/search-bar.png)
+<img src="images/search-bar.png" alt="Typesense header search autocomplete preview" width="800">
 
 ### Search Results Page
 
-![Typesense search results page preview](images/search-results-page.png)
+<img src="images/search-results-page.png" alt="Typesense search results page preview" width="800">
 
 ## What's Included
 
@@ -44,6 +44,15 @@ cd typesense-shopify-app
 npm install
 ```
 
+Create a Shopify app and copy the credentials this project expects:
+
+1. Open the [Shopify Dev Dashboard](https://dev.shopify.com/) and create an app from **Apps** -> **Create app** -> **Start from Dev Dashboard**.
+2. In the app's **Versions** tab, create a version, keep the default app URL if you don't have one yet, choose a Webhooks API version, and add at least the `read_products` and `write_products` Admin API scopes used by this app. Then release the version.
+3. In the app's **Home** tab, click **Install app** and install it on the Shopify store you want to sync.
+4. In the app's **Settings** tab, copy the **Client ID** and **Client secret**. Use those values for `SHOPIFY_CLIENT_ID` and `SHOPIFY_CLIENT_SECRET` in your `.env` file.
+5. Set `SHOPIFY_STORE_URL` to the store's `.myshopify.com` domain, for example `example-store.myshopify.com`.
+
+
 Create a `.env` file:
 
 ```env
@@ -60,6 +69,7 @@ PORT=3000
 ```
 
 > **Note:** `TYPESENSE_API_KEY` here is your **admin** API key (used server-side for indexing). The theme uses a separate **search-only** key.
+> **Note:** Shopify access tokens issued from these client credentials expire after 24 hours. This app caches the token and refreshes it automatically.
 
 Start the app:
 
@@ -95,23 +105,6 @@ Click **Import theme** and  **Upload zip file** and upload the zip
 - Type in the header search bar, autocomplete results should appear
 - Create/edit a product in Shopify, it should appear in search within seconds
 
-### 4. Run Automated Tests
-
-```bash
-npm test
-```
-
-This repository now includes automated tests for:
-
-- token caching and refresh behavior
-- product transformation and bulk sync pagination
-- webhook authentication and payload validation
-- Express route behavior for sync and webhook ingestion
-
-Protected admin endpoints (`POST /sync/products`, `POST /initialize`, `POST /token/refresh`, and `POST /webhooks/register`) require `ADMIN_API_KEY` and an `X-Admin-API-Key` header.
-
----
-
 ## Manual Theme Integration (Existing Theme)
 
 If you'd rather add Typesense search to your existing theme instead of using the bundled theme:
@@ -129,6 +122,8 @@ Add before the closing `</head>` tag:
   window.typesenseConfig = {
     apiKey: {{ settings.typesense_api_key | json }},
     host: {{ settings.typesense_host | json }},
+    port: {{ settings.typesense_port | default: '443' | json }},
+    protocol: {{ settings.typesense_protocol | default: 'https' | json }},
     collection: {{ settings.typesense_collection | default: 'products' | json }}
   };
 </script>
@@ -158,24 +153,48 @@ Add the following to `config/settings_schema.json` inside the settings array:
 
 ```json
 {
-  "name": "Typesense Search",
+  "name": "Typesense",
   "settings": [
+    {
+      "type": "header",
+      "content": "Typesense Search Configuration"
+    },
+    {
+      "type": "paragraph",
+      "content": "Enter your Typesense search-only API key, host, protocol, and port. Never use an admin API key here."
+    },
     {
       "type": "text",
       "id": "typesense_api_key",
-      "label": "Typesense Search API Key",
-      "info": "Your search-only API key. Never use your admin key here."
+      "label": "Search-only API Key",
+      "info": "Your Typesense search-only API key."
     },
     {
       "type": "text",
       "id": "typesense_host",
-      "label": "Typesense Host"
+      "label": "Host",
+      "info": "e.g. xyz.a1.typesense.net"
+    },
+    {
+      "type": "text",
+      "id": "typesense_protocol",
+      "label": "Protocol",
+      "default": "https",
+      "info": "Use https for Typesense Cloud or your HTTPS endpoint, or http for a self-hosted instance."
+    },
+    {
+      "type": "text",
+      "id": "typesense_port",
+      "label": "Port",
+      "default": "443",
+      "info": "Use 443 for HTTPS or your self-hosted Typesense port, such as 8108."
     },
     {
       "type": "text",
       "id": "typesense_collection",
-      "label": "Typesense Collection Name",
-      "default": "products"
+      "label": "Collection Name",
+      "default": "products",
+      "info": "The Typesense collection to search."
     }
   ]
 }
@@ -238,4 +257,3 @@ The sync app is stateless, so the simplest production setup is to deploy it as a
 4. Trigger `POST /sync/products` for the initial backfill if startup sync is disabled or fails.
 5. Trigger `POST /webhooks/register` and verify the registered webhook URL matches `HOST_URL`.
 6. Publish the Shopify theme and add the Typesense search-only credentials in theme settings.
-
