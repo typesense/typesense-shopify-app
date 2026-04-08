@@ -39,7 +39,7 @@ test('webhookAuthMiddleware attaches validated webhook metadata and parsed JSON 
   });
 
   assert.equal(nextCalled, true);
-  assert.equal(req.webhookTopic, 'products/update');
+  assert.equal(req.webhookTopic, 'PRODUCTS_UPDATE');
   assert.equal(req.webhookDomain, 'example.myshopify.com');
   assert.deepEqual(req.parsedBody, { id: 42, title: 'Studio Headset Pro' });
 });

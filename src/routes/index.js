@@ -75,15 +75,15 @@ router.post('/webhooks/shopify', webhookAuthMiddleware, async (req, res) => {
   console.log(`Webhook received: ${topic} from ${req.webhookDomain}`);
   
   try {
-    if (topic === 'products/create' || topic === 'products/update') {
+    if (topic === 'PRODUCTS_CREATE' || topic === 'PRODUCTS_UPDATE') {
       if (!product || !product.id) {
         console.error('Invalid product data received');
         return res.status(400).json({ error: 'Invalid product data' });
       }
       
       await upsertProduct(product);
-      console.log(`Product ${topic === 'products/create' ? 'created' : 'updated'}: ${product.id}`);
-    } else if (topic === 'products/delete') {
+      console.log(`Product ${topic === 'PRODUCTS_CREATE' ? 'created' : 'updated'}: ${product.id}`);
+    } else if (topic === 'PRODUCTS_DELETE') {
       if (!product || !product.id) {
         console.error('Invalid delete payload received');
         return res.status(400).json({ error: 'Invalid product data' });

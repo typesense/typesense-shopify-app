@@ -85,7 +85,7 @@ function buildRouter(overrides = {}) {
           return res.status(overrides.webhookError.status).json({ error: overrides.webhookError.message });
         }
 
-        req.webhookTopic = overrides.webhookTopic || 'products/create';
+        req.webhookTopic = overrides.webhookTopic || 'PRODUCTS_CREATE';
         req.webhookDomain = 'example.myshopify.com';
         req.parsedBody = overrides.parsedBody || { id: 101, title: 'Wireless Headphones' };
         next();
@@ -219,33 +219,47 @@ test('POST /webhooks/register returns registration result', async () => {
 });
 
 test('POST /webhooks/shopify upserts product payloads for create and update topics', async () => {
-  const { router, upsertCalls } = buildRouter({
-    webhookTopic: 'products/update',
-    parsedBody: { id: 321, title: 'Noise Cancel Max' }
-  });
+  const cases = [
+    { topic: 'PRODUCTS_UPDATE', expectedTitle: 'Noise Cancel Max' },
+    { topic: 'PRODUCTS_CREATE', expectedTitle: 'Studio Speaker' }
+  ];
 
-  const { res } = await invokeRoute(router, 'post', '/webhooks/shopify');
+  for (const { topic, expectedTitle } of cases) {
+    const { router, upsertCalls, deleteCalls } = buildRouter({
+      webhookTopic: topic,
+      parsedBody: { id: 321, title: expectedTitle }
+    });
 
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.text, 'OK');
-  assert.deepEqual(upsertCalls, [{ id: 321, title: 'Noise Cancel Max' }]);
+    const { res } = await invokeRoute(router, 'post', '/webhooks/shopify');
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.text, 'OK');
+    assert.deepEqual(upsertCalls, [{ id: 321, title: expectedTitle }]);
+    assert.deepEqual(deleteCalls, []);
+  }
 });
 
 test('POST /webhooks/shopify deletes records for delete topics', async () => {
-  const { router, deleteCalls } = buildRouter({
-    webhookTopic: 'products/delete',
-    parsedBody: { id: 654 }
-  });
+  const cases = ['PRODUCTS_DELETE'];
 
-  const { res } = await invokeRoute(router, 'post', '/webhooks/shopify');
+  for (const topic of cases) {
+    const { router, upsertCalls, deleteCalls } = buildRouter({
+      webhookTopic: topic,
+      parsedBody: { id: 654 }
+    });
 
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(deleteCalls, [654]);
+    const { res } = await invokeRoute(router, 'post', '/webhooks/shopify');
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.text, 'OK');
+    assert.deepEqual(upsertCalls, []);
+    assert.deepEqual(deleteCalls, [654]);
+  }
 });
 
 test('POST /webhooks/shopify rejects delete payloads without a product id', async () => {
   const { router, deleteCalls } = buildRouter({
-    webhookTopic: 'products/delete',
+    webhookTopic: 'PRODUCTS_DELETE',
     parsedBody: {}
   });
 
@@ -258,7 +272,7 @@ test('POST /webhooks/shopify rejects delete payloads without a product id', asyn
 
 test('POST /webhooks/shopify rejects missing product payloads for create and update topics', async () => {
   const { router, upsertCalls } = buildRouter({
-    webhookTopic: 'products/create',
+    webhookTopic: 'PRODUCTS_CREATE',
     parsedBody: {}
   });
 
@@ -323,7 +337,7 @@ test('POST /webhooks/register returns 500 when webhook registration fails', asyn
 
 test('POST /webhooks/shopify returns 500 when product upsert fails', async () => {
   const { router } = buildRouter({
-    webhookTopic: 'products/update',
+    webhookTopic: 'PRODUCTS_UPDATE',
     parsedBody: { id: 777, title: 'Broken Product' },
     upsertProduct: async () => {
       throw new Error('Upsert failed');

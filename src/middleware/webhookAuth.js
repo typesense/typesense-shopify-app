@@ -1,5 +1,9 @@
 const shopify = require('../config/shopify');
 
+function normalizeWebhookTopic(topic) {
+  return String(topic || '').trim().replace(/\//g, '_').toUpperCase();
+}
+
 /**
  * Express middleware to verify Shopify webhook signatures using the official Shopify API
  * Details: https://shopify.dev/docs/apps/build/webhooks/subscribe/https
@@ -18,7 +22,7 @@ async function webhookAuthMiddleware(req, res, next) {
     }
 
     // Attach validated data to request
-    req.webhookTopic = topic;
+    req.webhookTopic = normalizeWebhookTopic(topic);
     req.webhookDomain = domain;
 
     // Parse the body and attach to request

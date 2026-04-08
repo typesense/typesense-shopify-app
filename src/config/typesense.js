@@ -7,7 +7,7 @@ const typesense = new Typesense.Client({
     protocol: process.env.TYPESENSE_PROTOCOL || 'https'
   }],
   apiKey: process.env.TYPESENSE_API_KEY,
-  connectionTimeoutSeconds: 2
+  connectionTimeoutSeconds: 10
 });
 
 module.exports = typesense;
