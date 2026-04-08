@@ -15,7 +15,7 @@ Real-time product synchronization between Shopify and Typesense, with an example
 ## What's Included
 
 - **Sync App** (`src/`): Node.js backend that keeps your Typesense index in sync with Shopify products via webhooks
-- **Search Theme** (`theme/typesense-dawn-theme.zip`): A ready-to-use Shopify theme (based on Dawn) with Typesense-powered search, including autocomplete and a full search results page with filters
+- **Search Theme** (`theme/typesense-dawn-theme.zip`): An example ready-to-use Shopify theme (based on Dawn) with Typesense-powered search, including autocomplete and a full search results page with filters
 
 ## Features
 
