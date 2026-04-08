@@ -3,6 +3,21 @@ const typesense = require('../config/typesense');
 const { productSchema, transformProduct } = require('../schemas/product');
 const { createSession } = require('./auth');
 
+function parseImportResults(importResults) {
+  if (Array.isArray(importResults)) {
+    return importResults;
+  }
+
+  if (typeof importResults === 'string') {
+    return importResults
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  }
+
+  return [];
+}
+
 /**
  * Initialize Typesense collections
  */
@@ -21,41 +36,56 @@ async function initializeCollections() {
  */
 async function syncProducts() {
   const session = await createSession();
-  let products = [];
+  let totalProducts = 0;
+  let syncedProducts = 0;
   let pageInfo;
+  let pageNumber = 0;
 
   console.log('Starting product sync...');
 
-  do {
-    const response = await shopify.rest.Product.all({
-      session,
-      limit: 250,
-      ...pageInfo?.nextPage?.query,
-    });
-
-    const batchProducts = response.data || [];
-    products = products.concat(batchProducts);
-    console.log(`Fetched ${batchProducts.length} products (total: ${products.length})`);
-    
-    pageInfo = response.pageInfo;
-  } while (pageInfo?.nextPage);
-
-  console.log(`Total products fetched: ${products.length}`);
-
-  // Transform and index products
-  const documents = products.map(transformProduct);
-
-  // Batch import to Typesense
   try {
-    await typesense.collections('products')
-      .documents()
-      .import(documents, { action: 'upsert' });
+    do {
+      pageNumber += 1;
+      const response = await shopify.rest.Product.all({
+        session,
+        limit: 250,
+        ...pageInfo?.nextPage?.query,
+      });
 
-    console.log(`Synced ${documents.length} products`);
-    return { synced: documents.length, total: products.length };
+      const batchProducts = response.data || [];
+      const documents = batchProducts.map(transformProduct);
+      totalProducts += batchProducts.length;
+
+      console.log(`Fetched ${batchProducts.length} products (total: ${totalProducts})`);
+
+      if (documents.length > 0) {
+        const importResults = await typesense.collections('products')
+          .documents()
+          .import(documents, { action: 'upsert' });
+        const parsedResults = parseImportResults(importResults);
+        const failedDocuments = parsedResults.filter((result) => result.success === false || result.error);
+
+        if (failedDocuments.length > 0) {
+          const firstError = failedDocuments[0].error || 'Unknown Typesense import error';
+          throw new Error(
+            `Typesense import failed for ${failedDocuments.length} of ${documents.length} documents on page ${pageNumber}: ${firstError}`
+          );
+        }
+
+        syncedProducts += documents.length;
+      }
+
+      pageInfo = response.pageInfo;
+    } while (pageInfo?.nextPage);
+
+    console.log(`Total products fetched: ${totalProducts}`);
+    console.log(`Synced ${syncedProducts} products`);
+    return { synced: syncedProducts, total: totalProducts };
   } catch (error) {
     console.error('Failed to sync products:', error.message);
-    throw new Error('Failed to sync products');
+    throw new Error(
+      `Failed to sync products after syncing ${syncedProducts} of ${totalProducts} fetched products across ${pageNumber} page(s): ${error.message}`
+    );
   }
 }
 
