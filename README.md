@@ -1,6 +1,6 @@
 # Typesense Shopify Integration
 
-Real-time product synchronization between Shopify and Typesense, with a pre-built search theme based on Dawn.
+Real-time product synchronization between Shopify and Typesense, with an example pre-built search theme based on Dawn.
 
 ## Search UI Preview
 
