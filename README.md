@@ -227,7 +227,7 @@ The sync app is stateless, so the simplest production setup is to deploy it as a
 
 - Deploy on a managed Node platform such as Render, Fly.io, Railway, or a container service like AWS ECS / Cloud Run
 - Run at least one always-on instance so Shopify webhooks are accepted immediately
-- Use Node.js 20 to match the local prerequisites and GitHub Actions runtime
+- Use Node.js 20 to match the local prerequisites
 
 ### Environment and secrets
 
