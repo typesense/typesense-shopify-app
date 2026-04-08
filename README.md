@@ -69,6 +69,7 @@ PORT=3000
 ```
 
 > **Note:** `TYPESENSE_API_KEY` here is your **admin** API key (used server-side for indexing). The theme uses a separate **search-only** key.
+
 > **Note:** Shopify access tokens issued from these client credentials expire after 24 hours. This app caches the token and refreshes it automatically.
 
 Start the app:
