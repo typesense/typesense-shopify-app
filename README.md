@@ -6,11 +6,11 @@ Real-time product synchronization between Shopify and Typesense, with a pre-buil
 
 ### Header Search Bar + Autocomplete
 
-![Typesense header search autocomplete preview](images/search-bar.svg)
+![Typesense header search autocomplete preview](images/search-bar.png)
 
 ### Search Results Page
 
-![Typesense search results page preview](images/search-results-page.svg)
+![Typesense search results page preview](images/search-results-page.png)
 
 ## What's Included
 
