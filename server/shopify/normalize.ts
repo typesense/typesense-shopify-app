@@ -1,0 +1,503 @@
+import { Result } from "better-result";
+import { z } from "zod";
+import { Gid, gidKind, gidToId } from "../domain/ids";
+import { decode } from "../lib/decode";
+import type { DecodeFailed } from "../lib/errors";
+
+// selections shared by the bulk export and the nodes refetch, both paths must decode to the same shapes
+
+const publicationArg = (publicationRef: string) =>
+  `onlineStorePublished: publishedOnPublication(publicationId: ${publicationRef})`;
+
+export const productFields = (publicationRef: string) => `
+  id handle title descriptionHtml productType vendor tags status isGiftCard publishedAt templateSuffix createdAt updatedAt
+  ${publicationArg(publicationRef)}
+  options { name position values }
+  category { fullName }
+  featuredMedia { preview { image { url altText } } }`;
+
+export const VARIANT_FIELDS = `
+  id title sku barcode price compareAtPrice position taxable availableForSale createdAt updatedAt inventoryQuantity inventoryPolicy
+  selectedOptions { name value }
+  inventoryItem { id tracked requiresShipping measurement { weight { value unit } } }`;
+
+export const MEDIA_IMAGE_FIELDS = `id ... on MediaImage { image { url altText } }`;
+
+export const COLLECTION_REF_FIELDS = `id handle`;
+
+export const collectionFields = (publicationRef: string) => `
+  id handle title descriptionHtml templateSuffix updatedAt sortOrder
+  image { url altText }
+  productsCount { count }
+  ${publicationArg(publicationRef)}`;
+
+export const REFETCH_VARIANTS_PAGE = 100;
+
+// refetch pages media, bulk returns all of it, both keep the same number of images
+export const MAX_IMAGES = 20;
+
+export const productsBulkQuery = (publicationId: string) => `{
+  products {
+    edges {
+      node {
+        ${productFields(JSON.stringify(publicationId))}
+        variants { edges { node { ${VARIANT_FIELDS} media { edges { node { ${MEDIA_IMAGE_FIELDS} } } } } } }
+        media { edges { node { ${MEDIA_IMAGE_FIELDS} } } }
+        collections { edges { node { ${COLLECTION_REF_FIELDS} } } }
+      }
+    }
+  }
+}`;
+
+export const collectionsBulkQuery = (publicationId: string) => `{
+  collections { edges { node { ${collectionFields(JSON.stringify(publicationId))} } } }
+}`;
+
+export const productIdsBulkQuery = `{
+  products(query: "status:active") { edges { node { id } } }
+}`;
+
+export const ProductsRefetchQuery = `#graphql
+  query typesenseProductsRefetch($ids: [ID!]!, $publicationId: ID!) {
+    nodes(ids: $ids) {
+      ... on Product {
+        ${productFields("$publicationId")}
+        variants(first: ${REFETCH_VARIANTS_PAGE}) {
+          pageInfo { hasNextPage endCursor }
+          nodes { ${VARIANT_FIELDS} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
+        }
+        media(first: ${MAX_IMAGES}) { nodes { ${MEDIA_IMAGE_FIELDS} } }
+        collections(first: 250) { pageInfo { hasNextPage endCursor } nodes { ${COLLECTION_REF_FIELDS} } }
+      }
+    }
+  }`;
+
+export const ProductVariantsPageQuery = `#graphql
+  query typesenseProductVariantsPage($id: ID!, $after: String) {
+    product(id: $id) {
+      variants(first: 250, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ${VARIANT_FIELDS} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
+      }
+    }
+  }`;
+
+export const ProductCollectionsPageQuery = `#graphql
+  query typesenseProductCollectionsPage($id: ID!, $after: String) {
+    product(id: $id) {
+      collections(first: 250, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ${COLLECTION_REF_FIELDS} }
+      }
+    }
+  }`;
+
+export const CollectionsRefetchQuery = `#graphql
+  query typesenseCollectionsRefetch($ids: [ID!]!, $publicationId: ID!) {
+    nodes(ids: $ids) {
+      ... on Collection { ${collectionFields("$publicationId")} }
+    }
+  }`;
+
+// ---- wire shapes
+
+const Image = z.object({ url: z.string(), altText: z.string().nullable().optional() });
+
+export const MediaNode = z.object({
+  id: Gid.optional(),
+  image: Image.nullable().optional(),
+});
+export type MediaNode = z.infer<typeof MediaNode>;
+
+export const ProductStatus = z.enum(["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]);
+export type ProductStatus = z.infer<typeof ProductStatus>;
+
+export const ProductNode = z.object({
+  id: Gid,
+  handle: z.string(),
+  title: z.string(),
+  descriptionHtml: z.string(),
+  productType: z.string(),
+  vendor: z.string(),
+  tags: z.array(z.string()),
+  status: ProductStatus,
+  isGiftCard: z.boolean(),
+  publishedAt: z.string().nullable(),
+  templateSuffix: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  onlineStorePublished: z.boolean(),
+  options: z.array(z.object({ name: z.string(), position: z.number(), values: z.array(z.string()) })),
+  category: z.object({ fullName: z.string() }).nullable(),
+  featuredMedia: z.object({ preview: z.object({ image: Image.nullable() }).nullable() }).nullable(),
+});
+export type ProductNode = z.infer<typeof ProductNode>;
+
+export const WeightUnit = z.enum(["GRAMS", "KILOGRAMS", "OUNCES", "POUNDS"]);
+export type WeightUnit = z.infer<typeof WeightUnit>;
+
+export const VariantNode = z.object({
+  id: Gid,
+  title: z.string(),
+  sku: z.string().nullable(),
+  barcode: z.string().nullable(),
+  price: z.string(),
+  compareAtPrice: z.string().nullable(),
+  position: z.number(),
+  taxable: z.boolean(),
+  availableForSale: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  inventoryQuantity: z.number().nullable(),
+  inventoryPolicy: z.enum(["DENY", "CONTINUE"]),
+  selectedOptions: z.array(z.object({ name: z.string(), value: z.string() })),
+  inventoryItem: z.object({
+    id: Gid,
+    tracked: z.boolean(),
+    requiresShipping: z.boolean(),
+    measurement: z
+      .object({
+        weight: z.object({ value: z.number(), unit: WeightUnit }).nullable(),
+      })
+      .nullable(),
+  }),
+});
+export type VariantNode = z.infer<typeof VariantNode>;
+
+export const CollectionRef = z.object({ id: Gid, handle: z.string() });
+export type CollectionRef = z.infer<typeof CollectionRef>;
+
+const PageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+
+export const RefetchVariant = VariantNode.extend({
+  media: z.object({ nodes: z.array(MediaNode) }),
+});
+export type RefetchVariant = z.infer<typeof RefetchVariant>;
+
+export const VariantsPage = z.object({ pageInfo: PageInfo, nodes: z.array(RefetchVariant) });
+export type VariantsPage = z.infer<typeof VariantsPage>;
+
+export const CollectionsPage = z.object({ pageInfo: PageInfo, nodes: z.array(CollectionRef) });
+export type CollectionsPage = z.infer<typeof CollectionsPage>;
+
+export const RefetchProduct = ProductNode.extend({
+  variants: VariantsPage,
+  media: z.object({ nodes: z.array(MediaNode) }),
+  collections: CollectionsPage,
+});
+export type RefetchProduct = z.infer<typeof RefetchProduct>;
+
+// a node of another type comes back as {}, only an object with an id is decoded, and strictly
+export const ProductsRefetchResult = z.object({ nodes: z.array(z.unknown()) });
+
+export const ProductVariantsPageResult = z.object({
+  product: z.object({ variants: VariantsPage }).nullable(),
+});
+
+export const ProductCollectionsPageResult = z.object({
+  product: z.object({ collections: CollectionsPage }).nullable(),
+});
+
+export const CollectionNode = z.object({
+  id: Gid,
+  handle: z.string(),
+  title: z.string(),
+  descriptionHtml: z.string(),
+  templateSuffix: z.string().nullable(),
+  updatedAt: z.string(),
+  sortOrder: z.string(),
+  image: Image.nullable(),
+  productsCount: z.object({ count: z.number() }).nullable(),
+  onlineStorePublished: z.boolean(),
+});
+export type CollectionNode = z.infer<typeof CollectionNode>;
+
+export const CollectionsRefetchResult = z.object({ nodes: z.array(z.unknown()) });
+
+// ---- normalized inputs
+
+export interface MetafieldValue {
+  readonly namespace: string;
+  readonly key: string;
+  readonly type: string;
+  readonly value: string;
+}
+
+export interface ImageInput {
+  readonly url: string;
+  readonly altText: string | null;
+}
+
+export interface VariantInput {
+  readonly id: string;
+  readonly title: string;
+  readonly sku: string | null;
+  readonly barcode: string | null;
+  readonly price: number;
+  readonly compareAtPrice: number | null;
+  readonly position: number;
+  readonly selectedOptions: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly inventoryQuantity: number;
+  readonly inventoryPolicy: "DENY" | "CONTINUE";
+  readonly inventoryItem: {
+    readonly id: string;
+    readonly tracked: boolean;
+    readonly requiresShipping: boolean;
+    readonly measurement: { readonly weight: { readonly value: number; readonly unit: WeightUnit } } | null;
+  };
+  readonly taxable: boolean;
+  readonly image: { readonly url: string } | null;
+  readonly availableForSale: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
+  readonly inventoryLevels: ReadonlyArray<{ readonly locationId: string; readonly available: number }>;
+}
+
+export interface ProductCollectionInput {
+  readonly id: string;
+  readonly handle: string;
+  readonly position: number | null;
+}
+
+export interface ProductInput {
+  readonly id: string;
+  readonly handle: string;
+  readonly title: string;
+  readonly descriptionHtml: string;
+  readonly productType: string;
+  readonly vendor: string;
+  readonly tags: ReadonlyArray<string>;
+  readonly status: ProductStatus;
+  readonly isGiftCard: boolean;
+  readonly publishedAt: string | null;
+  readonly onlineStorePublished: boolean;
+  readonly templateSuffix: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly options: ReadonlyArray<{
+    readonly name: string;
+    readonly position: number;
+    readonly values: ReadonlyArray<string>;
+  }>;
+  readonly category: { readonly fullName: string; readonly ancestors: ReadonlyArray<string> } | null;
+  readonly featuredImage: ImageInput | null;
+  readonly images: ReadonlyArray<{ readonly id: string; readonly url: string; readonly altText: string | null }>;
+  readonly variants: ReadonlyArray<VariantInput>;
+  readonly collections: ReadonlyArray<ProductCollectionInput>;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
+  readonly translations: { readonly [locale: string]: Readonly<Record<string, unknown>> };
+  readonly contextualPricing: { readonly [key: string]: unknown };
+}
+
+export interface CollectionInput {
+  readonly id: string;
+  readonly handle: string;
+  readonly title: string;
+  readonly descriptionHtml: string;
+  readonly image: ImageInput | null;
+  readonly productsCount: number;
+  readonly templateSuffix: string | null;
+  readonly updatedAt: string;
+  readonly onlineStorePublished: boolean;
+  readonly sortOrder: string;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
+}
+
+// ---- product assembly, the common point of both producers
+
+export interface RawVariant {
+  readonly node: VariantNode;
+  readonly media: ReadonlyArray<MediaNode>;
+}
+
+export interface RawProduct {
+  readonly node: ProductNode;
+  readonly variants: ReadonlyArray<RawVariant>;
+  readonly media: ReadonlyArray<MediaNode>;
+  readonly collections: ReadonlyArray<CollectionRef>;
+}
+
+const money = (value: string | null): number | null => {
+  if (value === null) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const imageOf = (media: MediaNode): ImageInput | null =>
+  media.image === undefined || media.image === null
+    ? null
+    : { url: media.image.url, altText: media.image.altText ?? null };
+
+const categoryOf = (category: ProductNode["category"]): ProductInput["category"] => {
+  if (category === null) {
+    return null;
+  }
+  const parts = category.fullName
+    .split(" > ")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  return { fullName: category.fullName, ancestors: parts.slice(0, -1) };
+};
+
+const normalizeVariant = (raw: RawVariant): VariantInput => {
+  const v = raw.node;
+  const image = raw.media.map(imageOf).find((i) => i !== null) ?? null;
+  const weight = v.inventoryItem.measurement?.weight ?? null;
+  return {
+    id: gidToId(v.id),
+    title: v.title,
+    sku: v.sku === null || v.sku === "" ? null : v.sku,
+    barcode: v.barcode === null || v.barcode === "" ? null : v.barcode,
+    price: money(v.price) ?? 0,
+    compareAtPrice: money(v.compareAtPrice),
+    position: v.position,
+    selectedOptions: v.selectedOptions.map((o) => ({ name: o.name, value: o.value })),
+    inventoryQuantity: v.inventoryQuantity ?? 0,
+    inventoryPolicy: v.inventoryPolicy,
+    inventoryItem: {
+      id: gidToId(v.inventoryItem.id),
+      tracked: v.inventoryItem.tracked,
+      requiresShipping: v.inventoryItem.requiresShipping,
+      measurement: weight === null ? null : { weight: { value: weight.value, unit: weight.unit } },
+    },
+    taxable: v.taxable,
+    image: image === null ? null : { url: image.url },
+    availableForSale: v.availableForSale,
+    createdAt: v.createdAt,
+    updatedAt: v.updatedAt,
+    metafields: [],
+    inventoryLevels: [],
+  };
+};
+
+export const normalizeProduct = (raw: RawProduct): ProductInput => {
+  const p = raw.node;
+  const images = raw.media.slice(0, MAX_IMAGES).flatMap((m) => {
+    const image = imageOf(m);
+    return image === null || m.id === undefined ? [] : [{ id: gidToId(m.id), url: image.url, altText: image.altText }];
+  });
+  const featured = p.featuredMedia?.preview?.image ?? null;
+  return {
+    id: gidToId(p.id),
+    handle: p.handle,
+    title: p.title,
+    descriptionHtml: p.descriptionHtml,
+    productType: p.productType,
+    vendor: p.vendor,
+    tags: [...p.tags],
+    status: p.status,
+    isGiftCard: p.isGiftCard,
+    publishedAt: p.publishedAt,
+    onlineStorePublished: p.onlineStorePublished,
+    templateSuffix: p.templateSuffix === "" ? null : p.templateSuffix,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    options: p.options.map((o) => ({ name: o.name, position: o.position, values: [...o.values] })),
+    category: categoryOf(p.category),
+    featuredImage: featured === null ? null : { url: featured.url, altText: featured.altText ?? null },
+    images,
+    variants: raw.variants.map(normalizeVariant).toSorted((a, b) => a.position - b.position),
+    collections: raw.collections.map((c) => ({ id: gidToId(c.id), handle: c.handle, position: null })),
+    metafields: [],
+    translations: {},
+    contextualPricing: {},
+  };
+};
+
+export const rawFromRefetch = (
+  product: RefetchProduct,
+  extra: {
+    readonly variants?: ReadonlyArray<RefetchVariant>;
+    readonly collections?: ReadonlyArray<CollectionRef>;
+  } = {},
+): RawProduct => {
+  const { variants, media, collections, ...node } = product;
+  return {
+    node,
+    variants: [...variants.nodes, ...(extra.variants ?? [])].map(({ media: variantMedia, ...v }) => ({
+      node: v,
+      media: variantMedia.nodes,
+    })),
+    media: media.nodes,
+    collections: [...collections.nodes, ...(extra.collections ?? [])],
+  };
+};
+
+const hasId = (node: unknown): boolean => typeof node === "object" && node !== null && "id" in node;
+
+// ok(null) for a deleted id or a node of another type, a malformed node is an error
+export const refetchedProduct = (node: unknown): Result<RefetchProduct | null, DecodeFailed> =>
+  hasId(node) ? decode(RefetchProduct, node, "refetched product") : Result.ok(null);
+
+export const refetchedCollection = (node: unknown): Result<CollectionNode | null, DecodeFailed> =>
+  hasId(node) ? decode(CollectionNode, node, "refetched collection") : Result.ok(null);
+
+// bulk lines arrive ungrouped, children are matched to their parent through __parentId
+
+export interface BulkLine {
+  readonly id: string | null;
+  readonly parentId: string | null;
+  readonly data: unknown;
+}
+
+// the product decodes first, then the first child that fails in line order is the error
+export const rawFromBulk = (parent: BulkLine, descendants: ReadonlyArray<BulkLine>): Result<RawProduct, DecodeFailed> =>
+  decode(ProductNode, parent.data, "bulk product").andThen((node) => {
+    const variantNodes: Array<VariantNode> = [];
+    const variantMedia = new Map<string, Array<MediaNode>>();
+    const media: Array<MediaNode> = [];
+    const collections: Array<CollectionRef> = [];
+    const add = (line: BulkLine): Result<void, DecodeFailed> => {
+      const kind = line.id === null ? null : gidKind(line.id);
+      const parentKind = line.parentId === null ? null : gidKind(line.parentId);
+      if (kind === "ProductVariant") {
+        return decode(VariantNode, line.data, "bulk variant").map((v) => void variantNodes.push(v));
+      }
+      if (kind === "Collection") {
+        return decode(CollectionRef, line.data, "bulk product collection").map((c) => void collections.push(c));
+      }
+      if (parentKind === "ProductVariant" && line.parentId !== null) {
+        const list = variantMedia.get(line.parentId) ?? [];
+        variantMedia.set(line.parentId, list);
+        return decode(MediaNode, line.data, "bulk variant media").map((m) => void list.push(m));
+      }
+      if (parentKind === "Product") {
+        return decode(MediaNode, line.data, "bulk product media").map((m) => void media.push(m));
+      }
+      return Result.ok(undefined);
+    };
+    for (const line of descendants) {
+      const added = add(line);
+      if (added.isErr()) {
+        return Result.err(added.error);
+      }
+    }
+    const variants = variantNodes.map((v) => ({ node: v, media: variantMedia.get(v.id) ?? [] }));
+    return Result.ok({ node, variants, media, collections });
+  });
+
+export const decodeBulkCollection = (line: BulkLine): Result<CollectionNode, DecodeFailed> =>
+  decode(CollectionNode, line.data, "bulk collection");
+
+export const normalizeCollection = (c: CollectionNode): CollectionInput => ({
+  id: gidToId(c.id),
+  handle: c.handle,
+  title: c.title,
+  descriptionHtml: c.descriptionHtml,
+  image: c.image === null ? null : { url: c.image.url, altText: c.image.altText ?? null },
+  productsCount: c.productsCount?.count ?? 0,
+  templateSuffix: c.templateSuffix === "" ? null : c.templateSuffix,
+  updatedAt: c.updatedAt,
+  onlineStorePublished: c.onlineStorePublished,
+  sortOrder: c.sortOrder,
+  metafields: [],
+});
+
+// manual collection positions are not part of either producer, they are stored separately and joined here
+export const withCollectionPositions = (input: ProductInput, positions: ReadonlyMap<string, number>): ProductInput => ({
+  ...input,
+  collections: input.collections.map((c) => ({ ...c, position: positions.get(c.id) ?? null })),
+});

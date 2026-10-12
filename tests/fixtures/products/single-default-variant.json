@@ -1,0 +1,105 @@
+{
+  "id": "gid://shopify/Product/1002",
+  "handle": "canvas-tote",
+  "title": "Canvas Tote",
+  "descriptionHtml": "<p>Warm &amp; <strong>dry</strong> jacket.</p>\n<ul><li>Waterproof</li><li>Breathable&nbsp;shell</li></ul><script>track()</script>",
+  "productType": "Jackets",
+  "vendor": "Summit",
+  "tags": [
+    "outdoor",
+    "winter"
+  ],
+  "status": "ACTIVE",
+  "isGiftCard": false,
+  "publishedAt": "2026-09-01T09:00:00Z",
+  "templateSuffix": null,
+  "createdAt": "2026-09-01T08:00:00Z",
+  "updatedAt": "2026-09-20T10:00:00Z",
+  "onlineStorePublished": true,
+  "options": [
+    {
+      "name": "Title",
+      "position": 1,
+      "values": [
+        "Default Title"
+      ]
+    }
+  ],
+  "category": null,
+  "featuredMedia": {
+    "preview": {
+      "image": {
+        "url": "https://cdn.example.com/jacket.jpg",
+        "altText": "Jacket"
+      }
+    }
+  },
+  "variants": {
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "gid://shopify/ProductVariant/2010",
+        "title": "Default Title",
+        "sku": "",
+        "barcode": null,
+        "price": "25.00",
+        "compareAtPrice": null,
+        "position": 10,
+        "taxable": true,
+        "availableForSale": true,
+        "createdAt": "2026-09-01T08:00:00Z",
+        "updatedAt": "2026-09-20T10:00:00Z",
+        "inventoryQuantity": 5,
+        "inventoryPolicy": "DENY",
+        "selectedOptions": [
+          {
+            "name": "Title",
+            "value": "Default Title"
+          }
+        ],
+        "inventoryItem": {
+          "id": "gid://shopify/InventoryItem/3010",
+          "tracked": true,
+          "requiresShipping": true,
+          "measurement": null
+        },
+        "media": {
+          "nodes": []
+        }
+      }
+    ]
+  },
+  "media": {
+    "nodes": [
+      {
+        "id": "gid://shopify/MediaImage/4001",
+        "image": {
+          "url": "https://cdn.example.com/jacket.jpg",
+          "altText": "Jacket"
+        }
+      },
+      {
+        "id": "gid://shopify/Video/4002"
+      }
+    ]
+  },
+  "collections": {
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": [
+      {
+        "id": "gid://shopify/Collection/501",
+        "handle": "winter"
+      },
+      {
+        "id": "gid://shopify/Collection/502",
+        "handle": "sale"
+      }
+    ]
+  }
+}
