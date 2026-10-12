@@ -1,0 +1,15 @@
+{
+  "shop": "your-store.myshopify.com",
+  "typesense": {
+    "nodes": [{ "host": "xxx.a1.typesense.net", "port": 443, "protocol": "https" }],
+    "connection_timeout_seconds": 10
+  },
+  "settings": {
+    "indexing": {
+      "collections": true,
+      "namedTags": false,
+      "ignoreTags": ["typesense-ignore", "algolia-ignore"]
+    }
+  },
+  "cleanup_on_uninstall": true
+}

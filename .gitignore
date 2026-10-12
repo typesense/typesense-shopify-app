@@ -1,0 +1,29 @@
+node_modules
+.DS_Store
+
+/.cache
+/build
+/.react-router
+
+.env
+.env.*
+!.env.example
+
+# local config, the example is tracked
+/typesense-shopify.json
+
+# app configs created by `shopify app config link`
+shopify.app.*.toml
+
+package-lock.json
+yarn.lock
+
+/extensions/*/dist
+/extensions/theme-app/assets/*
+!/extensions/theme-app/assets/.gitkeep
+
+.shopify/*
+.shopify.lock
+
+# timings written by the e2e tests
+/tests/e2e/.results.json

@@ -1,0 +1,85 @@
+# run `pnpm config:link` to create a config for your own app, then `pnpm config:use <name>`
+client_id = ""
+name = "Typesense Search"
+application_url = "https://example.com"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+
+[access_scopes]
+scopes = "read_products,read_inventory,read_publications"
+
+[auth]
+redirect_urls = [
+  "https://example.com/auth/callback",
+  "https://example.com/auth/shopify/callback",
+  "https://example.com/api/auth/callback",
+]
+
+[webhooks]
+api_version = "2026-07"
+
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled"]
+uri = "/webhooks/app-uninstalled"
+
+[[webhooks.subscriptions]]
+topics = ["app/scopes_update"]
+uri = "/webhooks/app-scopes_update"
+
+[[webhooks.subscriptions]]
+topics = ["shop/update"]
+uri = "/webhooks/shop-update"
+
+[[webhooks.subscriptions]]
+topics = ["products/create"]
+uri = "/webhooks/products-create"
+
+[[webhooks.subscriptions]]
+topics = ["products/update"]
+uri = "/webhooks/products-update"
+
+[[webhooks.subscriptions]]
+topics = ["products/delete"]
+uri = "/webhooks/products-delete"
+
+[[webhooks.subscriptions]]
+topics = ["collections/create"]
+uri = "/webhooks/collections-create"
+
+[[webhooks.subscriptions]]
+topics = ["collections/update"]
+uri = "/webhooks/collections-update"
+
+[[webhooks.subscriptions]]
+topics = ["collections/delete"]
+uri = "/webhooks/collections-delete"
+
+[[webhooks.subscriptions]]
+topics = ["inventory_levels/update"]
+uri = "/webhooks/inventory_levels-update"
+
+[[webhooks.subscriptions]]
+topics = ["variants/in_stock"]
+uri = "/webhooks/variants-in_stock"
+
+[[webhooks.subscriptions]]
+topics = ["variants/out_of_stock"]
+uri = "/webhooks/variants-out_of_stock"
+
+[[webhooks.subscriptions]]
+topics = ["bulk_operations/finish"]
+uri = "/webhooks/bulk_operations-finish"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request"]
+uri = "/webhooks/customers-data_request"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/redact"]
+uri = "/webhooks/customers-redact"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["shop/redact"]
+uri = "/webhooks/shop-redact"
