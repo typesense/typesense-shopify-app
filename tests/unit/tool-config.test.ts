@@ -1,0 +1,157 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inspect } from "node:util";
+import { describe, expect, it } from "vitest";
+import { loadToolConfig } from "@server/config/toolConfig";
+
+const example = readFileSync(join(import.meta.dirname, "../../typesense-shopify.example.json"), "utf8");
+
+const load = (contents: string | null, overrides: Record<string, string | undefined> = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "tool-config-"));
+  const path = join(dir, "config.json");
+  if (contents !== null) {
+    writeFileSync(path, contents);
+  }
+  return loadToolConfig({
+    CONFIG_PATH: path,
+    SHOPIFY_API_KEY: "client-id",
+    SHOPIFY_API_SECRET: "client-secret",
+    SHOPIFY_APP_URL: "https://tool.example.com",
+    TYPESENSE_ADMIN_API_KEY: "admin-key",
+    ...overrides,
+  });
+};
+
+const failureMessage = async (contents: string | null, overrides: Record<string, string | undefined> = {}) => {
+  const result = await load(contents, overrides);
+  return result.isErr() ? result.error.message : "";
+};
+
+const withExample = (patch: (value: Record<string, unknown>) => void) => {
+  const value: Record<string, unknown> = JSON.parse(example);
+  patch(value);
+  return JSON.stringify(value);
+};
+
+const withMode = (indexingMode: string) =>
+  withExample((value) => {
+    value.settings = { indexing: { indexingMode } };
+  });
+
+describe("tool config", () => {
+  it("loads the example file with env secrets", async () => {
+    const result = await load(example);
+    expect(result.isOk()).toBe(true);
+    if (!result.isOk()) return;
+    const config = result.value;
+    expect(config.shop).toBe("your-store.myshopify.com");
+    expect(config.nodes).toHaveLength(1);
+    expect(config.namespace).toBeUndefined();
+    expect(config.cleanupOnUninstall).toBe(true);
+    expect(config.seeds.indexing.ignoreTags).toEqual(["typesense-ignore", "algolia-ignore"]);
+    expect(config.logLevel).toBe("info");
+    expect(config.appUrl).toBe("https://tool.example.com");
+    expect(config.typesenseAdminApiKey.value()).toBe("admin-key");
+    expect(String(config.shopifyApiSecret)).not.toContain("client-secret");
+    expect(JSON.stringify(config)).not.toContain("client-secret");
+    expect(inspect(config)).not.toContain("client-secret");
+  });
+
+  it("applies defaults for optional keys", async () => {
+    const result = await load(
+      JSON.stringify({
+        shop: "a.myshopify.com",
+        typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }] },
+      }),
+    );
+    expect(result.isOk()).toBe(true);
+    if (!result.isOk()) return;
+    expect(result.value.seeds.indexing).toEqual({});
+    expect(result.value.cleanupOnUninstall).toBe(true);
+  });
+
+  it("names the offending keys", async () => {
+    const message = await failureMessage(
+      withExample((value) => {
+        value.shop = "your-store.com";
+        value.namespace = "Bad_NS";
+        value.namesapce = "typo";
+      }),
+    );
+    expect(message).toContain("invalid config file");
+    expect(message).toContain("shop: Expected a *.myshopify.com domain");
+    expect(message).toContain("namespace: ");
+    expect(message).toContain("namesapce");
+  });
+
+  it("rejects unknown keys at every level", async () => {
+    const message = await failureMessage(
+      withExample((value) => {
+        value.typesense = { nodes: [{ host: "localhost", port: 8108, protocol: "http", hots: "x" }] };
+        value.settings = { indexing: { namedTag: true, markets: { enabled: false, rows: [], extra: 1 } }, search: {} };
+      }),
+    );
+    expect(message).toContain("typesense.nodes.0: ");
+    expect(message).toContain("hots");
+    expect(message).toContain("settings.indexing: ");
+    expect(message).toContain("namedTag");
+    expect(message).toContain("settings.indexing.markets: ");
+    expect(message).toContain("extra");
+    expect(message).toContain('settings: Unrecognized key: "search"');
+  });
+
+  it("requires https on public hosts", async () => {
+    const node = (host: string, protocol: string) =>
+      withExample((value) => {
+        value.typesense = { nodes: [{ host, port: 8108, protocol }] };
+      });
+    expect(await failureMessage(node("search.example.com", "http"))).toContain(
+      "typesense.nodes.0: search.example.com must use https",
+    );
+    expect((await load(node("localhost", "http"))).isOk()).toBe(true);
+    expect((await load(node("10.0.0.5", "http"))).isOk()).toBe(true);
+    const nearest = withExample((value) => {
+      value.typesense = {
+        nodes: [{ host: "a.typesense.net", port: 443, protocol: "https" }],
+        nearest_node: { host: "b.example.com", port: 80, protocol: "http" },
+      };
+    });
+    expect(await failureMessage(nearest)).toContain("typesense.nearest_node: b.example.com must use https");
+  });
+
+  it("rejects product level indexing at start-up", async () => {
+    const message = await failureMessage(withMode("PRODUCT"));
+    expect(message).toContain("invalid config file");
+    expect(message).toContain("settings.indexing.indexingMode");
+    expect(message).toContain("not available yet");
+    const variant = await load(withMode("VARIANT"));
+    expect(variant.isOk() && variant.value.seeds.indexing.indexingMode).toBe("VARIANT");
+  });
+
+  it("rejects invalid json and missing files", async () => {
+    expect(await failureMessage("{ nope")).toContain("invalid config file");
+    expect(await failureMessage(null)).toContain("cannot read config file");
+  });
+
+  it("requires the secrets in the environment", async () => {
+    expect(await failureMessage(example, { TYPESENSE_ADMIN_API_KEY: undefined })).toContain(
+      "TYPESENSE_ADMIN_API_KEY: required",
+    );
+    expect(await failureMessage(example, { SHOPIFY_API_SECRET: "" })).toContain("SHOPIFY_API_SECRET: required");
+    expect(await failureMessage(example, { SHOPIFY_API_KEY: undefined, SHOPIFY_API_SECRET: undefined })).toContain(
+      "SHOPIFY_API_KEY: required; SHOPIFY_API_SECRET: required",
+    );
+  });
+
+  it("requires the public url of the tool", async () => {
+    expect(await failureMessage(example, { SHOPIFY_APP_URL: undefined })).toContain("SHOPIFY_APP_URL: required");
+    expect(await failureMessage(example, { SHOPIFY_APP_URL: "not a url" })).toContain("SHOPIFY_APP_URL: required");
+  });
+
+  it("reads the log level from the environment", async () => {
+    const debug = await load(example, { LOG_LEVEL: "debug" });
+    expect(debug.isOk() && debug.value.logLevel).toBe("debug");
+    expect(await failureMessage(example, { LOG_LEVEL: "loud" })).toContain("LOG_LEVEL");
+  });
+});

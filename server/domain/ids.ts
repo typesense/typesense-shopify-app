@@ -1,9 +1,8 @@
 import { z } from "zod";
 
-export const ShopDomain = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/)
-  .brand("ShopDomain");
+export const SHOP_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
+
+export const ShopDomain = z.string().regex(SHOP_DOMAIN_PATTERN).brand("ShopDomain");
 export type ShopDomain = z.infer<typeof ShopDomain>;
 
 export const NumericId = z
