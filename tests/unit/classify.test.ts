@@ -1,42 +1,60 @@
 import { describe, expect, it } from "vitest";
+import { ToolConfigError } from "@server/config/errors";
+import { DecodeFailed } from "@server/lib/errors";
+import { ShopifyAuthError, ShopifyGraphqlError } from "@server/shopify/errors";
+import { BuildInProgress } from "@server/state/errors";
 import { classify, describeError } from "@server/tasks/classify";
+import { TypesenseRequestError } from "@server/typesense/errors";
 
-// the area errors land with their modules, classify only reads _tag and retryable
-const tagged = (tag: string, props: { message?: string; retryable?: boolean } = {}) => ({ _tag: tag, ...props });
+const typesense = (status: number | null, message = "failed") =>
+  new TypesenseRequestError({ operation: "documents.import", status, message });
+
+const auth = (status: number | null, tokenRejected = false) =>
+  new ShopifyAuthError({ status, message: "rejected", tokenRejected });
 
 describe("task error classification", () => {
   it("discards a build that is already running", () => {
-    expect(classify(tagged("BuildInProgress"))).toBe("discard");
+    expect(classify(new BuildInProgress({ resource: "products", buildId: "1", message: "products 1" }))).toBe(
+      "discard",
+    );
   });
 
   it("fails on a response that does not decode, retrying would read the same shape", () => {
-    expect(classify(tagged("DecodeFailed"))).toBe("fail");
+    expect(classify(new DecodeFailed({ source: "x", issues: [], message: "invalid x" }))).toBe("fail");
+  });
+
+  it("fails on a config error", () => {
+    expect(classify(new ToolConfigError({ path: "config.json", message: "invalid config file" }))).toBe("fail");
   });
 
   it("retries transient typesense errors and fails on client errors", () => {
-    expect(classify(tagged("TypesenseRequestError", { retryable: true }))).toBe("retry");
-    expect(classify(tagged("TypesenseRequestError", { retryable: false }))).toBe("fail");
+    expect(classify(typesense(503, "Not Ready or Lagging"))).toBe("retry");
+    expect(classify(typesense(502))).toBe("retry");
+    expect(classify(typesense(null))).toBe("retry");
+    expect(classify(typesense(400))).toBe("fail");
+    expect(classify(typesense(404))).toBe("fail");
   });
 
   it("fails on rejected app credentials and retries a rejected token", () => {
-    expect(classify(tagged("ShopifyAuthError", { retryable: false }))).toBe("fail");
-    expect(classify(tagged("ShopifyAuthError", { retryable: true }))).toBe("retry");
+    expect(classify(auth(400))).toBe("fail");
+    expect(classify(auth(401))).toBe("fail");
+    expect(classify(auth(401, true))).toBe("retry");
+    expect(classify(auth(null))).toBe("retry");
+    expect(classify(auth(503))).toBe("retry");
   });
 
-  it("reads retryable from a getter", () => {
-    class Lagging {
-      readonly _tag = "TypesenseRequestError";
-      get retryable(): boolean {
-        return true;
-      }
-    }
-    expect(classify(new Lagging())).toBe("retry");
+  it("retries throttled and server side graphql errors and fails on the rest", () => {
+    expect(classify(new ShopifyGraphqlError({ status: 200, message: "Throttled", throttled: true }))).toBe("retry");
+    expect(classify(new ShopifyGraphqlError({ status: 500, message: "oops", throttled: false }))).toBe("retry");
+    expect(classify(new ShopifyGraphqlError({ status: 200, message: "bad field", throttled: false }))).toBe("fail");
   });
 
   it("retries unknown errors", () => {
     expect(classify(new Error("boom"))).toBe("retry");
     expect(describeError(new Error("boom"))).toBe("Error: boom");
-    expect(describeError(tagged("BuildInProgress"))).toBe("BuildInProgress");
-    expect(describeError(tagged("BuildInProgress", { message: "products 1" }))).toBe("BuildInProgress: products 1");
+    expect(describeError(new BuildInProgress({ resource: "products", buildId: "1", message: "products 1" }))).toBe(
+      "BuildInProgress: products 1",
+    );
+    expect(describeError({ _tag: "BuildInProgress" })).toBe("BuildInProgress");
   });
 });
