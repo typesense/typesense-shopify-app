@@ -26,6 +26,9 @@ importers:
       '@shopify/shopify-app-session-storage-memory':
         specifier: ^8.0.1
         version: 8.0.1(@shopify/shopify-api@15.0.1)(@shopify/shopify-app-session-storage@7.0.1(@shopify/shopify-api@15.0.1))
+      '@typesense-shopify/storefront-config':
+        specifier: workspace:*
+        version: link:packages/storefront-config
       better-result:
         specifier: ^3.0.1
         version: 3.0.1
@@ -90,6 +93,8 @@ importers:
       vitest:
         specifier: ^5.0.3
         version: 5.0.3(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/storefront-config: {}
 
 packages:
 
