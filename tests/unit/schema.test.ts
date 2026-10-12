@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { defaultIndexSettings } from "@server/domain/indexSettings";
+import { collectionsSchema } from "@server/sync/schema/content";
+import { schemaHash } from "@server/sync/schema/hash";
+import { productsSchema, titleField } from "@server/sync/schema/products";
+
+const settings = defaultIndexSettings;
+
+describe("products schema", () => {
+  it("declares the contract fields with recently_ordered_count as the default sort", () => {
+    const schema = productsSchema("s1_products__1", settings, { primaryLocale: "en" });
+    const names = schema.fields?.map((f) => f.name) ?? [];
+    expect(schema.default_sorting_field).toBe("recently_ordered_count");
+    expect(schema.enable_nested_fields).toBe(true);
+    for (const name of [
+      "named_tags.*",
+      "meta.*",
+      "options.*",
+      "locations_inventory.*",
+      "market_pricing.*",
+      "_bp.*",
+      "clids",
+      "collection_positions.*",
+      "popularity",
+      "fbt_ids",
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(names).not.toContain("embedding");
+    const byName = Object.fromEntries((schema.fields ?? []).map((f) => [f.name, f]));
+    expect(byName.recently_ordered_count).toEqual({ name: "recently_ordered_count", type: "int32" });
+    expect(byName.product_id?.facet).toBe(true);
+    expect(byName.vendor?.sort).toBe(true);
+    expect(byName.title).toMatchObject({ sort: true, stem: true, locale: "en" });
+  });
+
+  it("stems only languages typesense has a stemmer for", () => {
+    expect(titleField({ primaryLocale: "pt-BR" })).toMatchObject({ locale: "pt", stem: true });
+    expect(titleField({ primaryLocale: "ja" })).toEqual({ name: "title", type: "string", sort: true, locale: "ja" });
+    for (const locale of ["hy", "eo", "et", "pl"]) {
+      expect(titleField({ primaryLocale: locale })).toMatchObject({ locale, stem: true });
+    }
+    expect(titleField({ primaryLocale: "fa" })).not.toHaveProperty("stem");
+    expect(titleField({ primaryLocale: "cs" })).not.toHaveProperty("stem");
+  });
+
+  it("maps shopify languages to the codes typesense accepts", () => {
+    expect(titleField({ primaryLocale: "nb" })).toMatchObject({ locale: "no", stem: true });
+    expect(titleField({ primaryLocale: "nn" })).toMatchObject({ locale: "no", stem: true });
+    expect(titleField({ primaryLocale: "ckb" })).toEqual({ name: "title", type: "string", sort: true, locale: "ku" });
+    expect(titleField({ primaryLocale: "fil" })).toEqual({ name: "title", type: "string", sort: true, locale: "tl" });
+    expect(titleField({ primaryLocale: "zh-TW" })).toMatchObject({ locale: "zh" });
+    expect(titleField({ primaryLocale: "" })).toMatchObject({ locale: "en", stem: true });
+  });
+
+  it("leaves out a locale typesense would reject", () => {
+    expect(titleField({ primaryLocale: "haw" })).toEqual({ name: "title", type: "string", sort: true });
+  });
+
+  it("hashes independently of the physical name and field order", () => {
+    const a = productsSchema("s1_products__1", settings, { primaryLocale: "en" });
+    const b = productsSchema("s1_products__2", settings, { primaryLocale: "en" });
+    const shuffled = { ...b, fields: (b.fields ?? []).toReversed() };
+    expect(schemaHash(a)).toBe(schemaHash(shuffled));
+    expect(schemaHash(a)).not.toBe(schemaHash(productsSchema("x", settings, { primaryLocale: "fr" })));
+  });
+
+  it("does not depend on settings that only change documents", () => {
+    const base = schemaHash(productsSchema("x", settings, { primaryLocale: "en" }));
+    const other = schemaHash(
+      productsSchema("x", { ...settings, namedTags: true, collections: false }, { primaryLocale: "en" }),
+    );
+    expect(other).toBe(base);
+  });
+
+  it("generates the collections schema with nested fields enabled", () => {
+    const schema = collectionsSchema("c", { primaryLocale: "en" });
+    expect(schema.enable_nested_fields).toBe(true);
+    expect(schema.fields?.[0]).toEqual({ name: "id", type: "string" });
+  });
+});
