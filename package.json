@@ -35,7 +35,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router": "^7.18.4",
-    "typesense": "^3.1.1",
+    "typesense": "^3.2.0",
     "zod": "~4.6.5"
   },
   "devDependencies": {

@@ -2,7 +2,8 @@
   "shop": "your-store.myshopify.com",
   "typesense": {
     "nodes": [{ "host": "xxx.a1.typesense.net", "port": 443, "protocol": "https" }],
-    "connection_timeout_seconds": 10
+    "connection_timeout_seconds": 10,
+    "import": { "documents_per_request": 1000, "timeout_seconds": 3600, "retry_seconds": 300 }
   },
   "settings": {
     "indexing": {

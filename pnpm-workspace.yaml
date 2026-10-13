@@ -9,3 +9,6 @@ allowBuilds:
   protobufjs: false
   ssh2: false
   unrs-resolver: true
+
+minimumReleaseAgeExclude:
+  - typesense@3.2.0

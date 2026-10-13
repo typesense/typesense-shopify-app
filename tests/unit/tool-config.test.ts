@@ -39,6 +39,12 @@ const withMode = (indexingMode: string) =>
     value.settings = { indexing: { indexingMode } };
   });
 
+const withImport = (value: unknown) =>
+  JSON.stringify({
+    shop: "a.myshopify.com",
+    typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }], import: value },
+  });
+
 describe("tool config", () => {
   it("loads the example file with env secrets", async () => {
     const result = await load(example);
@@ -69,6 +75,35 @@ describe("tool config", () => {
     if (!result.isOk()) return;
     expect(result.value.seeds.indexing).toEqual({});
     expect(result.value.cleanupOnUninstall).toBe(true);
+    expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
+  });
+
+  it("reads the import settings and fills the ones left out", async () => {
+    const result = await load(
+      JSON.stringify({
+        shop: "a.myshopify.com",
+        typesense: {
+          nodes: [{ host: "localhost", port: 8108, protocol: "http" }],
+          import: { documents_per_request: 250 },
+        },
+      }),
+    );
+    expect(result.isOk() && result.value.import).toEqual({
+      documentsPerRequest: 250,
+      timeoutSeconds: 3600,
+      retrySeconds: 300,
+    });
+  });
+
+  it("rejects import settings that are not positive", async () => {
+    expect(await failureMessage(withImport({ documents_per_request: 0 }))).toContain(
+      "typesense.import.documents_per_request",
+    );
+    expect(await failureMessage(withImport({ documents_per_request: 1.5 }))).toContain(
+      "typesense.import.documents_per_request",
+    );
+    expect(await failureMessage(withImport({ timeout_seconds: -1 }))).toContain("typesense.import.timeout_seconds");
+    expect(await failureMessage(withImport({ batch_size: 40 }))).toContain("batch_size");
   });
 
   it("names the offending keys", async () => {

@@ -42,6 +42,12 @@ const IndexingSeed = z
     }
   });
 
+const ImportFile = z.strictObject({
+  documents_per_request: z.int().positive().default(1000),
+  timeout_seconds: z.number().positive().default(3600),
+  retry_seconds: z.number().nonnegative().default(300),
+});
+
 export const ToolConfigFile = z.strictObject({
   shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
   typesense: z
@@ -49,6 +55,7 @@ export const ToolConfigFile = z.strictObject({
       nodes: z.array(FileNode).nonempty(),
       nearest_node: FileNode.optional(),
       connection_timeout_seconds: z.number().positive().optional(),
+      import: ImportFile.prefault({}),
     })
     .superRefine((typesense, ctx) => {
       typesense.nodes.forEach((node, i) => requireHttps(node, ["nodes", i], ctx));
@@ -79,6 +86,11 @@ export interface ToolConfig {
   readonly nodes: ReadonlyArray<Node>;
   readonly nearestNode: Node | undefined;
   readonly connectionTimeoutSeconds: number | undefined;
+  readonly import: {
+    readonly documentsPerRequest: number;
+    readonly timeoutSeconds: number;
+    readonly retrySeconds: number;
+  };
   readonly namespace: Namespace | undefined;
   readonly seeds: { readonly indexing: IndexSettingsSeed };
   readonly cleanupOnUninstall: boolean;
@@ -115,6 +127,11 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
   nodes: file.typesense.nodes,
   nearestNode: file.typesense.nearest_node,
   connectionTimeoutSeconds: file.typesense.connection_timeout_seconds,
+  import: {
+    documentsPerRequest: file.typesense.import.documents_per_request,
+    timeoutSeconds: file.typesense.import.timeout_seconds,
+    retrySeconds: file.typesense.import.retry_seconds,
+  },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
   cleanupOnUninstall: file.cleanup_on_uninstall ?? true,
