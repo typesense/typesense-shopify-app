@@ -72,7 +72,8 @@ const authError = (status: number | null) => (cause: unknown) =>
 
 const isRetryable = (error: ShopifyAdminError): boolean => error._tag !== "DecodeFailed" && error.retryable;
 
-const aborted = () => Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
+export const aborted = () =>
+  Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
 
 // an aborted caller stops waiting. the shared token request runs on and serves the next caller
 const unlessAborted = <A>(

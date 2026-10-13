@@ -1,0 +1,271 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { createCatalog, updatedSince } from "@server/shopify/catalog";
+import { fakeShopifyAdmin, type FakeResponses } from "@server/shopify/fakeAdmin";
+import { normalizeProduct, rawFromRefetch, RefetchProduct } from "@server/shopify/normalize";
+
+const PUBLICATION = "gid://shopify/Publication/7";
+
+const fixture = (name: string): RefetchProduct =>
+  RefetchProduct.parse(JSON.parse(readFileSync(new URL(`../fixtures/products/${name}.json`, import.meta.url), "utf8")));
+
+const page = <A>(nodes: ReadonlyArray<A>, endCursor: string | null = null) => ({
+  pageInfo: { hasNextPage: endCursor !== null, endCursor },
+  nodes: [...nodes],
+});
+
+const setup = (responses: FakeResponses, idsPerRequest = 50) => {
+  const admin = fakeShopifyAdmin(responses);
+  const catalog = createCatalog({ admin, settings: { idsPerRequest } });
+  const calls = (operation: string) => admin.calls.filter((c) => c.operation === operation);
+  return { catalog, calls };
+};
+
+// answers each cursor from a map, the first page is under "start"
+const byCursor =
+  (pages: Record<string, unknown>) =>
+  (variables: Record<string, unknown>): unknown =>
+    pages[typeof variables.after === "string" ? variables.after : "start"];
+
+const nodesFor =
+  (known: ReadonlyMap<string, unknown>) =>
+  (variables: Record<string, unknown>): unknown => ({
+    nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => known.get(String(gid)) ?? null),
+  });
+
+const publication = (id: string, handle: string) => ({ id, catalog: { apps: { nodes: [{ handle }] } } });
+
+const collection = (id: number) => ({
+  id: `gid://shopify/Collection/${id}`,
+  handle: `c${id}`,
+  title: `Collection ${id}`,
+  descriptionHtml: "",
+  templateSuffix: null,
+  updatedAt: "2026-10-01T00:00:00Z",
+  sortOrder: "MANUAL",
+  image: null,
+  productsCount: { count: 2 },
+  onlineStorePublished: true,
+});
+
+const productGid = (id: number) => ({ id: `gid://shopify/Product/${id}` });
+
+describe("catalog", () => {
+  it("finds the online store publication on a later page and stops there", async () => {
+    const { catalog, calls } = setup({
+      typesensePublications: byCursor({
+        start: { publications: page([publication("gid://shopify/Publication/1", "pos")], "p1") },
+        p1: { publications: page([publication(PUBLICATION, "online_store")], "p2") },
+        p2: { publications: page([publication("gid://shopify/Publication/3", "shop")]) },
+      }),
+    });
+    const result = await catalog.onlineStorePublicationId();
+    expect(result.isOk() && result.value).toBe(PUBLICATION);
+    expect(calls("typesensePublications").map((c) => c.variables.after)).toEqual([null, "p1"]);
+  });
+
+  it("fails when no publication belongs to the online store", async () => {
+    const { catalog } = setup({
+      typesensePublications: { publications: page([publication("gid://shopify/Publication/1", "pos")]) },
+    });
+    const result = await catalog.onlineStorePublicationId();
+    expect(result.isErr() && result.error._tag).toBe("OnlineStoreNotFound");
+  });
+
+  it("refetches products in batches of the configured size, a deleted one without input", async () => {
+    const known = new Map<string, unknown>([
+      ["gid://shopify/Product/1001", fixture("multi-variant")],
+      ["gid://shopify/Product/1002", fixture("single-default-variant")],
+    ]);
+    const { catalog, calls } = setup({ typesenseProductsRefetch: nodesFor(known) }, 2);
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001", "9", "1002"]);
+    expect(result.isOk()).toBe(true);
+    if (!result.isOk()) return;
+    expect(result.value.map((r) => [r.id, r.input?.id ?? null])).toEqual([
+      ["1001", "1001"],
+      ["9", null],
+      ["1002", "1002"],
+    ]);
+    expect(calls("typesenseProductsRefetch").map((c) => c.variables)).toEqual([
+      { ids: ["gid://shopify/Product/1001", "gid://shopify/Product/9"], publicationId: PUBLICATION },
+      { ids: ["gid://shopify/Product/1002"], publicationId: PUBLICATION },
+    ]);
+  });
+
+  it("pages the variants and collections the refetch query cut off", async () => {
+    const full = fixture("multi-variant");
+    const cut: RefetchProduct = {
+      ...full,
+      variants: page(full.variants.nodes.slice(0, 1), "v1"),
+      collections: page(full.collections.nodes.slice(0, 1), "c1"),
+    };
+    const { catalog, calls } = setup({
+      typesenseProductsRefetch: { nodes: [cut] },
+      typesenseProductVariantsPage: byCursor({
+        v1: { product: { variants: page(full.variants.nodes.slice(1, 3), "v2") } },
+        v2: { product: { variants: page(full.variants.nodes.slice(3)) } },
+      }),
+      typesenseProductCollectionsPage: byCursor({
+        c1: { product: { collections: page(full.collections.nodes.slice(1)) } },
+      }),
+    });
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    expect(result.isOk() && result.value[0]?.input).toEqual(normalizeProduct(rawFromRefetch(full)));
+    expect(calls("typesenseProductVariantsPage").map((c) => c.variables)).toEqual([
+      { id: full.id, after: "v1" },
+      { id: full.id, after: "v2" },
+    ]);
+  });
+
+  it("returns no input for a product deleted while its variants are paged", async () => {
+    const full = fixture("multi-variant");
+    const { catalog, calls } = setup({
+      typesenseProductsRefetch: { nodes: [{ ...full, variants: page(full.variants.nodes.slice(0, 1), "v1") }] },
+      typesenseProductVariantsPage: { product: null },
+      typesenseProductCollectionsPage: { product: null },
+    });
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    expect(result.isOk() && result.value).toEqual([{ id: "1001", input: null }]);
+    expect(calls("typesenseProductCollectionsPage")).toHaveLength(0);
+  });
+
+  it("returns no input for a product deleted while its collections are paged", async () => {
+    const full = fixture("multi-variant");
+    const { catalog } = setup({
+      typesenseProductsRefetch: { nodes: [{ ...full, collections: page(full.collections.nodes.slice(0, 1), "c1") }] },
+      typesenseProductCollectionsPage: { product: null },
+    });
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    expect(result.isOk() && result.value).toEqual([{ id: "1001", input: null }]);
+  });
+
+  it("names the product whose node does not decode", async () => {
+    const { catalog } = setup({ typesenseProductsRefetch: { nodes: [{ id: "gid://shopify/Product/1001" }] } });
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    expect(result.isErr() && result.error._tag).toBe("DecodeFailed");
+    expect(result.isErr() && result.error.message).toContain("product 1001");
+  });
+
+  it("refetches collections, a deleted one without input", async () => {
+    const known = new Map<string, unknown>([["gid://shopify/Collection/501", collection(501)]]);
+    const { catalog } = setup({ typesenseCollectionsRefetch: nodesFor(known) });
+    const result = await catalog.refetchCollections(PUBLICATION, ["501", "502"]);
+    expect(result.isOk()).toBe(true);
+    if (!result.isOk()) return;
+    expect(result.value.map((r) => [r.id, r.input?.handle ?? null])).toEqual([
+      ["501", "c501"],
+      ["502", null],
+    ]);
+  });
+
+  it("lists a collection's products across pages in the collection's order", async () => {
+    const { catalog } = setup({
+      typesenseCollectionProducts: byCursor({
+        start: { collection: { sortOrder: "MANUAL", products: page([productGid(3), productGid(1)], "m1") } },
+        m1: { collection: { sortOrder: "MANUAL", products: page([productGid(2)]) } },
+      }),
+    });
+    const result = await catalog.collectionMembers("501");
+    expect(result.isOk() && result.value).toEqual({ sortOrder: "MANUAL", productIds: ["3", "1", "2"] });
+  });
+
+  it("returns null for a collection deleted while its products are paged", async () => {
+    const { catalog } = setup({
+      typesenseCollectionProducts: byCursor({
+        start: { collection: { sortOrder: "MANUAL", products: page([productGid(3)], "m1") } },
+        m1: { collection: null },
+      }),
+    });
+    const result = await catalog.collectionMembers("501");
+    expect(result.isOk() && result.value).toBeNull();
+  });
+
+  it("visits every product id across pages with the search query", async () => {
+    const { catalog, calls } = setup({
+      typesenseProductIds: byCursor({
+        start: { products: page([productGid(1), productGid(2)], "a") },
+        a: { products: page([productGid(3)]) },
+      }),
+    });
+    const seen: Array<string> = [];
+    const result = await catalog.productIds(updatedSince("2026-10-01T00:00:00Z"), (id) => {
+      seen.push(id);
+    });
+    expect(result.isOk() && result.value).toBe(3);
+    expect(seen).toEqual(["1", "2", "3"]);
+    expect(calls("typesenseProductIds")[0]?.variables.query).toBe("updated_at:>='2026-10-01T00:00:00Z'");
+  });
+
+  it("ends on a page that claims more but gives no cursor", async () => {
+    let answered = 0;
+    const { catalog, calls } = setup({
+      // a walk that asked again would get a second id
+      typesenseProductIds: () => {
+        answered += 1;
+        return {
+          products: { pageInfo: { hasNextPage: answered === 1, endCursor: null }, nodes: [productGid(answered)] },
+        };
+      },
+    });
+    const result = await catalog.productIds(null, () => undefined);
+    expect(result.isOk() && result.value).toBe(1);
+    expect(calls("typesenseProductIds")).toHaveLength(1);
+  });
+
+  it("visits each collection with its sort order", async () => {
+    const { catalog } = setup({
+      typesenseCollectionIds: {
+        collections: page([
+          { id: "gid://shopify/Collection/501", sortOrder: "MANUAL" },
+          { id: "gid://shopify/Collection/502", sortOrder: "BEST_SELLING" },
+        ]),
+      },
+    });
+    const seen: Array<unknown> = [];
+    const result = await catalog.collectionSortOrders((c) => {
+      seen.push(c);
+    });
+    expect(result.isOk() && result.value).toBe(2);
+    expect(seen).toEqual([
+      { id: "501", sortOrder: "MANUAL" },
+      { id: "502", sortOrder: "BEST_SELLING" },
+    ]);
+  });
+
+  it("stops mid-page when the caller aborts and does not report the walk complete", async () => {
+    const { catalog, calls } = setup({
+      typesenseCollectionIds: {
+        collections: page([
+          { id: "gid://shopify/Collection/501", sortOrder: "MANUAL" },
+          { id: "gid://shopify/Collection/502", sortOrder: "MANUAL" },
+        ]),
+      },
+    });
+    const controller = new AbortController();
+    const seen: Array<string> = [];
+    const result = await catalog.collectionIds(
+      null,
+      (id) => {
+        seen.push(id);
+        controller.abort();
+      },
+      controller.signal,
+    );
+    expect(result.isErr() && result.error.message).toBe("aborted");
+    expect(seen).toEqual(["501"]);
+    expect(calls("typesenseCollectionIds").map((c) => c.signal)).toEqual([controller.signal]);
+  });
+
+  it("sends nothing for a signal that already aborted", async () => {
+    let answered = 0;
+    const { catalog } = setup({
+      typesenseCollectionProducts: () => {
+        answered += 1;
+        return { collection: null };
+      },
+    });
+    const result = await catalog.collectionMembers("501", AbortSignal.abort());
+    expect(result.isErr() && result.error.message).toBe("aborted");
+    expect(answered).toBe(0);
+  });
+});

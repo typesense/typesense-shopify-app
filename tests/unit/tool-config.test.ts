@@ -45,12 +45,14 @@ const withImport = (value: unknown) =>
     typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }], import: value },
   });
 
-const withBulk = (bulk: unknown) =>
+const withShopify = (shopify: unknown) =>
   JSON.stringify({
     shop: "a.myshopify.com",
-    shopify: { bulk },
+    shopify,
     typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }] },
   });
+
+const withBulk = (bulk: unknown) => withShopify({ bulk });
 
 describe("tool config", () => {
   it("loads the example file with env secrets", async () => {
@@ -84,6 +86,7 @@ describe("tool config", () => {
     expect(result.value.cleanupOnUninstall).toBe(true);
     expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
     expect(result.value.bulk).toEqual({ pollSeconds: 60 });
+    expect(result.value.refetch).toEqual({ idsPerRequest: 50 });
   });
 
   it("reads the bulk poll interval and rejects one that is not positive", async () => {
@@ -91,6 +94,16 @@ describe("tool config", () => {
     expect(result.isOk() && result.value.bulk).toEqual({ pollSeconds: 15 });
     expect(await failureMessage(withBulk({ poll_seconds: 0 }))).toContain("shopify.bulk.poll_seconds");
     expect(await failureMessage(withBulk({ max_wait_seconds: 60 }))).toContain("max_wait_seconds");
+  });
+
+  it("reads the refetch batch size and rejects one shopify would refuse", async () => {
+    const result = await load(withShopify({ refetch: { ids_per_request: 250 } }));
+    expect(result.isOk() && result.value.refetch).toEqual({ idsPerRequest: 250 });
+    for (const ids of [0, 251, 2.5]) {
+      expect(await failureMessage(withShopify({ refetch: { ids_per_request: ids } }))).toContain(
+        "shopify.refetch.ids_per_request",
+      );
+    }
   });
 
   it("reads the import settings and fills the ones left out", async () => {

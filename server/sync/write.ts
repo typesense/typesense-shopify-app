@@ -1,5 +1,6 @@
 import { Result } from "better-result";
 import type { DocumentImportParameters, DocumentSchema, ImportResponse } from "typesense/lib/Typesense/Documents";
+import { batches } from "../lib/batches";
 import { retrying } from "../lib/retry";
 import type { TypesenseCluster } from "../typesense/cluster";
 import { TypesenseRequestError } from "../typesense/errors";
@@ -29,9 +30,6 @@ export const addReports = (a: WriteReport, b: WriteReport): WriteReport => ({
   failed: a.failed + b.failed,
   failures: [...a.failures, ...b.failures].slice(0, LOGGED_FAILURES),
 });
-
-export const batchDocuments = <D>(docs: ReadonlyArray<D>, size: number): ReadonlyArray<ReadonlyArray<D>> =>
-  Array.from({ length: Math.ceil(docs.length / size) }, (_, i) => docs.slice(i * size, (i + 1) * size));
 
 export type ImportError = TypesenseRequestError | ImportTimedOut;
 
@@ -151,7 +149,7 @@ export const createWriter = ({ cluster, settings, now }: WriterDeps): Writer => 
     // upsert is idempotent and a batch resent after a lost response writes the same documents
     importDocuments: async (collection, docs, { action = "upsert", signal } = {}) => {
       let report = emptyReport;
-      for (const batch of batchDocuments(docs, settings.documentsPerRequest)) {
+      for (const batch of batches(docs, settings.documentsPerRequest)) {
         if (signal?.aborted === true) {
           return aborted();
         }

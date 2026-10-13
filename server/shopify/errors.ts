@@ -28,3 +28,8 @@ export class BulkOperationFailed extends TaggedError("BulkOperationFailed")<{
   status: string;
   message: string;
 }> {}
+
+// no publication belongs to the online store app, the channel is not installed
+export class OnlineStoreNotFound extends TaggedError("OnlineStoreNotFound")<{
+  message: string;
+}> {}

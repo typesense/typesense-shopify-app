@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Redacted } from "@server/lib/redacted";
 import type { ProductDocument } from "@server/sync/build/products";
-import { batchDocuments, createWriter, filterIn, type ImportSettings, reportFromResults } from "@server/sync/write";
+import { createWriter, filterIn, type ImportSettings, reportFromResults } from "@server/sync/write";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import Documents, {
   type DocumentImportParameters,
@@ -10,16 +10,7 @@ import Documents, {
 } from "typesense/lib/Typesense/Documents";
 import { RequestMalformed, ServerError } from "typesense/lib/Typesense/Errors";
 
-describe("import batching", () => {
-  it("cuts the documents into requests of the configured size", () => {
-    const batches = batchDocuments(
-      Array.from({ length: 450 }, (_, i) => ({ id: String(i) })),
-      200,
-    );
-    expect(batches.map((b) => b.length)).toEqual([200, 200, 50]);
-    expect(batchDocuments([], 200)).toEqual([]);
-  });
-
+describe("filters", () => {
   it("quotes filter values with backticks", () => {
     expect(filterIn("product_id", ["1", "2"])).toBe("product_id:=[`1`,`2`]");
     expect(filterIn("handle", ["a`b"])).toBe("handle:=[`ab`]");

@@ -1,8 +1,7 @@
-import { Result } from "better-result";
+import type { Result } from "better-result";
 import type { z } from "zod";
 import { decode } from "../lib/decode";
-import type { ShopifyAdmin, ShopifyAdminError } from "./admin";
-import { ShopifyGraphqlError } from "./errors";
+import { aborted, type ShopifyAdmin, type ShopifyAdminError } from "./admin";
 
 // a response value, or a function of the variables that returns one
 export type FakeResponse = unknown;
@@ -24,9 +23,6 @@ export interface FakeShopifyAdmin extends ShopifyAdmin {
 const operationName = (query: string): string => /(?:query|mutation)\s+([A-Za-z0-9_]+)/.exec(query)?.[1] ?? "";
 
 const ABORTED = Symbol("aborted");
-
-// as the real client, an abort ends the request with an error
-const aborted = () => Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
 
 const answerUnlessAborted = (answer: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> =>
   signal === undefined
@@ -58,6 +54,10 @@ export const fakeShopifyAdmin = (responses: FakeResponses): FakeShopifyAdmin => 
       calls.push({ operation, variables, signal: options.signal });
       if (!Object.hasOwn(responses, operation)) {
         throw new Error(`no fake response registered for ${operation === "" ? "an unnamed operation" : operation}`);
+      }
+      // as the real client, a query whose signal already aborted gets no answer
+      if (options.signal?.aborted === true) {
+        return aborted();
       }
       const registered = responses[operation];
       const response = await answerUnlessAborted(

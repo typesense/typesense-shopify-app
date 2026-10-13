@@ -167,7 +167,8 @@ export type VariantNode = z.infer<typeof VariantNode>;
 export const CollectionRef = z.object({ id: Gid, handle: z.string() });
 export type CollectionRef = z.infer<typeof CollectionRef>;
 
-const PageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+export const PageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+export type PageInfo = z.infer<typeof PageInfo>;
 
 export const RefetchVariant = VariantNode.extend({
   media: z.object({ nodes: z.array(MediaNode) }),

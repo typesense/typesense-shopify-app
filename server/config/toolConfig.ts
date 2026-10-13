@@ -52,9 +52,14 @@ const BulkFile = z.strictObject({
   poll_seconds: z.number().positive().default(60),
 });
 
+// shopify takes at most 250 ids in one argument
+const RefetchFile = z.strictObject({
+  ids_per_request: z.int().positive().max(250).default(50),
+});
+
 export const ToolConfigFile = z.strictObject({
   shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
-  shopify: z.strictObject({ bulk: BulkFile.prefault({}) }).prefault({}),
+  shopify: z.strictObject({ bulk: BulkFile.prefault({}), refetch: RefetchFile.prefault({}) }).prefault({}),
   typesense: z
     .strictObject({
       nodes: z.array(FileNode).nonempty(),
@@ -97,6 +102,7 @@ export interface ToolConfig {
     readonly retrySeconds: number;
   };
   readonly bulk: { readonly pollSeconds: number };
+  readonly refetch: { readonly idsPerRequest: number };
   readonly namespace: Namespace | undefined;
   readonly seeds: { readonly indexing: IndexSettingsSeed };
   readonly cleanupOnUninstall: boolean;
@@ -139,6 +145,7 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
     retrySeconds: file.typesense.import.retry_seconds,
   },
   bulk: { pollSeconds: file.shopify.bulk.poll_seconds },
+  refetch: { idsPerRequest: file.shopify.refetch.ids_per_request },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
   cleanupOnUninstall: file.cleanup_on_uninstall ?? true,
