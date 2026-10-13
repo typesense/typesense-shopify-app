@@ -12,7 +12,7 @@ interface Calls {
   queries: Array<string | null>;
 }
 
-type Reply = (call: number) => Response | Promise<Response>;
+type Reply = (call: number, signal?: AbortSignal | null) => Response | Promise<Response>;
 
 const ok = () => Response.json({ data: { shop: { name: "x" } } });
 
@@ -24,7 +24,7 @@ const harness = (graphql: Reply, token: Reply = () => Response.json({ access_tok
     if (url.pathname === "/admin/oauth/access_token") {
       calls.tokens.push(init?.body instanceof URLSearchParams ? init.body.toString() : "");
       issued += 1;
-      const reply = await token(issued);
+      const reply = await token(issued, init?.signal);
       if (reply.status !== 200) {
         return reply;
       }
@@ -60,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("shopify admin", () => {
@@ -198,6 +199,55 @@ describe("shopify admin", () => {
     controller.abort();
     expect((await settle(result)).isErr()).toBe(true);
     expect(calls.queries).toHaveLength(1);
+  });
+});
+
+describe("shopify admin token request", () => {
+  it("lets an aborted caller stop waiting while others share the token request", async () => {
+    let answer: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { calls, admin } = harness(ok, async () => {
+      await pending;
+      return Response.json({});
+    });
+    const controller = new AbortController();
+    const aborting = admin.graphql("query { shop { name } }", { schema: Shop, signal: controller.signal });
+    const waiting = query(admin);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    expect((await aborting).isErr()).toBe(true);
+    // a caller after the abort joins the same request instead of starting another
+    const later = query(admin);
+    answer?.();
+    expect((await waiting).isOk()).toBe(true);
+    expect((await later).isOk()).toBe(true);
+    expect(calls.tokens).toHaveLength(1);
+    expect(calls.queries).toEqual(["token-1", "token-1"]);
+  });
+
+  it("gives up on a token request with no answer after 2 min and asks again", async () => {
+    // the fake clock does not drive AbortSignal.timeout
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const { calls, admin } = harness(ok, (call, signal) =>
+      call === 1
+        ? new Promise<Response>((_, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          })
+        : Response.json({}),
+    );
+    const result = query(admin);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(calls.tokens).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await result).isOk()).toBe(true);
+    expect(calls.tokens).toHaveLength(2);
   });
 });
 

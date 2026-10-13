@@ -14,6 +14,9 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 const MAX_RETRIES = 5;
 
+// our choice, shopify names no bound for the token request
+const TOKEN_TIMEOUT_MS = 2 * 60 * 1000;
+
 const TokenResponse = z.object({
   access_token: z.string().min(1),
   expires_in: z.number(),
@@ -70,6 +73,28 @@ const authError = (status: number | null) => (cause: unknown) =>
 const isRetryable = (error: ShopifyAdminError): boolean => error._tag !== "DecodeFailed" && error.retryable;
 
 const aborted = () => Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
+
+// an aborted caller stops waiting. the shared token request runs on and serves the next caller
+const unlessAborted = <A>(
+  work: Promise<Result<A, ShopifyAdminError>>,
+  signal: AbortSignal | undefined,
+): Promise<Result<A, ShopifyAdminError>> =>
+  signal === undefined
+    ? work
+    : new Promise((resolve, reject) => {
+        const onAbort = () => resolve(aborted());
+        signal.addEventListener("abort", onAbort, { once: true });
+        work.then(
+          (result) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(result);
+          },
+          (cause: unknown) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(cause);
+          },
+        );
+      });
 
 const toError = (reported: unknown): ShopifyAdminError =>
   decode(ResponseErrors, reported, "shopify client errors").match({
@@ -142,6 +167,8 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
             client_id: config.shopifyApiKey,
             client_secret: config.shopifyApiSecret.value(),
           }),
+          // shared by every caller and no caller's signal ends it
+          signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
         }),
       catch: authError(null),
     })
@@ -166,10 +193,11 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
     query: string,
     options: GraphqlOptions<S>,
     signal: AbortSignal | undefined,
-  ): Promise<Result<z.output<S>, ShopifyAdminError>> =>
-    signal?.aborted === true
+  ): Promise<Result<z.output<S>, ShopifyAdminError>> => {
+    const isAborted = () => signal?.aborted === true;
+    return isAborted()
       ? Promise.resolve(aborted())
-      : currentSession().then(
+      : unlessAborted(currentSession(), signal).then(
           Result.andThenAsync(async (used: Session): Promise<Result<z.output<S>, ShopifyAdminError>> => {
             const response = await used.client.request(query, { variables: options.variables ?? {}, signal });
             if (response.errors === undefined) {
@@ -183,6 +211,7 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
             return Result.err(error);
           }),
         );
+  };
 
   return {
     graphql: (query, options) => retrying((signal) => once(query, options, signal), policy(), options.signal),
