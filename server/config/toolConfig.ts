@@ -48,8 +48,13 @@ const ImportFile = z.strictObject({
   retry_seconds: z.number().nonnegative().default(300),
 });
 
+const BulkFile = z.strictObject({
+  poll_seconds: z.number().positive().default(60),
+});
+
 export const ToolConfigFile = z.strictObject({
   shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
+  shopify: z.strictObject({ bulk: BulkFile.prefault({}) }).prefault({}),
   typesense: z
     .strictObject({
       nodes: z.array(FileNode).nonempty(),
@@ -91,6 +96,7 @@ export interface ToolConfig {
     readonly timeoutSeconds: number;
     readonly retrySeconds: number;
   };
+  readonly bulk: { readonly pollSeconds: number };
   readonly namespace: Namespace | undefined;
   readonly seeds: { readonly indexing: IndexSettingsSeed };
   readonly cleanupOnUninstall: boolean;
@@ -132,6 +138,7 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
     timeoutSeconds: file.typesense.import.timeout_seconds,
     retrySeconds: file.typesense.import.retry_seconds,
   },
+  bulk: { pollSeconds: file.shopify.bulk.poll_seconds },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
   cleanupOnUninstall: file.cleanup_on_uninstall ?? true,

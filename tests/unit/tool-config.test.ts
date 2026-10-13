@@ -45,6 +45,13 @@ const withImport = (value: unknown) =>
     typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }], import: value },
   });
 
+const withBulk = (bulk: unknown) =>
+  JSON.stringify({
+    shop: "a.myshopify.com",
+    shopify: { bulk },
+    typesense: { nodes: [{ host: "localhost", port: 8108, protocol: "http" }] },
+  });
+
 describe("tool config", () => {
   it("loads the example file with env secrets", async () => {
     const result = await load(example);
@@ -76,6 +83,14 @@ describe("tool config", () => {
     expect(result.value.seeds.indexing).toEqual({});
     expect(result.value.cleanupOnUninstall).toBe(true);
     expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
+    expect(result.value.bulk).toEqual({ pollSeconds: 60 });
+  });
+
+  it("reads the bulk poll interval and rejects one that is not positive", async () => {
+    const result = await load(withBulk({ poll_seconds: 15 }));
+    expect(result.isOk() && result.value.bulk).toEqual({ pollSeconds: 15 });
+    expect(await failureMessage(withBulk({ poll_seconds: 0 }))).toContain("shopify.bulk.poll_seconds");
+    expect(await failureMessage(withBulk({ max_wait_seconds: 60 }))).toContain("max_wait_seconds");
   });
 
   it("reads the import settings and fills the ones left out", async () => {

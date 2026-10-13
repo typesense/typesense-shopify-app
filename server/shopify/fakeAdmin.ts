@@ -1,7 +1,8 @@
-import type { Result } from "better-result";
+import { Result } from "better-result";
 import type { z } from "zod";
 import { decode } from "../lib/decode";
 import type { ShopifyAdmin, ShopifyAdminError } from "./admin";
+import { ShopifyGraphqlError } from "./errors";
 
 // a response value, or a function of the variables that returns one
 export type FakeResponse = unknown;
@@ -13,6 +14,7 @@ export interface FakeResponses {
 export interface FakeCall {
   readonly operation: string;
   readonly variables: Record<string, unknown>;
+  readonly signal: AbortSignal | undefined;
 }
 
 export interface FakeShopifyAdmin extends ShopifyAdmin {
@@ -20,6 +22,24 @@ export interface FakeShopifyAdmin extends ShopifyAdmin {
 }
 
 const operationName = (query: string): string => /(?:query|mutation)\s+([A-Za-z0-9_]+)/.exec(query)?.[1] ?? "";
+
+const ABORTED = Symbol("aborted");
+
+// as the real client, an abort ends the request with an error
+const aborted = () => Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
+
+const answerUnlessAborted = (answer: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> =>
+  signal === undefined
+    ? answer
+    : Promise.race([
+        answer,
+        new Promise((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED);
+          }
+          signal.addEventListener("abort", () => resolve(ABORTED), { once: true });
+        }),
+      ]);
 
 const isResponder = (value: unknown): value is (variables: Record<string, unknown>) => unknown =>
   typeof value === "function";
@@ -31,17 +51,20 @@ export const fakeShopifyAdmin = (responses: FakeResponses): FakeShopifyAdmin => 
     calls,
     graphql: async <S extends z.ZodType>(
       query: string,
-      options: { readonly variables?: Record<string, unknown>; readonly schema: S },
+      options: { readonly variables?: Record<string, unknown>; readonly schema: S; readonly signal?: AbortSignal },
     ): Promise<Result<z.output<S>, ShopifyAdminError>> => {
       const operation = operationName(query);
       const variables = options.variables ?? {};
-      calls.push({ operation, variables });
+      calls.push({ operation, variables, signal: options.signal });
       if (!Object.hasOwn(responses, operation)) {
         throw new Error(`no fake response registered for ${operation === "" ? "an unnamed operation" : operation}`);
       }
       const registered = responses[operation];
-      const response = isResponder(registered) ? await registered(variables) : registered;
-      return decode(options.schema, response, `fake ${operation} response`);
+      const response = await answerUnlessAborted(
+        Promise.resolve(isResponder(registered) ? registered(variables) : registered),
+        options.signal,
+      );
+      return response === ABORTED ? aborted() : decode(options.schema, response, `fake ${operation} response`);
     },
   };
 };

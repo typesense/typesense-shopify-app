@@ -21,3 +21,10 @@ export class ShopifyGraphqlError extends TaggedError("ShopifyGraphqlError")<{
     return this.throttled || this.status === null || this.status >= 500;
   }
 }
+
+// gid is null when no operation was started
+export class BulkOperationFailed extends TaggedError("BulkOperationFailed")<{
+  gid: string | null;
+  status: string;
+  message: string;
+}> {}

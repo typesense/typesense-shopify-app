@@ -1,5 +1,6 @@
 {
   "shop": "your-store.myshopify.com",
+  "shopify": { "bulk": { "poll_seconds": 60 } },
   "typesense": {
     "nodes": [{ "host": "xxx.a1.typesense.net", "port": 443, "protocol": "https" }],
     "connection_timeout_seconds": 10,
