@@ -1,8 +1,12 @@
+import { createInterface } from "node:readline";
 import { Result } from "better-result";
 import type { DocumentImportParameters, DocumentSchema, ImportResponse } from "typesense/lib/Typesense/Documents";
+import type { z } from "zod";
 import { batches } from "../lib/batches";
+import { decodeJson } from "../lib/decode";
+import type { DecodeFailed } from "../lib/errors";
 import { retrying } from "../lib/retry";
-import type { TypesenseCluster } from "../typesense/cluster";
+import { absentOnNotFound, type TypesenseCluster } from "../typesense/cluster";
 import { TypesenseRequestError } from "../typesense/errors";
 import { ImportTimedOut } from "./errors";
 
@@ -166,3 +170,84 @@ export const createWriter = ({ cluster, settings, now }: WriterDeps): Writer => 
 
 export const filterIn = (field: string, values: ReadonlyArray<string>): string =>
   `${field}:=[${values.map((v) => "`" + v.replaceAll("`", "") + "`").join(",")}]`;
+
+// a missing collection has nothing to delete
+export const deleteByFilter = (
+  cluster: TypesenseCluster,
+  collection: string,
+  filterBy: string,
+): Promise<Result<number, TypesenseRequestError>> =>
+  cluster
+    .request("documents.delete", (c) => c.collections(collection).documents().delete({ filter_by: filterBy }))
+    .then((result) => absentOnNotFound(result).map((response) => response?.num_deleted ?? 0));
+
+export interface ExportQuery<S extends z.ZodType> {
+  readonly filterBy: string;
+  readonly includeFields: string;
+  readonly schema: S;
+}
+
+const exportFailed = (cause: unknown) =>
+  new TypesenseRequestError({
+    operation: "documents.export",
+    status: null,
+    message: cause instanceof Error ? cause.message : String(cause),
+  });
+
+// an export can be as large as the catalog and is read line by line.
+// a missing collection reads as empty and the full reindex that creates it fills it
+export const exportWhere = async <S extends z.ZodType>(
+  cluster: TypesenseCluster,
+  collection: string,
+  query: ExportQuery<S>,
+  visit: (doc: z.output<S>) => void,
+): Promise<Result<number, TypesenseRequestError | DecodeFailed>> => {
+  const opened = absentOnNotFound(
+    await cluster.request("documents.export", (c) =>
+      c.collections(collection).documents().exportStream({
+        filter_by: query.filterBy,
+        include_fields: query.includeFields,
+      }),
+    ),
+  );
+  if (opened.isErr()) {
+    return opened;
+  }
+  if (opened.value === null) {
+    return Result.ok(0);
+  }
+  const input = opened.value;
+  const lines = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+  const next = lines[Symbol.asyncIterator]();
+  // the client stops timing a stream once its headers arrive
+  const idleSeconds = cluster.client.configuration.connectionTimeoutSeconds;
+  const idle = setTimeout(
+    () => input.destroy(new Error(`export of ${collection} sent nothing for ${idleSeconds} s`)),
+    idleSeconds * 1000,
+  );
+  let count = 0;
+  try {
+    for (;;) {
+      idle.refresh();
+      const line = await Result.tryPromise({ try: () => next.next(), catch: exportFailed });
+      if (line.isErr()) {
+        return line;
+      }
+      if (line.value.done === true) {
+        return Result.ok(count);
+      }
+      if (line.value.value.length > 0) {
+        const doc = decodeJson(query.schema, line.value.value, `${collection} export line`);
+        if (doc.isErr()) {
+          return doc;
+        }
+        visit(doc.value);
+        count += 1;
+      }
+    }
+  } finally {
+    clearTimeout(idle);
+    lines.close();
+    input.destroy();
+  }
+};

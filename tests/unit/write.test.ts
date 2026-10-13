@@ -1,7 +1,9 @@
+import { createReadStream } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { Redacted } from "@server/lib/redacted";
 import type { ProductDocument } from "@server/sync/build/products";
-import { createWriter, filterIn, type ImportSettings, reportFromResults } from "@server/sync/write";
+import { createWriter, exportWhere, filterIn, type ImportSettings, reportFromResults } from "@server/sync/write";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import Documents, {
   type DocumentImportParameters,
@@ -233,5 +235,79 @@ describe("importing", () => {
     scripted([ok]);
     const products: ReadonlyArray<ProductDocument> = [];
     expect((await writer().importDocuments("products", products)).unwrap()).toMatchObject({ written: 0 });
+  });
+});
+
+type ReadCallback = (error: Error | null, bytesRead: number, buffer: Buffer) => void;
+
+// a file read stream waits for its pending read before it is destroyed, and a stalled read answers an hour later
+const exportOf = (lines: ReadonlyArray<string>, everyMs: number, then: "end" | "stall") => {
+  let sent = 0;
+  return createReadStream("export", {
+    fd: 1000,
+    fs: {
+      read: (
+        _fd: number,
+        buffer: Buffer,
+        offset: number,
+        _length: number,
+        _position: number,
+        callback: ReadCallback,
+      ) => {
+        const line = lines[sent];
+        if (line === undefined) {
+          setTimeout(() => callback(null, 0, buffer), then === "end" ? everyMs : 3_600_000);
+          return;
+        }
+        sent += 1;
+        setTimeout(() => callback(null, buffer.write(`${line}\n`, offset), buffer), everyMs);
+      },
+      close: (_fd: number, callback: (error: Error | null) => void) => callback(null),
+    },
+  });
+};
+
+const IdOnly = z.object({ id: z.string() });
+
+const read = () => {
+  const seen: Array<string> = [];
+  const result = exportWhere(cluster, "products", { filterBy: "id:=1", includeFields: "id", schema: IdOnly }, (doc) =>
+    seen.push(doc.id),
+  );
+  return { seen, result };
+};
+
+describe("exporting", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("gives up on an export that sends nothing for the client's timeout", async () => {
+    const stream = exportOf(['{"id":"1"}'], 1_000, "stall");
+    const destroyed = vi.spyOn(stream, "destroy");
+    vi.spyOn(Documents.prototype, "exportStream").mockResolvedValue(stream);
+    const { seen, result } = read();
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(seen).toEqual(["1"]);
+    expect(destroyed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(destroyed).toHaveBeenCalledWith(new Error("export of products sent nothing for 10 s"));
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    const stalled = await result;
+    expect(stalled.isErr() && stalled.error.message).toBe("export of products sent nothing for 10 s");
+  });
+
+  it("keeps reading an export that is slow but never silent for that long", async () => {
+    const lines = ["1", "2", "3", "4"].map((id) => JSON.stringify({ id }));
+    vi.spyOn(Documents.prototype, "exportStream").mockResolvedValue(exportOf(lines, 6_000, "end"));
+    const { seen, result } = read();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await result).unwrap()).toBe(4);
+    expect(seen).toEqual(["1", "2", "3", "4"]);
   });
 });
