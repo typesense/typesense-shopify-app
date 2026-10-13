@@ -1,0 +1,37 @@
+import { z } from "zod";
+
+export const SyncResource = z.enum(["products", "collections"]);
+export type SyncResource = z.infer<typeof SyncResource>;
+
+export const SYNC_RESOURCES: ReadonlyArray<SyncResource> = SyncResource.options;
+
+export const RefetchResource = z.enum(["products", "collections"]);
+export type RefetchResource = z.infer<typeof RefetchResource>;
+
+export const ReconcileMode = z.enum(["updated_at", "id_diff"]);
+export type ReconcileMode = z.infer<typeof ReconcileMode>;
+
+export const BuildReason = z.enum([
+  "startup",
+  "manual",
+  "settings_change",
+  "schema_change",
+  "cluster_change",
+  "namespace_change",
+]);
+export type BuildReason = z.infer<typeof BuildReason>;
+
+export const TaskPayloads = {
+  "sync.full-reindex": z.object({ resource: SyncResource, reason: BuildReason }),
+  "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()) }),
+  "sync.reconcile": z.object({ resource: SyncResource, since: z.string().nullable(), mode: ReconcileMode }),
+  "config.publish": z.object({ reason: z.string() }),
+  "connection.probe": z.object({}),
+  "connection.remove-data": z.object({}),
+  "lifecycle.uninstall": z.object({}),
+  "lifecycle.redact-shop": z.object({}),
+  "lifecycle.shop-update": z.object({}),
+} as const;
+
+export type TaskName = keyof typeof TaskPayloads;
+export type TaskPayload<N extends TaskName> = z.infer<(typeof TaskPayloads)[N]>;

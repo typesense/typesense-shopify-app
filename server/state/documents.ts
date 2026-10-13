@@ -1,14 +1,5 @@
 import { z } from "zod";
-
-export const BuildReason = z.enum([
-  "startup",
-  "manual",
-  "settings_change",
-  "schema_change",
-  "cluster_change",
-  "namespace_change",
-]);
-export type BuildReason = z.infer<typeof BuildReason>;
+import { BuildReason } from "../tasks/contracts";
 
 export const BuildStatus = z.enum(["PENDING", "RUNNING", "SWAPPING", "DONE", "FAILED", "CANCELLED"]);
 export type BuildStatus = z.infer<typeof BuildStatus>;
