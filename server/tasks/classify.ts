@@ -20,6 +20,7 @@ export const classify = (error: unknown): TaskOutcome => {
     case "TypesenseRequestError":
     case "ShopifyGraphqlError":
     case "ShopifyAuthError":
+    case "BuildFinishFailed":
       return retryable(error) ? "retry" : "fail";
     default:
       return "retry";

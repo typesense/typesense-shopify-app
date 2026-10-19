@@ -3,6 +3,7 @@ import { ToolConfigError } from "@server/config/errors";
 import { DecodeFailed } from "@server/lib/errors";
 import { ShopifyAuthError, ShopifyGraphqlError } from "@server/shopify/errors";
 import { BuildInProgress } from "@server/state/errors";
+import { BuildFinishFailed } from "@server/sync/errors";
 import { classify, describeError } from "@server/tasks/classify";
 import { TypesenseRequestError } from "@server/typesense/errors";
 
@@ -11,6 +12,15 @@ const typesense = (status: number | null, message = "failed") =>
 
 const auth = (status: number | null, tokenRejected = false) =>
   new ShopifyAuthError({ status, message: "rejected", tokenRejected });
+
+const finished = (cause: TypesenseRequestError | DecodeFailed) =>
+  new BuildFinishFailed({
+    buildId: "1",
+    resource: "products",
+    startedAt: "2026-10-19T00:00:00.000Z",
+    cause,
+    message: "x",
+  });
 
 describe("task error classification", () => {
   it("discards a build that is already running", () => {
@@ -47,6 +57,12 @@ describe("task error classification", () => {
     expect(classify(new ShopifyGraphqlError({ status: 200, message: "Throttled", throttled: true }))).toBe("retry");
     expect(classify(new ShopifyGraphqlError({ status: 500, message: "oops", throttled: false }))).toBe("retry");
     expect(classify(new ShopifyGraphqlError({ status: 200, message: "bad field", throttled: false }))).toBe("fail");
+  });
+
+  it("retries a build that failed after its swap only when the cause is transient", () => {
+    expect(classify(finished(typesense(503)))).toBe("retry");
+    expect(classify(finished(typesense(400)))).toBe("fail");
+    expect(classify(finished(new DecodeFailed({ source: "x", issues: [], message: "invalid x" })))).toBe("fail");
   });
 
   it("retries unknown errors", () => {

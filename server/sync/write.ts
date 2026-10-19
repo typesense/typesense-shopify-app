@@ -62,6 +62,7 @@ export interface ImportOptions {
 }
 
 export interface Writer {
+  readonly documentsPerRequest: number;
   importDocuments(
     collection: string,
     docs: ReadonlyArray<DocumentSchema>,
@@ -150,6 +151,7 @@ export const createWriter = ({ cluster, settings, now }: WriterDeps): Writer => 
   };
 
   return {
+    documentsPerRequest: settings.documentsPerRequest,
     // upsert is idempotent and a batch resent after a lost response writes the same documents
     importDocuments: async (collection, docs, { action = "upsert", signal } = {}) => {
       let report = emptyReport;
