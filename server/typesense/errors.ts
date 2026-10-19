@@ -1,7 +1,8 @@
 import { TaggedError } from "better-result";
+import type { Operation } from "./operations";
 
 export class TypesenseRequestError extends TaggedError("TypesenseRequestError")<{
-  operation: string;
+  operation: Operation;
   status: number | null;
   message: string;
 }> {

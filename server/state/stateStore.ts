@@ -80,7 +80,7 @@ export const createStateStore = ({ cluster, namespace, now, log }: StateStoreDep
 
   const createIfMissing = (name: string): Promise<Result<string, StateStoreError>> =>
     cluster
-      .request("collections.get", (c) => c.collections(name).retrieve())
+      .request("collections.retrieve", (c) => c.collections(name).retrieve())
       .then(absentOnNotFound)
       .then(Result.andThenAsync((existing) => (existing === null ? create(name) : Promise.resolve(Result.ok(name)))));
 
@@ -144,7 +144,7 @@ export const createStateStore = ({ cluster, namespace, now, log }: StateStoreDep
   const list = <K extends StateKind>(kind: K) =>
     withCollection((name) =>
       cluster
-        .request("documents.export", (c) =>
+        .request("collections.documents.export", (c) =>
           c
             .collections(name)
             .documents()
@@ -165,13 +165,13 @@ export const createStateStore = ({ cluster, namespace, now, log }: StateStoreDep
     get: (kind, id) =>
       withCollection((name) =>
         cluster
-          .request("documents.get", (c) => c.collections<Document>(name).documents(id).retrieve())
+          .request("collections.documents.retrieve", (c) => c.collections<Document>(name).documents(id).retrieve())
           .then(absentOnNotFound),
       ).then(Result.map((raw) => (raw === null ? null : (read(kind, raw)?.data ?? null)))),
     put: (kind, id, data) =>
       withCollection((name) =>
         cluster
-          .request("documents.upsert", (c) =>
+          .request("collections.documents.upsert", (c) =>
             c.collections<Document>(name).documents().upsert({ id, kind, data, updated_at: now() }),
           )
           .then(Result.map(() => undefined)),
@@ -179,7 +179,9 @@ export const createStateStore = ({ cluster, namespace, now, log }: StateStoreDep
     list,
     remove: (id) =>
       withCollection((name) =>
-        cluster.request("documents.delete", (c) => c.collections(name).documents(id).delete()).then(ignoreNotFound),
+        cluster
+          .request("collections.documents.delete", (c) => c.collections(name).documents(id).delete())
+          .then(ignoreNotFound),
       ),
   };
 };

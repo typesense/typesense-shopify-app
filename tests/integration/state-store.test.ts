@@ -1,11 +1,11 @@
-import { Result } from "better-result";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { createStateStore } from "@server/state/stateStore";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
-import { TypesenseRequestError } from "@server/typesense/errors";
 import { fixedNamespace } from "@server/typesense/namespace";
+import Collection from "typesense/lib/Typesense/Collection";
+import Collections from "typesense/lib/Typesense/Collections";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
 let ts: TypesenseHandle;
@@ -13,26 +13,8 @@ let ts: TypesenseHandle;
 const realCluster = (): TypesenseCluster =>
   createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(ts.apiKey) });
 
-// the first collection lookup fails as if the cluster were unreachable
-const flakyCluster = (): TypesenseCluster => {
-  const cluster = realCluster();
-  let failed = false;
-  return {
-    ...cluster,
-    request: (operation, f) => {
-      if (operation !== "collections.get" || failed) {
-        return cluster.request(operation, f);
-      }
-      failed = true;
-      return Promise.resolve(
-        Result.err(new TypesenseRequestError({ operation, status: null, message: "connect ECONNREFUSED" })),
-      );
-    },
-  };
-};
-
-const storeFor = (ns: string, cluster: TypesenseCluster = realCluster()) =>
-  createStateStore({ cluster, namespace: fixedNamespace(ns), now: Date.now, log: silentLogger });
+const storeFor = (ns: string) =>
+  createStateStore({ cluster: realCluster(), namespace: fixedNamespace(ns), now: Date.now, log: silentLogger });
 
 beforeAll(async () => {
   ts = await startTypesense();
@@ -42,9 +24,15 @@ afterAll(async () => {
   await ts?.stop();
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("state store", () => {
   it("creates the state collection once the cluster is reachable again", async () => {
-    const store = storeFor("s880001", flakyCluster());
+    // the first collection lookup fails as if the cluster were unreachable
+    vi.spyOn(Collection.prototype, "retrieve").mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    const store = storeFor("s880001");
     const failed = await store.put("schema", "schema:products", { schemaHash: "a" });
     expect(failed.isErr() && failed.error.message).toMatch(/ECONNREFUSED/);
 
@@ -54,21 +42,11 @@ describe("state store", () => {
   });
 
   it("creates the state collection only once for concurrent first calls", async () => {
-    const cluster = realCluster();
-    let creates = 0;
-    const counting: TypesenseCluster = {
-      ...cluster,
-      request: (operation, f) => {
-        if (operation === "collections.create") {
-          creates += 1;
-        }
-        return cluster.request(operation, f);
-      },
-    };
-    const store = storeFor("s880002", counting);
+    const create = vi.spyOn(Collections.prototype, "create");
+    const store = storeFor("s880002");
     const names = await Promise.all(Array.from({ length: 5 }, () => store.collection()));
     expect(new Set(names.map((n) => n.unwrap()))).toEqual(new Set(["s880002_meta"]));
-    expect(creates).toBe(1);
+    expect(create).toHaveBeenCalledOnce();
   });
 
   it("recreates the state collection when it disappears underneath", async () => {
@@ -80,7 +58,9 @@ describe("state store", () => {
     expect((await store.put("schema", "schema:products", { schemaHash: "b" })).isOk()).toBe(true);
     const entries = await store.list("schema");
     expect(entries.isOk() && entries.value.map((e) => e.data)).toEqual([{ schemaHash: "b" }]);
-    const collection = await realCluster().request("collections.get", (c) => c.collections("s880003_meta").retrieve());
+    const collection = await realCluster().request("collections.retrieve", (c) =>
+      c.collections("s880003_meta").retrieve(),
+    );
     expect(collection.isOk()).toBe(true);
   });
 
@@ -89,7 +69,7 @@ describe("state store", () => {
     await store.put("schema", "schema:products", { schemaHash: "a" });
     await store.put("schema", "schema:collections", { schemaHash: "c" });
     await store.put("webhook", "webhook:products/update", { lastReceivedAt: "2026-10-12T00:00:00Z" });
-    await realCluster().request("documents.upsert", (c) =>
+    await realCluster().request("collections.documents.upsert", (c) =>
       c
         .collections("s880004_meta")
         .documents()

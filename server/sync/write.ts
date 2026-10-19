@@ -53,7 +53,7 @@ export const reportFromResults = (results: ReadonlyArray<ImportResponse>, submit
 
 const aborted = () =>
   Result.err<never, TypesenseRequestError>(
-    new TypesenseRequestError({ operation: "documents.import", status: null, message: "import aborted" }),
+    new TypesenseRequestError({ operation: "collections.documents.import", status: null, message: "import aborted" }),
   );
 
 export interface ImportOptions {
@@ -82,7 +82,7 @@ export const createWriter = ({ cluster, settings, now }: WriterDeps): Writer => 
     action: ImportAction,
     abortSignal: AbortSignal,
   ) =>
-    cluster.request("documents.import", (c) =>
+    cluster.request("collections.documents.import", (c) =>
       c
         .collections<DocumentSchema>(collection)
         .documents()
@@ -178,7 +178,9 @@ export const deleteByFilter = (
   filterBy: string,
 ): Promise<Result<number, TypesenseRequestError>> =>
   cluster
-    .request("documents.delete", (c) => c.collections(collection).documents().delete({ filter_by: filterBy }))
+    .request("collections.documents.delete", (c) =>
+      c.collections(collection).documents().delete({ filter_by: filterBy }),
+    )
     .then((result) => absentOnNotFound(result).map((response) => response?.num_deleted ?? 0));
 
 export interface ExportQuery<S extends z.ZodType> {
@@ -189,7 +191,7 @@ export interface ExportQuery<S extends z.ZodType> {
 
 const exportFailed = (cause: unknown) =>
   new TypesenseRequestError({
-    operation: "documents.export",
+    operation: "collections.documents.exportStream",
     status: null,
     message: cause instanceof Error ? cause.message : String(cause),
   });
@@ -203,7 +205,7 @@ export const exportWhere = async <S extends z.ZodType>(
   visit: (doc: z.output<S>) => void,
 ): Promise<Result<number, TypesenseRequestError | DecodeFailed>> => {
   const opened = absentOnNotFound(
-    await cluster.request("documents.export", (c) =>
+    await cluster.request("collections.documents.exportStream", (c) =>
       c.collections(collection).documents().exportStream({
         filter_by: query.filterBy,
         include_fields: query.includeFields,

@@ -17,13 +17,13 @@ afterAll(async () => {
 
 describe("typesense cluster", () => {
   it("returns what the client answers", async () => {
-    const debug = await cluster.request("debug", (c) => c.debug.retrieve());
+    const debug = await cluster.request("debug.retrieve", (c) => c.debug.retrieve());
     expect(debug.isOk() && debug.value.version).toMatch(/^30\./);
   });
 
   it("turns a rejection into an error with its operation and status", async () => {
-    const missing = await cluster.request("collections.get", (c) => c.collections("nope").retrieve());
-    expect(missing.isErr() && missing.error).toMatchObject({ operation: "collections.get", status: 404 });
+    const missing = await cluster.request("collections.retrieve", (c) => c.collections("nope").retrieve());
+    expect(missing.isErr() && missing.error).toMatchObject({ operation: "collections.retrieve", status: 404 });
     const create = () =>
       cluster.request("collections.create", (c) =>
         c.collections().create({ name: "t_conflict", fields: [{ name: "title", type: "string" }] }),
@@ -35,7 +35,7 @@ describe("typesense cluster", () => {
 
   it("reads a 404 as absent on a lookup and as done on a delete, and nothing else", async () => {
     const lookup = await cluster
-      .request("collections.get", (c) => c.collections("nope").retrieve())
+      .request("collections.retrieve", (c) => c.collections("nope").retrieve())
       .then(absentOnNotFound);
     expect(lookup.unwrap()).toBeNull();
     const deleted = await cluster
@@ -44,7 +44,7 @@ describe("typesense cluster", () => {
     expect(deleted.isOk()).toBe(true);
     const unauthorized = createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted("wrong") });
     const rejected = await unauthorized
-      .request("collections.get", (c) => c.collections("nope").retrieve())
+      .request("collections.retrieve", (c) => c.collections("nope").retrieve())
       .then(absentOnNotFound);
     expect(rejected.isErr() && rejected.error.status).toBe(401);
   });

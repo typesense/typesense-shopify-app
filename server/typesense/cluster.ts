@@ -3,6 +3,7 @@ import { Client } from "typesense";
 import type { Node } from "../domain/connection";
 import type { Redacted } from "../lib/redacted";
 import { TypesenseRequestError } from "./errors";
+import type { Labelled, LabelledClient, Operation } from "./operations";
 
 export interface ClusterConfig {
   readonly nodes: ReadonlyArray<Node>;
@@ -18,8 +19,11 @@ export type Call<A> = Promise<Result<A, TypesenseRequestError>>;
 export interface TypesenseCluster {
   // the client retries 5xx, a lagging cluster included, and network errors across the nodes
   readonly client: Client;
-  // a client call whose rejection becomes an error value
-  request<A>(operation: string, f: (client: Client) => Promise<A>): Call<A>;
+  // a client call whose rejection becomes an error value. f must return the promise of the named method
+  request<O extends Operation, A>(
+    operation: O,
+    f: (client: LabelledClient) => Labelled<Promise<A>, NoInfer<O>>,
+  ): Call<A>;
 }
 
 const statusOf = (cause: unknown): number | null =>
@@ -28,7 +32,7 @@ const statusOf = (cause: unknown): number | null =>
     : null;
 
 const toRequestError =
-  (operation: string) =>
+  (operation: Operation) =>
   (cause: unknown): TypesenseRequestError =>
     new TypesenseRequestError({
       operation,

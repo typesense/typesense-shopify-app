@@ -16,7 +16,9 @@ const memoryStore = () => {
     put: (_kind, id, data) => {
       if (failing.put) {
         return Promise.resolve(
-          Result.err(new TypesenseRequestError({ operation: "documents.upsert", status: 503, message: "lagging" })),
+          Result.err(
+            new TypesenseRequestError({ operation: "collections.documents.upsert", status: 503, message: "lagging" }),
+          ),
         );
       }
       if (gate.hold) {

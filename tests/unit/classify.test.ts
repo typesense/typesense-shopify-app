@@ -7,7 +7,7 @@ import { classify, describeError } from "@server/tasks/classify";
 import { TypesenseRequestError } from "@server/typesense/errors";
 
 const typesense = (status: number | null, message = "failed") =>
-  new TypesenseRequestError({ operation: "documents.import", status, message });
+  new TypesenseRequestError({ operation: "collections.documents.import", status, message });
 
 const auth = (status: number | null, tokenRejected = false) =>
   new ShopifyAuthError({ status, message: "rejected", tokenRejected });
