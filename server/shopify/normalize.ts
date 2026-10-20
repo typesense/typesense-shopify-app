@@ -54,7 +54,7 @@ export const collectionsBulkQuery = (publicationId: string) => `{
 }`;
 
 export const productIdsBulkQuery = `{
-  products(query: "status:active") { edges { node { id } } }
+  products(query: "status:active AND published_status:published") { edges { node { id } } }
 }`;
 
 export const ProductsRefetchQuery = `#graphql

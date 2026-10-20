@@ -186,7 +186,7 @@ export const deleteByFilter = (
     .then((result) => absentOnNotFound(result).map((response) => response?.num_deleted ?? 0));
 
 export interface ExportQuery<S extends z.ZodType> {
-  readonly filterBy: string;
+  readonly filterBy?: string;
   readonly includeFields: string;
   readonly schema: S;
 }
@@ -208,10 +208,13 @@ export const exportWhere = async <S extends z.ZodType>(
 ): Promise<Result<number, TypesenseRequestError | DecodeFailed>> => {
   const opened = absentOnNotFound(
     await cluster.request("collections.documents.exportStream", (c) =>
-      c.collections(collection).documents().exportStream({
-        filter_by: query.filterBy,
-        include_fields: query.includeFields,
-      }),
+      c
+        .collections(collection)
+        .documents()
+        .exportStream({
+          ...(query.filterBy === undefined ? {} : { filter_by: query.filterBy }),
+          include_fields: query.includeFields,
+        }),
     ),
   );
   if (opened.isErr()) {

@@ -95,6 +95,12 @@ const PAGE_SIZE = 100;
 
 export const resourceEnabled = (settings: IndexSettings, resource: SyncResource): boolean => settings[resource];
 
+// through the alias, a dangling one counts as missing
+export const searchable = (cluster: TypesenseCluster, alias: string): Promise<Result<boolean, TypesenseRequestError>> =>
+  cluster
+    .request("collections.retrieve", (c) => c.collections(alias).retrieve())
+    .then((result) => absentOnNotFound(result).map((found) => found !== null));
+
 const SCHEMAS: {
   readonly [R in SyncResource]: (name: string, settings: IndexSettings, ctx: SchemaContext) => CollectionCreateSchema;
 } = {
@@ -208,12 +214,6 @@ export const createFullReindex = ({
     cluster
       .request("aliases.retrieve", (c) => c.aliases(alias).retrieve())
       .then((result) => absentOnNotFound(result).map((found) => found?.collection_name ?? null));
-
-  // through the alias, a dangling one counts as missing
-  const searchable = (alias: string): Promise<Result<boolean, TypesenseRequestError>> =>
-    cluster
-      .request("collections.retrieve", (c) => c.collections(alias).retrieve())
-      .then((result) => absentOnNotFound(result).map((found) => found !== null));
 
   const dropCollection = (name: string): Promise<Result<void, TypesenseRequestError>> =>
     cluster.request("collections.delete", (c) => c.collections(name).delete()).then(ignoreNotFound);
@@ -603,7 +603,7 @@ export const createFullReindex = ({
     }
     const missing: Array<SyncResource> = [];
     for (const resource of indexed()) {
-      const found = await searchable(resourceName(ns.value, resource));
+      const found = await searchable(cluster, resourceName(ns.value, resource));
       if (found.isErr()) {
         return found;
       }
@@ -626,7 +626,7 @@ export const createFullReindex = ({
     const drifted: Array<SyncResource> = [];
     for (const resource of indexed()) {
       const alias = resourceName(ns.value, resource);
-      const found = await searchable(alias);
+      const found = await searchable(cluster, alias);
       if (found.isErr()) {
         return found;
       }

@@ -23,8 +23,8 @@ export const BuildState = z.object({
 export type BuildState = z.infer<typeof BuildState>;
 
 export const ReconcileState = z.object({
-  lastStartedAt: z.string(),
-  lastFinishedAt: z.string().optional(),
+  lastStartedAt: z.iso.datetime(),
+  lastFinishedAt: z.iso.datetime().optional(),
 });
 export type ReconcileState = z.infer<typeof ReconcileState>;
 

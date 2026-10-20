@@ -24,7 +24,7 @@ export type BuildReason = z.infer<typeof BuildReason>;
 export const TaskPayloads = {
   "sync.full-reindex": z.object({ resource: SyncResource, reason: BuildReason }),
   "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()) }),
-  "sync.reconcile": z.object({ resource: SyncResource, since: z.string().nullable(), mode: ReconcileMode }),
+  "sync.reconcile": z.object({ resource: SyncResource, since: z.iso.datetime().nullable(), mode: ReconcileMode }),
   "config.publish": z.object({ reason: z.string() }),
   "connection.probe": z.object({}),
   "connection.remove-data": z.object({}),

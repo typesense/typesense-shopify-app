@@ -8,13 +8,13 @@ import type { Catalog, CollectionMembers } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
 import { type ProductInput, withCollectionPositions } from "../shopify/normalize";
 import type { ShopDetails } from "../shopify/shopDetails";
-import { absentOnNotFound, type TypesenseCluster } from "../typesense/cluster";
+import type { TypesenseCluster } from "../typesense/cluster";
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
 import { buildCollectionDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
-import { resourceEnabled } from "./fullReindex";
+import { resourceEnabled, searchable } from "./fullReindex";
 import type { Indexer, IndexerError } from "./indexer";
 import {
   addReports,
@@ -36,7 +36,7 @@ export interface RefetchReport extends WriteReport {
 
 export const emptyRefetchReport: RefetchReport = { ...emptyReport, deleted: 0, stale: 0 };
 
-const addRefetchReports = (a: RefetchReport, b: RefetchReport): RefetchReport => ({
+export const addRefetchReports = (a: RefetchReport, b: RefetchReport): RefetchReport => ({
   ...addReports(a, b),
   deleted: a.deleted + b.deleted,
   stale: a.stale + b.stale,
@@ -126,12 +126,6 @@ export const createRefetch = ({
   log,
   now,
 }: RefetchDeps): Refetch => {
-  // through the alias, a resource the full reindex has not built yet has nothing to refetch
-  const live = (alias: string): Promise<Result<boolean, TypesenseRequestError>> =>
-    cluster
-      .request("collections.retrieve", (c) => c.collections(alias).retrieve())
-      .then((result) => absentOnNotFound(result).map((found) => found !== null));
-
   const start = async (ns: string, signal: AbortSignal | undefined): Promise<Result<Run, RefetchError>> => {
     const shop = await shopDetails.get();
     if (shop.isErr()) {
@@ -261,11 +255,12 @@ export const createRefetch = ({
     return Result.ok({ ...imported.value, deleted, stale: plan.stale });
   };
 
+  // a resource the full reindex has not built yet has nothing to refetch
   const whenLive = (
     alias: string,
     f: () => Promise<Result<RefetchReport, RefetchError>>,
   ): Promise<Result<RefetchReport, RefetchError>> =>
-    live(alias).then(
+    searchable(cluster, alias).then(
       Result.andThenAsync((found: boolean) => (found ? f() : Promise.resolve(Result.ok(emptyRefetchReport)))),
     );
 

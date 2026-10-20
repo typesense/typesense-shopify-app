@@ -1,19 +1,24 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultIndexSettings } from "@server/domain/indexSettings";
+import { defaultIndexSettings, type IndexSettings } from "@server/domain/indexSettings";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
+import { createBulk } from "@server/shopify/bulk";
 import { createCatalog } from "@server/shopify/catalog";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
 import { RefetchProduct } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
+import { stateIds } from "@server/state/documents";
+import { createStateStore } from "@server/state/stateStore";
 import { schemaFor } from "@server/sync/fullReindex";
 import { createIndexer } from "@server/sync/indexer";
+import { createReconcile } from "@server/sync/reconcile";
 import { createRefetch } from "@server/sync/refetch";
 import { createWriter } from "@server/sync/write";
+import { ReconcileMode, SYNC_RESOURCES } from "@server/tasks/contracts";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { fixedNamespace } from "@server/typesense/namespace";
-import { collectionLine } from "../support/bulk";
+import { collectionLine, type JsonlServer, startJsonlServer } from "../support/bulk";
 import Documents from "typesense/lib/Typesense/Documents";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
@@ -45,6 +50,20 @@ const shop = {
   collections: new Map<string, unknown>(),
   members: new Map<string, { sortOrder: string; ids: ReadonlyArray<string> }>(),
   hold: null as Promise<void> | null,
+  listHold: null as Promise<void> | null,
+  bulkHold: null as Promise<void> | null,
+  productQueries: [] as Array<unknown>,
+  collectionQueries: [] as Array<unknown>,
+};
+
+const unset = () => undefined;
+
+const held = (): [Promise<void>, () => void] => {
+  let release: () => void = unset;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return [hold, release];
 };
 
 const numeric = (gid: unknown) => String(gid).split("/").pop() ?? "";
@@ -71,6 +90,44 @@ const responses: FakeResponses = {
     return answer;
   },
   typesenseCollectionsRefetch: nodesFrom(shop.collections),
+  typesenseProductIds: async (variables: Record<string, unknown>) => {
+    shop.productQueries.push(variables.query);
+    const hold = shop.listHold;
+    shop.listHold = null;
+    await hold;
+    return {
+      products: {
+        pageInfo: page,
+        nodes: [...shop.products.keys()].map((id) => ({ id: `gid://shopify/Product/${id}` })),
+      },
+    };
+  },
+  typesenseCollectionIds: (variables: Record<string, unknown>) => {
+    shop.collectionQueries.push(variables.query);
+    return {
+      collections: {
+        pageInfo: page,
+        nodes: [...shop.collections.keys()].map((id) => ({
+          id: `gid://shopify/Collection/${id}`,
+          sortOrder: "MANUAL",
+        })),
+      },
+    };
+  },
+  typesenseBulkRunning: { bulkOperations: { nodes: [] } },
+  typesenseBulkRun: {
+    bulkOperationRunQuery: {
+      bulkOperation: { id: "gid://shopify/BulkOperation/1", status: "CREATED" },
+      userErrors: [],
+    },
+  },
+  typesenseBulkStatus: async () => {
+    await shop.bulkHold;
+    return {
+      bulkOperation: { status: "COMPLETED", errorCode: null, objectCount: "0", url: files.url("product-ids") },
+    };
+  },
+  typesenseBulkCancel: { bulkOperationCancel: { userErrors: [] } },
   typesenseCollectionProducts: (variables: Record<string, unknown>) => {
     const members = shop.members.get(numeric(variables.id));
     return {
@@ -86,28 +143,50 @@ const responses: FakeResponses = {
 };
 
 let ts: TypesenseHandle;
+let files: JsonlServer;
 let cluster: TypesenseCluster;
 
-const services = ({ namespace = NS, idsPerRequest = 50 } = {}) => {
+interface Options {
+  readonly namespace?: string;
+  readonly idsPerRequest?: number;
+  readonly settings?: Partial<IndexSettings>;
+}
+
+const services = ({ namespace = NS, idsPerRequest = 50, settings: overrides = {} }: Options = {}) => {
   const admin = fakeShopifyAdmin(responses);
   const ns = fixedNamespace(namespace);
+  const settings = { ...defaultIndexSettings, ...overrides };
+  const catalog = createCatalog({ admin, settings: { idsPerRequest } });
+  const writer = createWriter({
+    cluster,
+    settings: { documentsPerRequest: 1000, timeoutSeconds: 60, retrySeconds: 0 },
+    now: Date.now,
+  });
   const refetch = createRefetch({
     cluster,
     namespace: ns,
     shopDetails: createShopDetails({ admin }),
-    settings: defaultIndexSettings,
-    catalog: createCatalog({ admin, settings: { idsPerRequest } }),
-    writer: createWriter({
-      cluster,
-      settings: { documentsPerRequest: 1000, timeoutSeconds: 60, retrySeconds: 0 },
-      now: Date.now,
-    }),
+    settings,
+    catalog,
+    writer,
     indexer: createIndexer({ cluster, namespace: ns, queueRefetch: () => undefined }),
     log: silentLogger,
     now: Date.now,
   });
+  const store = createStateStore({ cluster, namespace: ns, now: Date.now, log: silentLogger });
+  const reconcile = createReconcile({
+    cluster,
+    namespace: ns,
+    settings,
+    catalog,
+    bulk: createBulk({ admin, fetch, log: silentLogger, settings: { pollSeconds: 1 } }),
+    refetch,
+    store,
+    log: silentLogger,
+    now: Date.now,
+  });
   const calls = (operation: string) => admin.calls.filter((c) => c.operation === operation);
-  return { refetch, calls };
+  return { writer, refetch, reconcile, store, calls };
 };
 
 const docsIn = async (collection: string): Promise<Array<Record<string, unknown>>> =>
@@ -163,7 +242,7 @@ const storedCollection = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 beforeAll(async () => {
-  ts = await startTypesense();
+  [ts, files] = await Promise.all([startTypesense(), startJsonlServer()]);
   cluster = createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(ts.apiKey) });
   for (const resource of ["products", "collections"] as const) {
     const physical = `${NS}_${resource}__1`;
@@ -177,7 +256,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  await ts?.stop();
+  await Promise.all([ts?.stop(), files?.close()]);
 });
 
 beforeEach(async () => {
@@ -185,8 +264,19 @@ beforeEach(async () => {
   shop.collections.clear();
   shop.members.clear();
   shop.hold = null;
+  shop.listHold = null;
+  shop.bulkHold = null;
+  shop.productQueries = [];
+  shop.collectionQueries = [];
+  files.set("product-ids", "");
   for (const collection of [PRODUCTS, COLLECTIONS]) {
     await cluster.client.collections(collection).documents().delete({ filter_by: "updated_at:>=0" });
+  }
+  const store = createStateStore({ cluster, namespace: fixedNamespace(NS), now: Date.now, log: silentLogger });
+  for (const resource of SYNC_RESOURCES) {
+    for (const mode of ReconcileMode.options) {
+      (await store.remove(stateIds.reconcile(resource, mode))).unwrap();
+    }
   }
 });
 
@@ -236,10 +326,8 @@ describe("product refetch", () => {
   });
 
   it("starts a product refetch only after a running collection refetch has written", async () => {
-    let release: (() => void) | undefined;
-    shop.hold = new Promise((resolve) => {
-      release = resolve;
-    });
+    const [hold, release] = held();
+    shop.hold = hold;
     shop.collections.set("502", collectionLine("502", "sale", "BEST_SELLING", 1));
     shop.members.set("502", { sortOrder: "BEST_SELLING", ids: ["1001"] });
     shop.products.set("1001", productNode("1001", { status: "DRAFT" }));
@@ -252,7 +340,7 @@ describe("product refetch", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(app.calls("typesenseProductsRefetch")).toHaveLength(1);
 
-    release?.();
+    release();
     expect((await older).unwrap()).toMatchObject({ written: 1 });
     expect((await newer).unwrap()).toMatchObject({ written: 4 });
     expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10012", "10013", "10014"]);
@@ -326,5 +414,209 @@ describe("collection refetch", () => {
       "1002": { "501": 2 },
       "1003": { "501": 3 },
     });
+  });
+});
+
+describe("import", () => {
+  it("keeps a document whose named tag does not fit the inferred type and drops the field", async () => {
+    const { writer } = services();
+    const first = await writer.importDocuments(PRODUCTS, [
+      storedVariant("10011", "1001", { named_tags: { weight: 2.5, family: "dark" } }),
+    ]);
+    const second = await writer.importDocuments(PRODUCTS, [
+      storedVariant("10021", "1002", { named_tags: { weight: "heavy", family: "light" } }),
+    ]);
+    expect([first.unwrap(), second.unwrap()]).toEqual([
+      { written: 1, failed: 0, failures: [] },
+      { written: 1, failed: 0, failures: [] },
+    ]);
+    expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10021"]);
+    const ids = async (filterBy: string) =>
+      (
+        await cluster.client.collections<{ id: string }>(PRODUCTS).documents().search({ q: "*", filter_by: filterBy })
+      ).hits?.map((h) => h.document.id);
+    expect(await ids("named_tags.weight:>0")).toEqual(["10011"]);
+    expect(await ids("named_tags.family:=light")).toEqual(["10021"]);
+  });
+});
+
+const productIdLines = (ids: ReadonlyArray<string>) =>
+  ids.map((id) => `${JSON.stringify({ id: `gid://shopify/Product/${id}` })}\n`).join("");
+
+const refetchedIds = (calls: ReadonlyArray<{ readonly variables: Record<string, unknown> }>) =>
+  calls.map((c) => (Array.isArray(c.variables.ids) ? c.variables.ids.map(numeric) : []));
+
+describe("reconcile", () => {
+  it("asks shopify for products updated since the given time, then since the last run", async () => {
+    shop.products.set("1001", productNode("1001"));
+    const app = services();
+
+    const first = (await app.reconcile.run("products", "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+    expect(first).toMatchObject({
+      resource: "products",
+      mode: "updated_at",
+      since: "2026-09-01T00:00:00Z",
+      written: 4,
+    });
+    expect(shop.productQueries).toEqual(["updated_at:>='2026-09-01T00:00:00Z'"]);
+
+    const bookmark = (await app.store.get("reconcile", stateIds.reconcile("products", "updated_at"))).unwrap();
+    const lastStartedAt = Date.parse(bookmark?.lastStartedAt ?? "");
+    const second = (await app.reconcile.run("products", null, "updated_at")).unwrap();
+    expect(Date.parse(second?.since ?? "")).toBe(Math.floor((lastStartedAt - 60_000) / 1000) * 1000);
+  });
+
+  it("asks shopify for collections updated since the given time", async () => {
+    shop.collections.set("502", collectionLine("502", "sale", "BEST_SELLING", 1));
+    shop.members.set("502", { sortOrder: "BEST_SELLING", ids: [] });
+
+    const report = (await services().reconcile.run("collections", "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+    expect(report).toMatchObject({ resource: "collections", written: 1 });
+    expect(shop.collectionQueries).toEqual(["updated_at:>='2026-09-01T00:00:00Z'"]);
+    expect((await docsIn(COLLECTIONS)).map((d) => d.id)).toEqual(["502"]);
+  });
+
+  it("deletes products shopify no longer has and fetches the ones the index misses", async () => {
+    await seed(PRODUCTS, [storedVariant("20011", "2001"), storedVariant("10011", "1001")]);
+    shop.products.set("1001", productNode("1001"));
+    shop.products.set("5005", productNode("5005"));
+    files.set("product-ids", productIdLines(["1001", "5005"]));
+    const app = services();
+
+    const report = (await app.reconcile.run("products", null, "id_diff")).unwrap();
+    expect(report).toMatchObject({ since: null, deleted: 1, written: 4 });
+    expect([...new Set((await docsIn(PRODUCTS)).map((d) => d.product_id))]).toEqual(["1001", "5005"]);
+    expect(refetchedIds(app.calls("typesenseProductsRefetch"))).toEqual([["5005", "2001"]]);
+  });
+
+  it("refetches an indexed product missing from shopify's ids instead of deleting it", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001")]);
+    shop.products.set("1001", productNode("1001"));
+
+    const report = (await services().reconcile.run("products", null, "id_diff")).unwrap();
+    expect(report).toMatchObject({ deleted: 0, written: 4 });
+    expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10012", "10013", "10014"]);
+  });
+
+  it("deletes a collection shopify no longer has, refetches its products and adds the one the index misses", async () => {
+    await seed(COLLECTIONS, [storedCollection("505")]);
+    await seed(PRODUCTS, [storedVariant("30011", "3001", { collection_ids: ["505"], collections: ["gone"] })]);
+    shop.products.set("3001", productNode("3001"));
+    shop.collections.set("502", collectionLine("502", "sale", "BEST_SELLING", 1));
+    shop.members.set("502", { sortOrder: "BEST_SELLING", ids: [] });
+
+    const report = (await services().reconcile.run("collections", null, "id_diff")).unwrap();
+    expect(report).toMatchObject({ written: 5, deleted: 1 });
+    expect((await docsIn(COLLECTIONS)).map((d) => d.id)).toEqual(["502"]);
+    const products = await docsIn(PRODUCTS);
+    expect(products.map((d) => d.id)).toEqual(["30011", "30012", "30013", "30014"]);
+    expect(products.every((d) => Array.isArray(d.collection_ids) && !d.collection_ids.includes("505"))).toBe(true);
+  });
+
+  it("lets a debounced refetch run between reconcile pages", async () => {
+    for (const id of ["1001", "1002", "3001"]) {
+      shop.products.set(id, productNode(id));
+    }
+    const [hold, release] = held();
+    shop.hold = hold;
+    const app = services({ idsPerRequest: 1 });
+    const reconciled = app.reconcile.run("products", "2026-09-01T00:00:00Z", "updated_at");
+    await vi.waitFor(() => expect(app.calls("typesenseProductsRefetch")).toHaveLength(1));
+
+    const debounced = app.refetch.products(["3001"]);
+    release();
+    expect((await reconciled).unwrap()).toMatchObject({ written: 12 });
+    expect((await debounced).unwrap()).toMatchObject({ written: 4 });
+    expect(refetchedIds(app.calls("typesenseProductsRefetch"))).toEqual([["1001"], ["3001"], ["1002"], ["3001"]]);
+  });
+
+  it("shows a run in progress until it finishes", async () => {
+    shop.products.set("1001", productNode("1001"));
+    const [hold, release] = held();
+    shop.listHold = hold;
+    const app = services();
+    const result = app.reconcile.run("products", "2026-09-01T00:00:00Z", "updated_at");
+    await vi.waitFor(() => expect(app.calls("typesenseProductIds")).toHaveLength(1));
+
+    const [current] = app.reconcile.running();
+    expect(current).toMatchObject({ resource: "products", mode: "updated_at" });
+    expect(Number.isNaN(Date.parse(current?.startedAt ?? ""))).toBe(false);
+    release();
+    expect((await result).unwrap()).toMatchObject({ written: 4 });
+    expect(app.reconcile.running()).toEqual([]);
+  });
+
+  it("clears the run in progress and keeps the bookmark when it is aborted", async () => {
+    shop.products.set("1001", productNode("1001"));
+    const [hold] = held();
+    shop.listHold = hold;
+    const app = services();
+    const controller = new AbortController();
+    const result = app.reconcile.run("products", null, "updated_at", { signal: controller.signal });
+    await vi.waitFor(() => expect(app.calls("typesenseProductIds")).toHaveLength(1));
+    expect(app.reconcile.running()).toHaveLength(1);
+
+    controller.abort();
+    expect((await result).isErr()).toBe(true);
+    expect(app.reconcile.running()).toEqual([]);
+    expect((await app.store.get("reconcile", stateIds.reconcile("products", "updated_at"))).unwrap()).toBeNull();
+    expect(app.calls("typesenseProductsRefetch")).toEqual([]);
+  });
+
+  it("stops between pages when aborted", async () => {
+    for (const id of ["1001", "1002"]) {
+      shop.products.set(id, productNode(id));
+    }
+    const [hold, release] = held();
+    shop.hold = hold;
+    const app = services({ idsPerRequest: 1 });
+    const controller = new AbortController();
+    const result = app.reconcile.run("products", null, "updated_at", { signal: controller.signal });
+    await vi.waitFor(() => expect(app.calls("typesenseProductsRefetch")).toHaveLength(1));
+
+    controller.abort();
+    release();
+    expect((await result).isErr()).toBe(true);
+    expect(app.calls("typesenseProductsRefetch")).toHaveLength(1);
+    expect((await app.store.get("reconcile", stateIds.reconcile("products", "updated_at"))).unwrap()).toBeNull();
+  });
+
+  it("stops waiting for shopify's ids when aborted", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001")]);
+    const [hold] = held();
+    shop.bulkHold = hold;
+    const app = services();
+    const controller = new AbortController();
+    const result = app.reconcile.run("products", null, "id_diff", { signal: controller.signal });
+    await vi.waitFor(() => expect(app.calls("typesenseBulkStatus")).toHaveLength(1));
+
+    controller.abort();
+    expect((await result).isErr()).toBe(true);
+    expect(app.calls("typesenseProductsRefetch")).toEqual([]);
+    expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011"]);
+  });
+
+  it("fails on a bulk line that is not a product id and refetches nothing", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001")]);
+    files.set("product-ids", `${productIdLines(["1001"])}{"id":"gid://shopify/Collection/1002"}\n`);
+    const app = services();
+
+    const result = await app.reconcile.run("products", null, "id_diff");
+    expect(result.isErr() && result.error._tag).toBe("DecodeFailed");
+    expect(app.calls("typesenseProductsRefetch")).toEqual([]);
+  });
+
+  it("skips a resource that is not indexed", async () => {
+    const app = services({ settings: { collections: false } });
+
+    expect((await app.reconcile.run("collections", null, "id_diff")).unwrap()).toBeNull();
+    expect(app.calls("typesenseCollectionIds")).toEqual([]);
+  });
+
+  it("does nothing before the resource is built", async () => {
+    const app = services({ namespace: "s990001" });
+
+    expect((await app.reconcile.run("products", null, "id_diff")).unwrap()).toBeNull();
+    expect(app.calls("typesenseBulkRun")).toEqual([]);
   });
 });
