@@ -5,7 +5,7 @@ import { ShopifyAuthError, ShopifyGraphqlError } from "@server/shopify/errors";
 import { BuildInProgress } from "@server/state/errors";
 import { BuildFinishFailed } from "@server/sync/errors";
 import { classify, describeError } from "@server/tasks/classify";
-import { TypesenseRequestError } from "@server/typesense/errors";
+import { CleanupIncomplete, TypesenseRequestError } from "@server/typesense/errors";
 
 const typesense = (status: number | null, message = "failed") =>
   new TypesenseRequestError({ operation: "collections.documents.import", status, message });
@@ -21,6 +21,9 @@ const finished = (cause: TypesenseRequestError | DecodeFailed) =>
     cause,
     message: "x",
   });
+
+const incomplete = (failures: ReadonlyArray<TypesenseRequestError | DecodeFailed>) =>
+  new CleanupIncomplete({ failures, message: "x" });
 
 describe("task error classification", () => {
   it("discards a build that is already running", () => {
@@ -43,6 +46,12 @@ describe("task error classification", () => {
     expect(classify(typesense(null))).toBe("retry");
     expect(classify(typesense(400))).toBe("fail");
     expect(classify(typesense(404))).toBe("fail");
+  });
+
+  it("retries a cleanup that a transient error left incomplete", () => {
+    const decode = new DecodeFailed({ source: "x", issues: [], message: "invalid x" });
+    expect(classify(incomplete([typesense(403), typesense(503)]))).toBe("retry");
+    expect(classify(incomplete([typesense(403), decode]))).toBe("fail");
   });
 
   it("fails on rejected app credentials and retries a rejected token", () => {

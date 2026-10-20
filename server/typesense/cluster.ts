@@ -10,6 +10,7 @@ export interface ClusterConfig {
   readonly nearestNode: Node | null;
   readonly apiKey: Redacted;
   readonly connectionTimeoutSeconds?: number;
+  readonly numRetries?: number;
 }
 
 export type Document = Record<string, unknown>;
@@ -62,7 +63,7 @@ export const createCluster = (config: ClusterConfig): TypesenseCluster => {
     ...(config.nearestNode !== null ? { nearestNode: clientNode(config.nearestNode) } : {}),
     apiKey: config.apiKey.value(),
     connectionTimeoutSeconds: config.connectionTimeoutSeconds ?? 10,
-    numRetries: 3,
+    numRetries: config.numRetries ?? 3,
     retryIntervalSeconds: 1,
     logLevel: "silent",
   });

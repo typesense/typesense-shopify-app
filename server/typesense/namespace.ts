@@ -8,6 +8,9 @@ export interface ShopNamespace {
   get(): Promise<Result<string, ShopifyAdminError>>;
 }
 
+export const namespaceFor = (configured: Namespace | undefined, shopifyShopId: string): string =>
+  configured ?? defaultNamespace(shopifyShopId);
+
 // the configured namespace, or s<shopifyShopId> read from the admin api
 export const createShopNamespace = ({
   configured,
@@ -19,7 +22,7 @@ export const createShopNamespace = ({
   get: () =>
     configured !== undefined
       ? Promise.resolve(Result.ok(configured))
-      : shopDetails.get().then(Result.map((shop) => defaultNamespace(shop.shopifyShopId))),
+      : shopDetails.get().then(Result.map((shop) => namespaceFor(configured, shop.shopifyShopId))),
 });
 
 export const fixedNamespace = (ns: string): ShopNamespace => ({ get: () => Promise.resolve(Result.ok(ns)) });
