@@ -1,0 +1,436 @@
+import { Result } from "better-result";
+import { z } from "zod";
+import type { IndexSettings } from "../domain/indexSettings";
+import { batches } from "../lib/batches";
+import type { Logger } from "../lib/log";
+import type { ShopifyAdminError } from "../shopify/admin";
+import type { Catalog, CollectionMembers } from "../shopify/catalog";
+import type { OnlineStoreNotFound } from "../shopify/errors";
+import { type ProductInput, withCollectionPositions } from "../shopify/normalize";
+import type { ShopDetails } from "../shopify/shopDetails";
+import { absentOnNotFound, type TypesenseCluster } from "../typesense/cluster";
+import type { TypesenseRequestError } from "../typesense/errors";
+import type { ShopNamespace } from "../typesense/namespace";
+import { resourceName } from "../typesense/naming";
+import { buildCollectionDocument } from "./build/content";
+import { type BuildContext, buildProductDocuments } from "./build/products";
+import { resourceEnabled } from "./fullReindex";
+import type { Indexer, IndexerError } from "./indexer";
+import {
+  addReports,
+  deleteByFilter,
+  emptyReport,
+  exportWhere,
+  filterIn,
+  type ImportError,
+  type WriteReport,
+  type Writer,
+} from "./write";
+
+export type RefetchError = ShopifyAdminError | OnlineStoreNotFound | ImportError | IndexerError | TypesenseRequestError;
+
+export interface RefetchReport extends WriteReport {
+  readonly deleted: number;
+  readonly stale: number;
+}
+
+export const emptyRefetchReport: RefetchReport = { ...emptyReport, deleted: 0, stale: 0 };
+
+const addRefetchReports = (a: RefetchReport, b: RefetchReport): RefetchReport => ({
+  ...addReports(a, b),
+  deleted: a.deleted + b.deleted,
+  stale: a.stale + b.stale,
+});
+
+const Versioned = z.object({ id: z.string(), updated_at: z.number() });
+type Versioned = z.infer<typeof Versioned>;
+
+const StoredVariant = Versioned.extend({ product_id: z.string() });
+type StoredVariant = z.infer<typeof StoredVariant>;
+
+const IdOnly = z.object({ id: z.string() });
+
+// a late refetch must not overwrite a newer document
+export const freshDocuments = <D extends Versioned>(
+  built: ReadonlyArray<D>,
+  stored: ReadonlyArray<Versioned>,
+): ReadonlyArray<D> => {
+  const storedAt = new Map(stored.map((d) => [d.id, d.updated_at]));
+  return built.filter((d) => d.updated_at >= (storedAt.get(d.id) ?? 0));
+};
+
+export interface ProductWritePlan<D> {
+  readonly write: ReadonlyArray<D>;
+  readonly stale: number;
+  readonly removed: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+export const planProductWrite = <D extends StoredVariant>(
+  built: ReadonlyArray<D>,
+  stored: ReadonlyArray<StoredVariant>,
+): ProductWritePlan<D> => {
+  const write = freshDocuments(built, stored);
+  const kept = new Set(built.map((d) => d.id));
+  const removed = new Map<string, Array<string>>();
+  for (const d of stored) {
+    if (!kept.has(d.id)) {
+      removed.set(d.product_id, [...(removed.get(d.product_id) ?? []), d.id]);
+    }
+  }
+  return { write, stale: built.length - write.length, removed };
+};
+
+export interface RefetchOptions {
+  readonly signal?: AbortSignal;
+}
+
+export interface Refetch {
+  products(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
+  collections(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
+}
+
+export interface RefetchDeps {
+  readonly cluster: TypesenseCluster;
+  readonly namespace: ShopNamespace;
+  readonly shopDetails: ShopDetails;
+  readonly settings: IndexSettings;
+  readonly catalog: Catalog;
+  readonly writer: Writer;
+  readonly indexer: Indexer;
+  readonly log: Logger;
+  readonly now: () => number;
+}
+
+interface Run {
+  readonly ns: string;
+  readonly ctx: BuildContext;
+  readonly publicationId: string;
+  readonly signal: AbortSignal | undefined;
+  readonly members: Map<string, CollectionMembers | null>;
+}
+
+type Positions = ReadonlyMap<string, ReadonlyMap<string, number>>;
+
+const NO_POSITIONS: ReadonlyMap<string, number> = new Map();
+
+const settled = () => undefined;
+
+export const createRefetch = ({
+  cluster,
+  namespace,
+  shopDetails,
+  settings,
+  catalog,
+  writer,
+  indexer,
+  log,
+  now,
+}: RefetchDeps): Refetch => {
+  // through the alias, a resource the full reindex has not built yet has nothing to refetch
+  const live = (alias: string): Promise<Result<boolean, TypesenseRequestError>> =>
+    cluster
+      .request("collections.retrieve", (c) => c.collections(alias).retrieve())
+      .then((result) => absentOnNotFound(result).map((found) => found !== null));
+
+  const start = async (ns: string, signal: AbortSignal | undefined): Promise<Result<Run, RefetchError>> => {
+    const shop = await shopDetails.get();
+    if (shop.isErr()) {
+      return shop;
+    }
+    const publicationId = await catalog.onlineStorePublicationId();
+    if (publicationId.isErr()) {
+      return publicationId;
+    }
+    const ctx: BuildContext = {
+      shopCurrency: shop.value.currencyCode,
+      primaryLocale: shop.value.primaryLocale,
+      now: now(),
+    };
+    return Result.ok({ ns, ctx, publicationId: publicationId.value, signal, members: new Map() });
+  };
+
+  const membersOf = async (
+    run: Run,
+    collectionId: string,
+  ): Promise<Result<CollectionMembers | null, ShopifyAdminError>> => {
+    if (run.members.has(collectionId)) {
+      return Result.ok(run.members.get(collectionId) ?? null);
+    }
+    const read = await catalog.collectionMembers(collectionId, run.signal);
+    if (read.isOk()) {
+      run.members.set(collectionId, read.value);
+    }
+    return read;
+  };
+
+  const manualPositions = async (
+    run: Run,
+    inputs: ReadonlyArray<ProductInput>,
+  ): Promise<Result<Positions, RefetchError>> => {
+    const positions = new Map<string, Map<string, number>>();
+    const collectionIds = [...new Set(inputs.flatMap((input) => input.collections.map((c) => c.id)))];
+    if (!settings.collections || collectionIds.length === 0) {
+      return Result.ok(positions);
+    }
+    const manual: Array<string> = [];
+    const listed = await exportWhere(
+      cluster,
+      resourceName(run.ns, "collections"),
+      {
+        filterBy: `${filterIn("id", collectionIds)} && ${filterIn("sort_order", ["MANUAL"])}`,
+        includeFields: "id",
+        schema: IdOnly,
+      },
+      (doc) => manual.push(doc.id),
+    );
+    if (listed.isErr()) {
+      return listed;
+    }
+    const wanted = new Set(inputs.map((input) => input.id));
+    for (const collectionId of manual) {
+      const members = await membersOf(run, collectionId);
+      if (members.isErr()) {
+        return members;
+      }
+      for (const [i, productId] of (members.value?.productIds ?? []).entries()) {
+        if (wanted.has(productId)) {
+          const byCollection = positions.get(productId) ?? new Map<string, number>();
+          byCollection.set(collectionId, i + 1);
+          positions.set(productId, byCollection);
+        }
+      }
+    }
+    return Result.ok(positions);
+  };
+
+  const productBatch = async (
+    run: Run,
+    alias: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    const refetched = await catalog.refetchProducts(run.publicationId, ids, run.signal);
+    if (refetched.isErr()) {
+      return refetched;
+    }
+    const inputs = refetched.value.flatMap((r) => (r.input === null ? [] : [r.input]));
+    const positions = await manualPositions(run, inputs);
+    if (positions.isErr()) {
+      return positions;
+    }
+    const built = inputs.flatMap((input) =>
+      buildProductDocuments(
+        withCollectionPositions(input, positions.value.get(input.id) ?? NO_POSITIONS),
+        settings,
+        run.ctx,
+      ),
+    );
+    const visible = new Set(built.map((d) => d.product_id));
+    const stored: Array<StoredVariant> = [];
+    if (visible.size > 0) {
+      const read = await exportWhere(
+        cluster,
+        alias,
+        {
+          filterBy: filterIn("product_id", [...visible]),
+          includeFields: "id,product_id,updated_at",
+          schema: StoredVariant,
+        },
+        (doc) => stored.push(doc),
+      );
+      if (read.isErr()) {
+        return read;
+      }
+    }
+    const plan = planProductWrite(built, stored);
+    const imported = await writer.importDocuments(alias, plan.write, { signal: run.signal });
+    if (imported.isErr()) {
+      return imported;
+    }
+    const gone = await indexer.removeProducts(ids.filter((id) => !visible.has(id)));
+    if (gone.isErr()) {
+      return gone;
+    }
+    let deleted = gone.value;
+    for (const variantIds of plan.removed.values()) {
+      const removed = await deleteByFilter(cluster, alias, filterIn("id", variantIds));
+      if (removed.isErr()) {
+        return removed;
+      }
+      deleted += removed.value;
+    }
+    return Result.ok({ ...imported.value, deleted, stale: plan.stale });
+  };
+
+  const whenLive = (
+    alias: string,
+    f: () => Promise<Result<RefetchReport, RefetchError>>,
+  ): Promise<Result<RefetchReport, RefetchError>> =>
+    live(alias).then(
+      Result.andThenAsync((found: boolean) => (found ? f() : Promise.resolve(Result.ok(emptyRefetchReport)))),
+    );
+
+  const refetchProducts = async (
+    run: Run,
+    alias: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    let report = emptyRefetchReport;
+    for (const batch of batches(ids, catalog.idsPerRequest)) {
+      const done = await productBatch(run, alias, batch);
+      if (done.isErr()) {
+        return done;
+      }
+      report = addRefetchReports(report, done.value);
+    }
+    log.info("products refetched", {
+      ids: ids.length,
+      written: report.written,
+      failed: report.failed,
+      deleted: report.deleted,
+      stale: report.stale,
+    });
+    return Result.ok(report);
+  };
+
+  const collectionBatch = async (
+    run: Run,
+    alias: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    const refetched = await catalog.refetchCollections(run.publicationId, ids, run.signal);
+    if (refetched.isErr()) {
+      return refetched;
+    }
+    const docs = refetched.value.flatMap((r) => {
+      const doc = r.input === null ? null : buildCollectionDocument(r.input, settings, run.ctx);
+      return doc === null ? [] : [doc];
+    });
+    const shown = new Set(docs.map((d) => d.id));
+    const stored: Array<Versioned> = [];
+    if (shown.size > 0) {
+      const read = await exportWhere(
+        cluster,
+        alias,
+        { filterBy: filterIn("id", [...shown]), includeFields: "id,updated_at", schema: Versioned },
+        (doc) => stored.push(doc),
+      );
+      if (read.isErr()) {
+        return read;
+      }
+    }
+    const fresh = freshDocuments(docs, stored);
+    const imported = await writer.importDocuments(alias, fresh, { signal: run.signal });
+    if (imported.isErr()) {
+      return imported;
+    }
+    const hidden = ids.filter((id) => !shown.has(id));
+    const deleted = hidden.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, alias, filterIn("id", hidden));
+    return deleted.map((count) => ({ ...imported.value, deleted: count, stale: docs.length - fresh.length }));
+  };
+
+  // the update payload has no member list, shopify and the index are compared instead
+  const membershipChanges = async (
+    run: Run,
+    collectionId: string,
+  ): Promise<Result<ReadonlyArray<string>, RefetchError>> => {
+    const members = await membersOf(run, collectionId);
+    if (members.isErr()) {
+      return members;
+    }
+    const listed = await indexer.productsInCollection(collectionId);
+    if (listed.isErr()) {
+      return listed;
+    }
+    const indexed = new Set(listed.value);
+    if (members.value === null) {
+      return Result.ok([...indexed]);
+    }
+    const current = new Set(members.value.productIds);
+    if (members.value.sortOrder === "MANUAL") {
+      return Result.ok([...new Set([...current, ...indexed])]);
+    }
+    return Result.ok([
+      ...[...current].filter((id) => !indexed.has(id)),
+      ...[...indexed].filter((id) => !current.has(id)),
+    ]);
+  };
+
+  const refetchCollections = async (
+    run: Run,
+    alias: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    let report = emptyRefetchReport;
+    for (const batch of batches(ids, catalog.idsPerRequest)) {
+      const done = await collectionBatch(run, alias, batch);
+      if (done.isErr()) {
+        return done;
+      }
+      report = addRefetchReports(report, done.value);
+    }
+    // after the collections are written, the product refetch reads their sort order back
+    const affected = new Set<string>();
+    for (const id of ids) {
+      const changed = await membershipChanges(run, id);
+      if (changed.isErr()) {
+        return changed;
+      }
+      for (const productId of changed.value) {
+        affected.add(productId);
+      }
+    }
+    log.info("collections refetched", {
+      ids: ids.length,
+      written: report.written,
+      failed: report.failed,
+      deleted: report.deleted,
+      stale: report.stale,
+      products: affected.size,
+    });
+    if (affected.size === 0) {
+      return Result.ok(report);
+    }
+    const products = resourceName(run.ns, "products");
+    return whenLive(products, () => refetchProducts(run, products, [...affected])).then(
+      Result.map((refetched: RefetchReport) => addRefetchReports(report, refetched)),
+    );
+  };
+
+  // one run at a time. a run reads shopify only after the previous run has written
+  let previous: Promise<unknown> = Promise.resolve();
+  const oneAtATime = <A>(work: () => Promise<A>): Promise<A> => {
+    const run = previous.then(work, work);
+    previous = run.then(settled, settled);
+    return run;
+  };
+
+  const refetch =
+    (
+      resource: "products" | "collections",
+      f: (run: Run, alias: string, ids: ReadonlyArray<string>) => Promise<Result<RefetchReport, RefetchError>>,
+    ) =>
+    async (
+      ids: ReadonlyArray<string>,
+      { signal }: RefetchOptions = {},
+    ): Promise<Result<RefetchReport, RefetchError>> => {
+      const unique = [...new Set(ids)];
+      if (unique.length === 0 || !resourceEnabled(settings, resource)) {
+        return Result.ok(emptyRefetchReport);
+      }
+      return oneAtATime(async () => {
+        const ns = await namespace.get();
+        if (ns.isErr()) {
+          return ns;
+        }
+        const alias = resourceName(ns.value, resource);
+        return whenLive(alias, () =>
+          start(ns.value, signal).then(Result.andThenAsync((run: Run) => f(run, alias, unique))),
+        );
+      });
+    };
+
+  return {
+    products: refetch("products", refetchProducts),
+    collections: refetch("collections", refetchCollections),
+  };
+};

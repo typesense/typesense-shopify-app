@@ -111,6 +111,7 @@ export interface CatalogDeps {
 type Visit<A> = (item: A) => void | Promise<void>;
 
 export interface Catalog {
+  readonly idsPerRequest: number;
   onlineStorePublicationId(): Promise<Result<string, ShopifyAdminError | OnlineStoreNotFound>>;
   refetchProducts(
     publicationId: string,
@@ -381,6 +382,7 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
       .then(Result.map((data) => data.collections));
 
   return {
+    idsPerRequest: settings.idsPerRequest,
     onlineStorePublicationId,
     refetchProducts,
     refetchCollections,
