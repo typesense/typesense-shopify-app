@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultIndexSettings, type IndexSettings } from "@server/domain/indexSettings";
+import { createDebouncer } from "@server/lib/debouncer";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { createBulk } from "@server/shopify/bulk";
@@ -16,11 +17,13 @@ import { createReconcile } from "@server/sync/reconcile";
 import { createRefetch } from "@server/sync/refetch";
 import { createWriter } from "@server/sync/write";
 import { ReconcileMode, SYNC_RESOURCES } from "@server/tasks/contracts";
+import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { collectionLine, type JsonlServer, startJsonlServer } from "../support/bulk";
 import Documents from "typesense/lib/Typesense/Documents";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
+import { idleTaskDeps } from "../support/tasks";
 
 const SHOP_ID = "880002";
 const NS = `s${SHOP_ID}`;
@@ -437,6 +440,47 @@ describe("import", () => {
       ).hits?.map((h) => h.document.id);
     expect(await ids("named_tags.weight:>0")).toEqual(["10011"]);
     expect(await ids("named_tags.family:=light")).toEqual(["10021"]);
+  });
+});
+
+describe("refetch record", () => {
+  it("refetches a burst of updates once, counts each debounced refetch and leaves reconcile refetches out", async () => {
+    shop.products.set("1001", productNode("1001"));
+    shop.products.set("1002", productNode("1002"));
+    const { refetch, reconcile, store, calls } = services();
+    const tasks = createTasks({ ...idleTaskDeps(store), refetch, reconcile });
+    const window = createDebouncer({
+      quietMs: 100,
+      maxWaitMs: 1_000,
+      handler: (ids) => tasks.run("sync.refetch", { resource: "products", ids }),
+      now: Date.now,
+    });
+    const record = async () => (await store.get("refetch", stateIds.refetch("products"))).unwrap();
+    const runs = (await record())?.runs ?? 0;
+    const counted = (expected: number) =>
+      vi.waitFor(async () => expect((await record())?.runs).toBe(expected), { timeout: 5_000, interval: 50 });
+
+    for (let update = 0; update < 50; update += 1) {
+      window.add(["1001"]);
+    }
+    await counted(runs + 1);
+    window.add(["1001"]);
+    window.add(["1002"]);
+    await counted(runs + 2);
+    expect(calls("typesenseProductsRefetch")).toHaveLength(2);
+    const after = await record();
+    expect(after).toMatchObject({ lastIds: ["1001", "1002"] });
+    expect(Number.isNaN(Date.parse(after?.lastFinishedAt ?? ""))).toBe(false);
+    expect(new Set((await docsIn(PRODUCTS)).map((d) => d.product_id))).toEqual(new Set(["1001", "1002"]));
+
+    const reconciled = await tasks.run("sync.reconcile", {
+      resource: "products",
+      since: "2026-09-01T00:00:00Z",
+      mode: "updated_at",
+    });
+    expect(reconciled.isOk()).toBe(true);
+    expect(shop.productQueries).toEqual(["updated_at:>='2026-09-01T00:00:00Z'"]);
+    expect(await record()).toEqual(after);
   });
 });
 

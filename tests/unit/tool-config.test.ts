@@ -86,7 +86,7 @@ describe("tool config", () => {
     expect(result.value.cleanupOnUninstall).toBe(true);
     expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
     expect(result.value.bulk).toEqual({ pollSeconds: 60 });
-    expect(result.value.refetch).toEqual({ idsPerRequest: 50 });
+    expect(result.value.refetch).toEqual({ idsPerRequest: 50, quietSeconds: 5, maxWaitSeconds: 30 });
   });
 
   it("reads the bulk poll interval and rejects one that is not positive", async () => {
@@ -98,12 +98,23 @@ describe("tool config", () => {
 
   it("reads the refetch batch size and rejects one shopify would refuse", async () => {
     const result = await load(withShopify({ refetch: { ids_per_request: 250 } }));
-    expect(result.isOk() && result.value.refetch).toEqual({ idsPerRequest: 250 });
+    expect(result.isOk() && result.value.refetch).toEqual({ idsPerRequest: 250, quietSeconds: 5, maxWaitSeconds: 30 });
     for (const ids of [0, 251, 2.5]) {
       expect(await failureMessage(withShopify({ refetch: { ids_per_request: ids } }))).toContain(
         "shopify.refetch.ids_per_request",
       );
     }
+  });
+
+  it("reads the refetch window and rejects one that is not positive", async () => {
+    const result = await load(withShopify({ refetch: { quiet_seconds: 2, max_wait_seconds: 10 } }));
+    expect(result.isOk() && result.value.refetch).toEqual({ idsPerRequest: 50, quietSeconds: 2, maxWaitSeconds: 10 });
+    expect(await failureMessage(withShopify({ refetch: { quiet_seconds: 0 } }))).toContain(
+      "shopify.refetch.quiet_seconds",
+    );
+    expect(await failureMessage(withShopify({ refetch: { max_wait_seconds: -1 } }))).toContain(
+      "shopify.refetch.max_wait_seconds",
+    );
   });
 
   it("reads the import settings and fills the ones left out", async () => {

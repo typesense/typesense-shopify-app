@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NumericId } from "../domain/ids";
 
 export const SyncResource = z.enum(["products", "collections"]);
 export type SyncResource = z.infer<typeof SyncResource>;
@@ -23,13 +24,11 @@ export type BuildReason = z.infer<typeof BuildReason>;
 
 export const TaskPayloads = {
   "sync.full-reindex": z.object({ resource: SyncResource, reason: BuildReason }),
-  "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()) }),
+  "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()).readonly() }),
   "sync.reconcile": z.object({ resource: SyncResource, since: z.iso.datetime().nullable(), mode: ReconcileMode }),
-  "config.publish": z.object({ reason: z.string() }),
   "connection.probe": z.object({}),
-  "connection.remove-data": z.object({}),
-  "lifecycle.uninstall": z.object({}),
-  "lifecycle.redact-shop": z.object({}),
+  "lifecycle.uninstall": z.object({ shopifyShopId: NumericId }),
+  "lifecycle.redact-shop": z.object({ shopifyShopId: NumericId }),
   "lifecycle.shop-update": z.object({}),
 } as const;
 

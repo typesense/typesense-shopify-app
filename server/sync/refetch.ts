@@ -319,7 +319,8 @@ export const createRefetch = ({
       return imported;
     }
     const hidden = ids.filter((id) => !shown.has(id));
-    const deleted = hidden.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, alias, filterIn("id", hidden));
+    const deleted: Result<number, TypesenseRequestError> =
+      hidden.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, alias, filterIn("id", hidden));
     return deleted.map((count) => ({ ...imported.value, deleted: count, stale: docs.length - fresh.length }));
   };
 

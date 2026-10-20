@@ -1,0 +1,71 @@
+import { Result } from "better-result";
+import { silentLogger } from "@server/lib/log";
+import type { ShopDetails, ShopDetailsValue } from "@server/shopify/shopDetails";
+import { createBuilds } from "@server/state/builds";
+import { StateKinds } from "@server/state/documents";
+import type { StateStore } from "@server/state/stateStore";
+import { emptyRefetchReport } from "@server/sync/refetch";
+import type { TasksDeps } from "@server/tasks/tasks";
+
+export const memoryStore = (): StateStore & { readonly docs: Map<string, unknown> } => {
+  const docs = new Map<string, unknown>();
+  return {
+    docs,
+    collection: () => Promise.resolve(Result.ok("meta")),
+    get: (kind, id) => Promise.resolve(Result.ok(StateKinds[kind].nullable().parse(docs.get(id) ?? null))),
+    put: (_kind, id, data) => {
+      docs.set(id, data);
+      return Promise.resolve(Result.ok(undefined));
+    },
+    list: (kind) =>
+      Promise.resolve(
+        Result.ok(
+          [...docs]
+            .filter(([id]) => id.startsWith(`${kind}:`))
+            .map(([id, data]) => ({ id, data: StateKinds[kind].parse(data), updatedAt: 0 })),
+        ),
+      ),
+    remove: (id) => {
+      docs.delete(id);
+      return Promise.resolve(Result.ok(undefined));
+    },
+  };
+};
+
+export const fixedShopDetails = (shopifyShopId: string): ShopDetails => {
+  const shop: ShopDetailsValue = {
+    shopifyShopId,
+    name: "Test shop",
+    currencyCode: "USD",
+    primaryLocale: "en",
+    appInstallationGid: "gid://shopify/AppInstallation/1",
+  };
+  return { get: () => Promise.resolve(Result.ok(shop)), refresh: () => Promise.resolve(Result.ok(shop)) };
+};
+
+// services that succeed and do nothing. a test replaces the ones it is about
+export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
+  fullReindex: {
+    run: () => Promise.resolve(Result.ok(null)),
+    recoverAbandoned: () => Promise.resolve(Result.ok(0)),
+    missingAliases: () => Promise.resolve(Result.ok([])),
+    schemaDrift: () => Promise.resolve(Result.ok([])),
+  },
+  refetch: {
+    products: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+    collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+  },
+  reconcile: { run: () => Promise.resolve(Result.ok(null)), running: () => [] },
+  builds: createBuilds({ store, now: Date.now }),
+  cleanup: { removeStoreData: () => Promise.resolve(Result.ok({ aliases: 0, collections: 0, keys: 0 })) },
+  clusterStatus: {
+    probe: () => Promise.resolve(Result.ok({ serverVersion: "30.2", healthy: true, probedAt: "2026-10-20T00:00:00Z" })),
+    snapshot: () => ({ health: null, lastProbeAt: null, lastError: null }),
+  },
+  shopDetails: fixedShopDetails("770001"),
+  store,
+  debouncers: [],
+  cleanupOnUninstall: true,
+  log: silentLogger,
+  now: Date.now,
+});

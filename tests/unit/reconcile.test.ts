@@ -6,8 +6,9 @@ import { TaskPayloads } from "@server/tasks/contracts";
 describe("reconcile window", () => {
   const now = Date.parse("2026-10-08T12:00:00.500Z");
 
-  it("uses the requested start as is", () => {
+  it("uses the requested start, to the second", () => {
     expect(reconcileSince("2026-10-01T00:00:00Z", "2026-10-08T11:45:00.250Z", now)).toBe("2026-10-01T00:00:00Z");
+    expect(reconcileSince("2026-10-01T00:00:59.999Z", null, now)).toBe("2026-10-01T00:00:59Z");
   });
 
   it("starts a minute before the last run, to the second", () => {

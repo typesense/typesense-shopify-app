@@ -55,6 +55,8 @@ const BulkFile = z.strictObject({
 // shopify takes at most 250 ids in one argument
 const RefetchFile = z.strictObject({
   ids_per_request: z.int().positive().max(250).default(50),
+  quiet_seconds: z.number().positive().default(5),
+  max_wait_seconds: z.number().positive().default(30),
 });
 
 export const ToolConfigFile = z.strictObject({
@@ -102,7 +104,7 @@ export interface ToolConfig {
     readonly retrySeconds: number;
   };
   readonly bulk: { readonly pollSeconds: number };
-  readonly refetch: { readonly idsPerRequest: number };
+  readonly refetch: { readonly idsPerRequest: number; readonly quietSeconds: number; readonly maxWaitSeconds: number };
   readonly namespace: Namespace | undefined;
   readonly seeds: { readonly indexing: IndexSettingsSeed };
   readonly cleanupOnUninstall: boolean;
@@ -145,7 +147,11 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
     retrySeconds: file.typesense.import.retry_seconds,
   },
   bulk: { pollSeconds: file.shopify.bulk.poll_seconds },
-  refetch: { idsPerRequest: file.shopify.refetch.ids_per_request },
+  refetch: {
+    idsPerRequest: file.shopify.refetch.ids_per_request,
+    quietSeconds: file.shopify.refetch.quiet_seconds,
+    maxWaitSeconds: file.shopify.refetch.max_wait_seconds,
+  },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
   cleanupOnUninstall: file.cleanup_on_uninstall ?? true,

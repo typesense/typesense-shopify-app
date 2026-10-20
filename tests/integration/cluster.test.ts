@@ -11,6 +11,9 @@ import { fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
+import { NumericId } from "@server/domain/ids";
+import { emptyRefetchReport } from "@server/sync/refetch";
+import { createTasks, type TasksDeps } from "@server/tasks/tasks";
 import { createCleanup } from "@server/typesense/cleanup";
 import {
   absentOnNotFound,
@@ -24,6 +27,7 @@ import { createConfigCheck } from "@server/typesense/configCheck";
 import { createSearchKeys, listKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
+import { idleTaskDeps } from "../support/tasks";
 
 let ts: TypesenseHandle;
 let cluster: TypesenseCluster;
@@ -62,7 +66,18 @@ const shopFor = (shopifyShopId: string) => {
   const shopKeys = () =>
     listKeys(cluster).then((listed) => listed.unwrap().filter((key) => key.description === description));
   const removeStoreData = () => cleanup.removeStoreData(shopifyShopId);
-  return { ns, namespace, store, keys, removeStoreData, description, shopKeys };
+  const tasks = (overrides: Partial<TasksDeps> = {}) => createTasks({ ...idleTaskDeps(store), cleanup, ...overrides });
+  return {
+    ns,
+    namespace,
+    id: NumericId.parse(shopifyShopId),
+    store,
+    keys,
+    removeStoreData,
+    tasks,
+    description,
+    shopKeys,
+  };
 };
 
 const seedCollection = async (name: string) => {
@@ -337,5 +352,54 @@ describe("cleanup", () => {
     expect(await collectionNames(`${shop.ns}_`)).toHaveLength(1);
     expect(await shop.shopKeys()).toEqual([]);
     expect((await shop.removeStoreData()).unwrap()).toEqual({ aliases: 1, collections: 1, keys: 0 });
+  });
+});
+
+const leftovers = async (shop: ReturnType<typeof shopFor>) => ({
+  collections: await collectionNames(`${shop.ns}_`),
+  aliases: await aliasNames(`${shop.ns}_`),
+  keys: (await shop.shopKeys()).length,
+});
+
+describe("uninstall", () => {
+  it("removes the store's data on uninstall only when the config asks for it, and always on redact", async () => {
+    const shop = shopFor("990301");
+    await seedShop(shop);
+    expect(
+      (await shop.tasks({ cleanupOnUninstall: false }).run("lifecycle.uninstall", { shopifyShopId: shop.id })).isOk(),
+    ).toBe(true);
+    expect(await leftovers(shop)).toEqual({
+      collections: [`${shop.ns}_meta`, `${shop.ns}_products__1`],
+      aliases: [`${shop.ns}_products`],
+      keys: 1,
+    });
+    expect((await shop.tasks().run("lifecycle.uninstall", { shopifyShopId: shop.id })).isOk()).toBe(true);
+    expect(await leftovers(shop)).toEqual({ collections: [], aliases: [], keys: 0 });
+
+    const redacted = shopFor("990302");
+    await seedShop(redacted);
+    expect((await redacted.tasks().run("lifecycle.redact-shop", { shopifyShopId: redacted.id })).isOk()).toBe(true);
+    expect(await leftovers(redacted)).toEqual({ collections: [], aliases: [], keys: 0 });
+  });
+
+  it("lets a running task write before the data goes, and leaves nothing behind", async () => {
+    const shop = shopFor("990303");
+    await seedShop(shop);
+    const tasks = shop.tasks({
+      refetch: {
+        // stops half a second after the abort and then reports success, which writes the refetch record
+        products: async (_ids, options) => {
+          await new Promise((resolve) => options?.signal?.addEventListener("abort", resolve, { once: true }));
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return Result.ok(emptyRefetchReport);
+        },
+        collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+      },
+    });
+    const refetch = tasks.run("sync.refetch", { resource: "products", ids: ["1"] });
+    const uninstall = tasks.run("lifecycle.uninstall", { shopifyShopId: shop.id }, { retry: false });
+    expect((await uninstall).isOk()).toBe(true);
+    expect((await refetch).isOk()).toBe(true);
+    expect(await leftovers(shop)).toEqual({ collections: [], aliases: [], keys: 0 });
   });
 });

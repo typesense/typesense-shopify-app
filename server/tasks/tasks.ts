@@ -1,0 +1,254 @@
+import { Panic, Result } from "better-result";
+import type { z } from "zod";
+import { decode } from "../lib/decode";
+import type { Debouncer } from "../lib/debouncer";
+import type { Logger } from "../lib/log";
+import { exponentialBackoff, retrying } from "../lib/retry";
+import type { ShopDetails } from "../shopify/shopDetails";
+import type { Builds } from "../state/builds";
+import { REFETCH_IDS_KEPT, type RefetchState, stateIds } from "../state/documents";
+import type { StateStore, StateStoreError } from "../state/stateStore";
+import { BuildFinishFailed } from "../sync/errors";
+import type { BuildOutcome, FullReindex, FullReindexError } from "../sync/fullReindex";
+import type { Reconcile } from "../sync/reconcile";
+import type { Refetch } from "../sync/refetch";
+import type { Cleanup } from "../typesense/cleanup";
+import type { ClusterStatus } from "../typesense/clusterStatus";
+import type { TypesenseRequestError } from "../typesense/errors";
+import { classify, describeError } from "./classify";
+import { type RefetchResource, type SyncResource, type TaskName, type TaskPayload, TaskPayloads } from "./contracts";
+import { TaskFailed } from "./errors";
+
+const RETRIES = 3;
+
+// about 30 s, 1 min and 2 min, after the services have retried their own requests
+const backoff = exponentialBackoff(30_000);
+
+export interface RunOptions {
+  // false for a webhook, which shopify delivers again when it fails
+  readonly retry?: boolean;
+}
+
+export interface Tasks {
+  run<N extends TaskName>(name: N, payload: TaskPayload<N>, options?: RunOptions): Promise<Result<void, TaskFailed>>;
+  submit<N extends TaskName>(name: N, payload: TaskPayload<N>): void;
+  // runs once. a build waits for it, and the first build starts it when the boot has not
+  recover(): Promise<Result<number, TypesenseRequestError | StateStoreError>>;
+  // aborts every task and waits for them. nothing starts after
+  stop(): Promise<void>;
+}
+
+export interface TasksDeps {
+  readonly fullReindex: FullReindex;
+  readonly refetch: Refetch;
+  readonly reconcile: Reconcile;
+  readonly builds: Builds;
+  readonly cleanup: Cleanup;
+  readonly clusterStatus: ClusterStatus;
+  readonly shopDetails: ShopDetails;
+  readonly store: StateStore;
+  readonly debouncers: ReadonlyArray<Pick<Debouncer, "clear">>;
+  readonly cleanupOnUninstall: boolean;
+  readonly log: Logger;
+  readonly now: () => number;
+}
+
+type Handlers = {
+  readonly [N in TaskName]: (payload: TaskPayload<N>, signal: AbortSignal) => Promise<Result<unknown, unknown>>;
+};
+
+interface Running {
+  readonly controller: AbortController;
+  readonly done: Promise<unknown>;
+}
+
+// indexed by a generic name, a mapped type keeps each schema tied to its payload
+const payloads: { readonly [N in TaskName]: z.ZodType<TaskPayload<N>> } = TaskPayloads;
+
+const swappedAt = (built: Result<BuildOutcome | null, FullReindexError>): string | undefined => {
+  if (built.isOk()) {
+    return built.value?.startedAt;
+  }
+  return built.error instanceof BuildFinishFailed ? built.error.startedAt : undefined;
+};
+
+export const createTasks = ({
+  fullReindex,
+  refetch,
+  reconcile,
+  builds,
+  cleanup,
+  clusterStatus,
+  shopDetails,
+  store,
+  debouncers,
+  cleanupOnUninstall,
+  log,
+  now,
+}: TasksDeps): Tasks => {
+  const running = new Set<Running>();
+  let exclusive = 0;
+  let stopped = false;
+  let recovery: ReturnType<Tasks["recover"]> | null = null;
+
+  const attempt = <N extends TaskName>(name: N, payload: TaskPayload<N>, signal: AbortSignal) =>
+    decode(payloads[name], payload, `${name} payload`).andThenAsync((decoded) => handlers[name](decoded, signal));
+
+  const execute = async <N extends TaskName>(
+    name: N,
+    payload: TaskPayload<N>,
+    signal: AbortSignal,
+    retry: boolean,
+    taskLog: Logger,
+  ): Promise<Result<void, TaskFailed>> => {
+    try {
+      const result = await retrying(
+        () => attempt(name, payload, signal),
+        {
+          times: retry ? RETRIES : 0,
+          delayMs: backoff,
+          shouldRetry: (error) => classify(error) === "retry",
+        },
+        signal,
+      );
+      if (result.isOk()) {
+        taskLog.info("task finished");
+        return Result.ok(undefined);
+      }
+      const reason = describeError(result.error);
+      if (signal.aborted) {
+        taskLog.info("task stopped", { reason });
+        return Result.err(new TaskFailed({ task: name, message: `stopped, ${reason}` }));
+      }
+      if (classify(result.error) === "discard") {
+        taskLog.info("task discarded", { reason });
+        return Result.ok(undefined);
+      }
+      taskLog.error("task failed", { error: reason });
+      return Result.err(new TaskFailed({ task: name, message: reason }));
+    } catch (bug) {
+      taskLog.error("task crashed", { error: Panic.is(bug) ? bug.cause : bug });
+      return Result.err(new TaskFailed({ task: name, message: "the task crashed" }));
+    }
+  };
+
+  const run: Tasks["run"] = async (name, payload, { retry = true } = {}) => {
+    const taskLog = log.child({ task: name });
+    if (stopped || exclusive > 0) {
+      const reason = stopped ? "tasks are stopped" : "the store's data is being removed";
+      taskLog.info("task not started", { reason });
+      return Result.err(new TaskFailed({ task: name, message: `not started, ${reason}` }));
+    }
+    const controller = new AbortController();
+    const done = execute(name, payload, controller.signal, retry, taskLog);
+    const entry: Running = { controller, done };
+    running.add(entry);
+    try {
+      return await done;
+    } finally {
+      running.delete(entry);
+    }
+  };
+
+  const submit: Tasks["submit"] = (name, payload) => {
+    void run(name, payload);
+  };
+
+  const recover: Tasks["recover"] = () => {
+    recovery ??= fullReindex.recoverAbandoned();
+    return recovery;
+  };
+
+  // every other task and a running recovery stop before the store's data goes or the process exits
+  const settle = async (self: AbortSignal | null) => {
+    const cancelled = builds.cancel();
+    const others = [...running].filter((entry) => entry.controller.signal !== self);
+    for (const entry of others) {
+      entry.controller.abort();
+    }
+    const marked = await cancelled;
+    if (marked.isErr()) {
+      log.warn("builds not marked cancelled", { error: marked.error.message });
+    }
+    await Promise.all([...others.map((entry) => entry.done), recovery]);
+  };
+
+  const dropWindows = () => Promise.all(debouncers.map((debouncer) => debouncer.clear()));
+
+  const alone = async <A>(self: AbortSignal, work: () => Promise<A>): Promise<A> => {
+    exclusive += 1;
+    try {
+      await settle(self);
+      return await work();
+    } finally {
+      // a window that fires while this runs starts nothing. the ids left would refetch the removed data
+      await dropWindows();
+      exclusive -= 1;
+    }
+  };
+
+  const reindexOnDrift = () =>
+    fullReindex.schemaDrift().then(
+      Result.map((drifted: ReadonlyArray<SyncResource>) => {
+        for (const resource of drifted) {
+          submit("sync.full-reindex", { resource, reason: "schema_change" });
+        }
+      }),
+    );
+
+  // a failed record does not fail the refetch it describes
+  const recordRefetch = async (resource: RefetchResource, ids: ReadonlyArray<string>) => {
+    const id = stateIds.refetch(resource);
+    const recorded = await store.get("refetch", id).then(
+      Result.andThenAsync((previous: RefetchState | null) =>
+        store.put("refetch", id, {
+          runs: (previous?.runs ?? 0) + 1,
+          lastIds: ids.slice(0, REFETCH_IDS_KEPT),
+          lastFinishedAt: new Date(now()).toISOString(),
+        }),
+      ),
+    );
+    if (recorded.isErr()) {
+      log.warn("refetch not recorded", { resource, error: recorded.error.message });
+    }
+  };
+
+  const handlers: Handlers = {
+    "sync.full-reindex": async ({ resource, reason }, signal) => {
+      await recover();
+      const built = await fullReindex.run(resource, reason, { signal });
+      // edits made during the build reached the old collection, and the reconcile carries them over
+      const since = swappedAt(built);
+      if (since !== undefined) {
+        submit("sync.reconcile", { resource, since, mode: "updated_at" });
+      }
+      return built;
+    },
+    "sync.refetch": async ({ resource, ids }, signal) => {
+      const refetched = await (resource === "products"
+        ? refetch.products(ids, { signal })
+        : refetch.collections(ids, { signal }));
+      if (refetched.isOk()) {
+        await recordRefetch(resource, ids);
+      }
+      return refetched;
+    },
+    "sync.reconcile": ({ resource, since, mode }, signal) => reconcile.run(resource, since, mode, { signal }),
+    "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
+    "lifecycle.uninstall": ({ shopifyShopId }, signal) =>
+      alone(signal, async () => (cleanupOnUninstall ? cleanup.removeStoreData(shopifyShopId) : Result.ok(null))),
+    "lifecycle.redact-shop": ({ shopifyShopId }, signal) => alone(signal, () => cleanup.removeStoreData(shopifyShopId)),
+    "lifecycle.shop-update": () => shopDetails.refresh().then(Result.andThenAsync(reindexOnDrift)),
+  };
+
+  return {
+    run,
+    submit,
+    recover,
+    stop: async () => {
+      stopped = true;
+      await settle(null);
+      await dropWindows();
+    },
+  };
+};

@@ -13,8 +13,11 @@ import { createStateStore } from "@server/state/stateStore";
 import { createDeleteLog } from "@server/sync/deleteLog";
 import { createFullReindex } from "@server/sync/fullReindex";
 import { createIndexer, type Indexer } from "@server/sync/indexer";
+import { createReconcile } from "@server/sync/reconcile";
+import { createRefetch } from "@server/sync/refetch";
 import { createWriter } from "@server/sync/write";
 import type { RefetchResource } from "@server/tasks/contracts";
+import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { TypesenseRequestError } from "@server/typesense/errors";
 import { fixedNamespace } from "@server/typesense/namespace";
@@ -30,6 +33,7 @@ import {
   variantLine,
 } from "../support/bulk";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
+import { idleTaskDeps } from "../support/tasks";
 
 const SHOP_ID = "880001";
 const NS = `s${SHOP_ID}`;
@@ -46,6 +50,30 @@ let productsFile = "products";
 const operations = new Map<string, string>();
 const cancelled: Array<string> = [];
 let queued: Array<[RefetchResource, ReadonlyArray<string>]> = [];
+// products as shopify answers a refetch after an edit, by numeric id
+const edited = new Map<string, unknown>();
+const productIdQueries: Array<unknown> = [];
+
+const numeric = (gid: unknown) => String(gid).split("/").pop() ?? "";
+
+const refetchNode = (
+  id: number,
+  edit: { readonly title: string; readonly price: string; readonly updatedAt: string },
+) => ({
+  ...productLine(id),
+  title: edit.title,
+  updatedAt: edit.updatedAt,
+  variants: {
+    pageInfo: page,
+    nodes: [1, 2, 3].map((index) => {
+      const { __parentId: _, ...variant } = variantLine(id, index);
+      const price = index === 1 ? edit.price : variant.price;
+      return { ...variant, price, updatedAt: edit.updatedAt, media: { nodes: [] } };
+    }),
+  },
+  media: { nodes: [] },
+  collections: { pageInfo: page, nodes: [{ id: "gid://shopify/Collection/501", handle: "winter" }] },
+});
 
 const cancelledKinds = () => cancelled.map((gid) => operations.get(gid));
 
@@ -75,6 +103,15 @@ const responses: FakeResponses = {
       products: { pageInfo: page, nodes: [5, 1, 2].map((id) => ({ id: `gid://shopify/Product/${id}` })) },
     },
   },
+  typesenseProductIds: (variables: Record<string, unknown>) => {
+    productIdQueries.push(variables.query);
+    return {
+      products: { pageInfo: page, nodes: [...edited.keys()].map((id) => ({ id: `gid://shopify/Product/${id}` })) },
+    };
+  },
+  typesenseProductsRefetch: (variables: Record<string, unknown>) => ({
+    nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => edited.get(numeric(gid)) ?? null),
+  }),
   typesenseBulkRunning: { bulkOperations: { nodes: [] } },
   typesenseBulkRun: async (variables: Record<string, unknown>) => {
     const kind = String(variables.query).includes("products {") ? "products" : "collections";
@@ -124,26 +161,54 @@ const services = (options: Options = {}) => {
     now: Date.now,
     write: (line) => errors.push(String(JSON.parse(line).msg)),
   });
+  const shopDetails = createShopDetails({ admin });
+  const settings = { ...defaultIndexSettings, ...options.settings };
+  const catalog = createCatalog({ admin, settings: { idsPerRequest: 50 } });
+  const bulk = createBulk({ admin, fetch, log: silentLogger, settings: { pollSeconds: 1 } });
+  const writer = createWriter({
+    cluster,
+    settings: { documentsPerRequest: options.documentsPerRequest ?? 1000, timeoutSeconds: 60, retrySeconds: 0 },
+    now: Date.now,
+  });
   const reindex = createFullReindex({
     cluster,
     namespace,
-    shopDetails: createShopDetails({ admin }),
-    settings: { ...defaultIndexSettings, ...options.settings },
+    shopDetails,
+    settings,
     store,
     builds: options.builds?.(builds) ?? builds,
     deleteLog,
-    catalog: createCatalog({ admin, settings: { idsPerRequest: 50 } }),
-    bulk: createBulk({ admin, fetch, log: silentLogger, settings: { pollSeconds: 1 } }),
-    writer: createWriter({
-      cluster,
-      settings: { documentsPerRequest: options.documentsPerRequest ?? 1000, timeoutSeconds: 60, retrySeconds: 0 },
-      now: Date.now,
-    }),
+    catalog,
+    bulk,
+    writer,
     indexer: options.indexer?.(indexer) ?? indexer,
     log,
     now: Date.now,
   });
-  return { reindex, admin, builds, store, deleteLog, indexer, errors };
+  const refetch = createRefetch({
+    cluster,
+    namespace,
+    shopDetails,
+    settings,
+    catalog,
+    writer,
+    indexer,
+    log: silentLogger,
+    now: Date.now,
+  });
+  const reconcile = createReconcile({
+    cluster,
+    namespace,
+    settings,
+    catalog,
+    bulk,
+    refetch,
+    store,
+    log: silentLogger,
+    now: Date.now,
+  });
+  const tasks = createTasks({ ...idleTaskDeps(store), fullReindex: reindex, refetch, reconcile, builds, store });
+  return { reindex, reconcile, tasks, admin, builds, store, deleteLog, indexer, errors };
 };
 
 let app: ReturnType<typeof services>;
@@ -235,6 +300,8 @@ afterEach(() => {
   productsFile = "products";
   cancelled.length = 0;
   queued = [];
+  edited.clear();
+  productIdQueries.length = 0;
 });
 
 afterAll(async () => {
@@ -333,6 +400,43 @@ describe("full reindex", () => {
     const names = await collectionNames();
     expect(names.filter((n) => n.startsWith(`${NS}_products__`))).toEqual([after]);
     expect(names).not.toContain(before);
+  });
+
+  it("carries an edit made during a build over with the reconcile the build submits", async () => {
+    onBulkRun = async (kind) => {
+      if (kind === "products") {
+        edited.set(
+          "4",
+          refetchNode(4, { title: "Product 4 renamed", price: "99.00", updatedAt: new Date().toISOString() }),
+        );
+      }
+    };
+    expect((await app.tasks.run("sync.full-reindex", { resource: "products", reason: "manual" })).isOk()).toBe(true);
+    const build = await latest("products");
+    expect(build?.status).toBe("DONE");
+    const startedAt = build?.startedAt ?? "";
+    // the reconcile runs in the background once the build task has finished
+    await vi.waitFor(
+      async () => {
+        const bookmark = (await app.store.get("reconcile", stateIds.reconcile("products", "updated_at"))).unwrap();
+        expect(app.reconcile.running()).toEqual([]);
+        expect(Date.parse(bookmark?.lastStartedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(startedAt));
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    expect(productIdQueries).toEqual([`updated_at:>='${startedAt.slice(0, 19)}Z'`]);
+
+    const docs = await docsIn(`${NS}_products`);
+    expect(docs).toHaveLength(PRODUCTS * VARIANTS);
+    const variants = docs
+      .filter((d) => d.product_id === "4")
+      .toSorted((a, b) => String(a.id).localeCompare(String(b.id)));
+    expect(variants.map((d) => [d.id, d.title, d.price])).toEqual([
+      ["401", "Product 4 renamed", 99],
+      ["402", "Product 4 renamed", 12],
+      ["403", "Product 4 renamed", 13],
+    ]);
+    expect(docs.find((d) => d.id === "501")?.title).toBe("Product 5");
   });
 
   it("builds the collections that are published and not empty", async () => {

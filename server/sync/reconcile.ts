@@ -67,10 +67,12 @@ const MINUTE_MS = 60_000;
 const FALLBACK_MS = 25 * 60 * MINUTE_MS;
 
 export const reconcileSince = (requested: string | null, lastStartedAt: string | null, now: number): string => {
-  if (requested !== null) {
-    return requested;
-  }
-  const from = lastStartedAt === null ? now - FALLBACK_MS : Date.parse(lastStartedAt) - MINUTE_MS;
+  const from =
+    requested !== null
+      ? Date.parse(requested)
+      : lastStartedAt === null
+        ? now - FALLBACK_MS
+        : Date.parse(lastStartedAt) - MINUTE_MS;
   return `${new Date(from).toISOString().slice(0, 19)}Z`;
 };
 

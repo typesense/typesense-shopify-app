@@ -1,6 +1,9 @@
 {
   "shop": "your-store.myshopify.com",
-  "shopify": { "bulk": { "poll_seconds": 60 }, "refetch": { "ids_per_request": 50 } },
+  "shopify": {
+    "bulk": { "poll_seconds": 60 },
+    "refetch": { "ids_per_request": 50, "quiet_seconds": 5, "max_wait_seconds": 30 }
+  },
   "typesense": {
     "nodes": [{ "host": "xxx.a1.typesense.net", "port": 443, "protocol": "https" }],
     "connection_timeout_seconds": 10,
