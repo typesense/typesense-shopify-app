@@ -31,3 +31,9 @@ export class BuildFinishFailed extends TaggedError("BuildFinishFailed")<{
     return "retryable" in this.cause && this.cause.retryable;
   }
 }
+
+// the delivery is answered with a 500 and shopify sends it again
+export class WebhookFailed extends TaggedError("WebhookFailed")<{
+  topic: string;
+  message: string;
+}> {}

@@ -1,5 +1,6 @@
 import { Result } from "better-result";
 import { silentLogger } from "@server/lib/log";
+import { ShopifyAuthError } from "@server/shopify/errors";
 import type { ShopDetails, ShopDetailsValue } from "@server/shopify/shopDetails";
 import { createBuilds } from "@server/state/builds";
 import { StateKinds } from "@server/state/documents";
@@ -32,6 +33,9 @@ export const memoryStore = (): StateStore & { readonly docs: Map<string, unknown
   };
 };
 
+const notInstalled = () =>
+  new ShopifyAuthError({ status: 400, message: "the app is not installed", tokenRejected: false });
+
 export const fixedShopDetails = (shopifyShopId: string): ShopDetails => {
   const shop: ShopDetailsValue = {
     shopifyShopId,
@@ -41,6 +45,12 @@ export const fixedShopDetails = (shopifyShopId: string): ShopDetails => {
     appInstallationGid: "gid://shopify/AppInstallation/1",
   };
   return { get: () => Promise.resolve(Result.ok(shop)), refresh: () => Promise.resolve(Result.ok(shop)) };
+};
+
+// an uninstalled app gets no access token
+export const uninstalledShopDetails: ShopDetails = {
+  get: () => Promise.resolve(Result.err(notInstalled())),
+  refresh: () => Promise.resolve(Result.err(notInstalled())),
 };
 
 // services that succeed and do nothing. a test replaces the ones it is about
@@ -54,6 +64,7 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
   refetch: {
     products: () => Promise.resolve(Result.ok(emptyRefetchReport)),
     collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+    inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
   },
   reconcile: { run: () => Promise.resolve(Result.ok(null)), running: () => [] },
   builds: createBuilds({ store, now: Date.now }),

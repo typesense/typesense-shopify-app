@@ -11,7 +11,7 @@ import { emptyRefetchReport } from "@server/sync/refetch";
 import type { TaskName } from "@server/tasks/contracts";
 import { createTasks, type TasksDeps } from "@server/tasks/tasks";
 import { TypesenseRequestError } from "@server/typesense/errors";
-import { idleTaskDeps, memoryStore } from "../support/tasks";
+import { idleTaskDeps, memoryStore, uninstalledShopDetails } from "../support/tasks";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 0 });
@@ -266,7 +266,7 @@ describe("tasks", () => {
     expect(recover).toHaveBeenCalledTimes(1);
   });
 
-  it("records each refetch it ran with the first 100 ids, and a failed record fails nothing", async () => {
+  it("records each refetch it ran with the first 100 ids, inventory items included, and a failed record fails nothing", async () => {
     const store = memoryStore();
     const { deps, tasks, logged } = setup({ store });
     const ids = Array.from({ length: 150 }, (_, i) => String(i + 1));
@@ -280,6 +280,10 @@ describe("tasks", () => {
     });
     expect((await tasks.run("sync.refetch", { resource: "collections", ids })).isOk()).toBe(true);
     expect(store.docs.get(stateIds.refetch("collections"))).toMatchObject({ runs: 1, lastIds: ids.slice(0, 100) });
+    const inventory = vi.spyOn(deps.refetch, "inventoryItems");
+    expect((await tasks.run("sync.refetch", { resource: "inventory_items", ids: ["55"] })).isOk()).toBe(true);
+    expect(inventory.mock.calls.map((call) => call[0])).toEqual([["55"]]);
+    expect(store.docs.get(stateIds.refetch("inventory_items"))).toMatchObject({ runs: 1, lastIds: ["55"] });
 
     vi.spyOn(deps.refetch, "products").mockResolvedValueOnce(Result.err(lagging()));
     await tasks.run("sync.refetch", { resource: "products", ids: ["8"] }, { retry: false });
@@ -379,13 +383,31 @@ describe("removing the store's data", () => {
     expect(refetched).toEqual([]);
   });
 
-  it("keeps the data on uninstall when the config says to, and removes it on redact", async () => {
-    const { tasks, cancel, cleanup } = removal(false);
+  it("keeps the data on uninstall when the config says to, and removes it on redact once the app is gone", async () => {
+    const { deps, tasks, cancel, cleanup } = removal(false);
     await tasks.run("lifecycle.uninstall", { shopifyShopId: SHOP_ID });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(cleanup).not.toHaveBeenCalled();
+    vi.spyOn(deps.shopDetails, "refresh").mockImplementationOnce(() => uninstalledShopDetails.refresh());
     await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID });
     expect(cleanup).toHaveBeenCalledWith("770001");
+  });
+
+  it("keeps the data, the tasks and the windows when a redact finds the app installed again", async () => {
+    const { tasks, logged, window, order, cancel, cleanup } = removal();
+    const refetch = tasks.run("sync.refetch", { resource: "products", ids: ["1"] });
+    window.add(["2"]);
+    expect((await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID }, { retry: false })).isOk()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(order).toEqual([]);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(window.pending()).toBe(1);
+    expect(logged("lifecycle.redact-shop")).toEqual(["task finished"]);
+    const stopping = tasks.stop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await stopping;
+    expect((await refetch).isOk()).toBe(true);
   });
 
   it("stops every task on shutdown, waits for them and starts nothing after", async () => {

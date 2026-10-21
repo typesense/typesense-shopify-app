@@ -27,7 +27,7 @@ import { createConfigCheck } from "@server/typesense/configCheck";
 import { createSearchKeys, listKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
-import { idleTaskDeps } from "../support/tasks";
+import { idleTaskDeps, uninstalledShopDetails } from "../support/tasks";
 
 let ts: TypesenseHandle;
 let cluster: TypesenseCluster;
@@ -362,7 +362,7 @@ const leftovers = async (shop: ReturnType<typeof shopFor>) => ({
 });
 
 describe("uninstall", () => {
-  it("removes the store's data on uninstall only when the config asks for it, and always on redact", async () => {
+  it("removes the store's data on uninstall only when the config asks for it, and on redact once the app is gone", async () => {
     const shop = shopFor("990301");
     await seedShop(shop);
     expect(
@@ -379,6 +379,13 @@ describe("uninstall", () => {
     const redacted = shopFor("990302");
     await seedShop(redacted);
     expect((await redacted.tasks().run("lifecycle.redact-shop", { shopifyShopId: redacted.id })).isOk()).toBe(true);
+    expect(await leftovers(redacted)).toEqual({
+      collections: [`${redacted.ns}_meta`, `${redacted.ns}_products__1`],
+      aliases: [`${redacted.ns}_products`],
+      keys: 1,
+    });
+    const gone = redacted.tasks({ shopDetails: uninstalledShopDetails });
+    expect((await gone.run("lifecycle.redact-shop", { shopifyShopId: redacted.id })).isOk()).toBe(true);
     expect(await leftovers(redacted)).toEqual({ collections: [], aliases: [], keys: 0 });
   });
 
@@ -394,6 +401,7 @@ describe("uninstall", () => {
           return Result.ok(emptyRefetchReport);
         },
         collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+        inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
       },
     });
     const refetch = tasks.run("sync.refetch", { resource: "products", ids: ["1"] });

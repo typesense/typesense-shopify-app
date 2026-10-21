@@ -87,6 +87,11 @@ export interface RefetchOptions {
 export interface Refetch {
   products(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
   collections(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
+  // the products whose variants reference the items
+  inventoryItems(
+    inventoryItemIds: ReadonlyArray<string>,
+    options?: RefetchOptions,
+  ): Promise<Result<RefetchReport, RefetchError>>;
 }
 
 export interface RefetchDeps {
@@ -425,8 +430,18 @@ export const createRefetch = ({
       });
     };
 
+  const refetchInventoryItems = (
+    run: Run,
+    alias: string,
+    inventoryItemIds: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> =>
+    catalog
+      .inventoryItemProducts(inventoryItemIds, run.signal)
+      .then(Result.andThenAsync((productIds: ReadonlyArray<string>) => refetchProducts(run, alias, productIds)));
+
   return {
     products: refetch("products", refetchProducts),
     collections: refetch("collections", refetchCollections),
+    inventoryItems: refetch("products", refetchInventoryItems),
   };
 };

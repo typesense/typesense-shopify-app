@@ -52,6 +52,8 @@ const shop = {
   products: new Map<string, unknown>(),
   collections: new Map<string, unknown>(),
   members: new Map<string, { sortOrder: string; ids: ReadonlyArray<string> }>(),
+  // the products of the variants that reference each inventory item
+  inventoryItems: new Map<string, ReadonlyArray<string>>(),
   hold: null as Promise<void> | null,
   listHold: null as Promise<void> | null,
   bulkHold: null as Promise<void> | null,
@@ -93,6 +95,19 @@ const responses: FakeResponses = {
     return answer;
   },
   typesenseCollectionsRefetch: nodesFrom(shop.collections),
+  typesenseInventoryItemProducts: (variables: Record<string, unknown>) => ({
+    nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => {
+      const owners = shop.inventoryItems.get(numeric(gid));
+      return owners === undefined
+        ? null
+        : {
+            variants: {
+              pageInfo: page,
+              nodes: owners.map((id) => ({ product: { id: `gid://shopify/Product/${id}` } })),
+            },
+          };
+    }),
+  }),
   typesenseProductIds: async (variables: Record<string, unknown>) => {
     shop.productQueries.push(variables.query);
     const hold = shop.listHold;
@@ -266,6 +281,7 @@ beforeEach(async () => {
   shop.products.clear();
   shop.collections.clear();
   shop.members.clear();
+  shop.inventoryItems.clear();
   shop.hold = null;
   shop.listHold = null;
   shop.bulkHold = null;
@@ -321,11 +337,27 @@ describe("product refetch", () => {
 
   it("does nothing before the products are built", async () => {
     shop.products.set("1001", productNode("1001"));
+    shop.inventoryItems.set("71", ["1001"]);
     const app = services({ namespace: "s990001" });
 
     const report = (await app.refetch.products(["1001"])).unwrap();
     expect(report).toMatchObject({ written: 0, deleted: 0 });
+    expect((await app.refetch.inventoryItems(["71"])).unwrap()).toMatchObject({ written: 0, deleted: 0 });
     expect(app.calls("typesenseProductsRefetch")).toEqual([]);
+    expect(app.calls("typesenseInventoryItemProducts")).toEqual([]);
+  });
+
+  it("refetches once each product whose variants reference the inventory items", async () => {
+    shop.products.set("1001", productNode("1001"));
+    shop.products.set("1002", productNode("1002"));
+    shop.inventoryItems.set("71", ["1001"]);
+    shop.inventoryItems.set("72", ["1001", "1002"]);
+    const app = services();
+
+    const report = (await app.refetch.inventoryItems(["71", "72", "79"])).unwrap();
+    expect(report).toMatchObject({ written: 8, failed: 0, deleted: 0 });
+    expect(refetchedIds(app.calls("typesenseProductsRefetch"))).toEqual([["1001", "1002"]]);
+    expect(new Set((await docsIn(PRODUCTS)).map((d) => d.product_id))).toEqual(new Set(["1001", "1002"]));
   });
 
   it("starts a product refetch only after a running collection refetch has written", async () => {

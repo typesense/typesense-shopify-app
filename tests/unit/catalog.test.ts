@@ -50,6 +50,16 @@ const collection = (id: number) => ({
 
 const productGid = (id: number) => ({ id: `gid://shopify/Product/${id}` });
 
+// an inventory item's variants, by the products they belong to
+const owners = (productIds: ReadonlyArray<number>, endCursor: string | null = null) => ({
+  variants: page(
+    productIds.map((id) => ({ product: productGid(id) })),
+    endCursor,
+  ),
+});
+
+const inventoryItem = (id: number) => `gid://shopify/InventoryItem/${id}`;
+
 describe("catalog", () => {
   it("finds the online store publication on a later page and stops there", async () => {
     const { catalog, calls } = setup({
@@ -254,6 +264,35 @@ describe("catalog", () => {
     expect(result.isErr() && result.error.message).toBe("aborted");
     expect(seen).toEqual(["501"]);
     expect(calls("typesenseCollectionIds").map((c) => c.signal)).toEqual([controller.signal]);
+  });
+
+  it("finds the products of inventory items in batches, pages an item's variants and skips a deleted item", async () => {
+    const { catalog, calls } = setup(
+      {
+        typesenseInventoryItemProducts: nodesFor(
+          new Map([
+            [inventoryItem(1), owners([10])],
+            [inventoryItem(2), owners([20], "v1")],
+            [inventoryItem(3), owners([10])],
+          ]),
+        ),
+        typesenseInventoryItemVariants: byCursor({
+          v1: { inventoryItem: owners([21], "v2") },
+          v2: { inventoryItem: owners([22]) },
+        }),
+      },
+      2,
+    );
+    const products = await catalog.inventoryItemProducts(["1", "2", "3", "4"]);
+    expect(products.isOk() && products.value).toEqual(["10", "20", "21", "22"]);
+    expect(calls("typesenseInventoryItemProducts").map((c) => c.variables.ids)).toEqual([
+      [inventoryItem(1), inventoryItem(2)],
+      [inventoryItem(3), inventoryItem(4)],
+    ]);
+    expect(calls("typesenseInventoryItemVariants").map((c) => [c.variables.id, c.variables.after])).toEqual([
+      [inventoryItem(2), "v1"],
+      [inventoryItem(2), "v2"],
+    ]);
   });
 
   it("sends nothing for a signal that already aborted", async () => {

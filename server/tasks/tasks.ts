@@ -11,7 +11,7 @@ import type { StateStore, StateStoreError } from "../state/stateStore";
 import { BuildFinishFailed } from "../sync/errors";
 import type { BuildOutcome, FullReindex, FullReindexError } from "../sync/fullReindex";
 import type { Reconcile } from "../sync/reconcile";
-import type { Refetch } from "../sync/refetch";
+import type { Refetch, RefetchError, RefetchReport } from "../sync/refetch";
 import type { Cleanup } from "../typesense/cleanup";
 import type { ClusterStatus } from "../typesense/clusterStatus";
 import type { TypesenseRequestError } from "../typesense/errors";
@@ -196,6 +196,17 @@ export const createTasks = ({
       }),
     );
 
+  const refetchers: {
+    readonly [R in RefetchResource]: (
+      ids: ReadonlyArray<string>,
+      signal: AbortSignal,
+    ) => Promise<Result<RefetchReport, RefetchError>>;
+  } = {
+    products: (ids, signal) => refetch.products(ids, { signal }),
+    collections: (ids, signal) => refetch.collections(ids, { signal }),
+    inventory_items: (ids, signal) => refetch.inventoryItems(ids, { signal }),
+  };
+
   // a failed record does not fail the refetch it describes
   const recordRefetch = async (resource: RefetchResource, ids: ReadonlyArray<string>) => {
     const id = stateIds.refetch(resource);
@@ -225,9 +236,7 @@ export const createTasks = ({
       return built;
     },
     "sync.refetch": async ({ resource, ids }, signal) => {
-      const refetched = await (resource === "products"
-        ? refetch.products(ids, { signal })
-        : refetch.collections(ids, { signal }));
+      const refetched = await refetchers[resource](ids, signal);
       if (refetched.isOk()) {
         await recordRefetch(resource, ids);
       }
@@ -237,7 +246,16 @@ export const createTasks = ({
     "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
     "lifecycle.uninstall": ({ shopifyShopId }, signal) =>
       alone(signal, async () => (cleanupOnUninstall ? cleanup.removeStoreData(shopifyShopId) : Result.ok(null))),
-    "lifecycle.redact-shop": ({ shopifyShopId }, signal) => alone(signal, () => cleanup.removeStoreData(shopifyShopId)),
+    // shopify does not say whether a reinstall within the 48 hours cancels the redact.
+    // an admin api that answers means the app is installed
+    "lifecycle.redact-shop": async ({ shopifyShopId }, signal) => {
+      const installed = await shopDetails.refresh();
+      if (installed.isOk()) {
+        log.info("shop data kept, the app is installed", { shopifyShopId });
+        return Result.ok(null);
+      }
+      return alone(signal, () => cleanup.removeStoreData(shopifyShopId));
+    },
     "lifecycle.shop-update": () => shopDetails.refresh().then(Result.andThenAsync(reindexOnDrift)),
   };
 

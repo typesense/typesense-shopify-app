@@ -57,9 +57,30 @@ const CollectionProductsQuery = `#graphql
     }
   }`;
 
+// 25 requested points for 1 to 250 ids, measured on 2026-07
+const InventoryItemProductsQuery = `#graphql
+  query typesenseInventoryItemProducts($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on InventoryItem { variants(first: 250) { pageInfo { hasNextPage endCursor } nodes { product { id } } } }
+    }
+  }`;
+
+const InventoryItemVariantsQuery = `#graphql
+  query typesenseInventoryItemVariants($id: ID!, $after: String) {
+    inventoryItem(id: $id) {
+      variants(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes { product { id } } }
+    }
+  }`;
+
 const connection = <S extends z.ZodType>(node: S) => z.object({ pageInfo: PageInfo, nodes: z.array(node) });
 
 const IdNode = z.object({ id: Gid });
+
+const ItemVariants = connection(z.object({ product: IdNode }));
+
+const InventoryItemProductsResult = z.object({ nodes: z.array(z.object({ variants: ItemVariants }).nullable()) });
+
+const InventoryItemVariantsResult = z.object({ inventoryItem: z.object({ variants: ItemVariants }).nullable() });
 
 const SortOrderNode = z.object({ id: Gid, sortOrder: z.string() });
 
@@ -143,6 +164,11 @@ export interface Catalog {
     visit: Visit<string>,
     signal?: AbortSignal,
   ): Promise<Result<number, ShopifyAdminError>>;
+  // the products of every variant that references one of the items. a deleted item has none
+  inventoryItemProducts(
+    inventoryItemIds: ReadonlyArray<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<string>, ShopifyAdminError>>;
 }
 
 // shopify search syntax. the timestamp is quoted, otherwise its colons would read as operators
@@ -381,6 +407,50 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
       .graphql(CollectionIdsQuery, { variables: { query, after }, schema: CollectionIdsResult, signal })
       .then(Result.map((data) => data.collections));
 
+  // shopify answers one variant per item today and plans several, for combined listings
+  const inventoryItemProducts: Catalog["inventoryItemProducts"] = async (inventoryItemIds, signal) => {
+    const products = new Set<string>();
+    const visit = (nodes: ReadonlyArray<{ readonly product: { readonly id: string } }>) => {
+      for (const node of nodes) {
+        products.add(gidToId(node.product.id));
+      }
+    };
+    for (const batch of batches(inventoryItemIds, settings.idsPerRequest)) {
+      const result = await admin.graphql(InventoryItemProductsQuery, {
+        variables: { ids: batch.map((id) => idToGid("InventoryItem", id)) },
+        schema: InventoryItemProductsResult,
+        signal,
+      });
+      if (result.isErr()) {
+        return result;
+      }
+      for (const [i, id] of batch.entries()) {
+        const item = result.value.nodes[i];
+        if (item === null || item === undefined) {
+          continue;
+        }
+        visit(item.variants.nodes);
+        const rest = await follow(
+          (after) =>
+            admin
+              .graphql(InventoryItemVariantsQuery, {
+                variables: { id: idToGid("InventoryItem", id), after },
+                schema: InventoryItemVariantsResult,
+                signal,
+              })
+              .then(Result.map((data) => data.inventoryItem?.variants ?? null)),
+          visit,
+          signal,
+          item.variants.pageInfo,
+        );
+        if (rest.isErr()) {
+          return rest;
+        }
+      }
+    }
+    return Result.ok([...products]);
+  };
+
   return {
     idsPerRequest: settings.idsPerRequest,
     onlineStorePublicationId,
@@ -400,5 +470,6 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
         signal,
       ),
     collectionIds: (query, visit, signal) => each(collectionPage(query, signal), (n) => gidToId(n.id), visit, signal),
+    inventoryItemProducts,
   };
 };

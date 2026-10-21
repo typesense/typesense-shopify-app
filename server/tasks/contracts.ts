@@ -6,7 +6,8 @@ export type SyncResource = z.infer<typeof SyncResource>;
 
 export const SYNC_RESOURCES: ReadonlyArray<SyncResource> = SyncResource.options;
 
-export const RefetchResource = z.enum(["products", "collections"]);
+// inventory items are refetched through the products that own them
+export const RefetchResource = z.enum(["products", "collections", "inventory_items"]);
 export type RefetchResource = z.infer<typeof RefetchResource>;
 
 export const ReconcileMode = z.enum(["updated_at", "id_diff"]);
