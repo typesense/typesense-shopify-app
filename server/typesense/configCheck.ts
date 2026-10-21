@@ -16,7 +16,7 @@ export interface ConfigCheckDeps {
   readonly namespace: ShopNamespace;
 }
 
-const nodeLabel = (node: Node): string => `${node.protocol}://${node.host}:${node.port}${node.path ?? ""}`;
+export const nodeLabel = (node: Node): string => `${node.protocol}://${node.host}:${node.port}${node.path ?? ""}`;
 
 export const createConfigCheck = ({ cluster, config, namespace }: ConfigCheckDeps): ConfigCheck => {
   const nodes = [...config.nodes, ...(config.nearestNode === null ? [] : [config.nearestNode])];

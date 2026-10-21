@@ -2,7 +2,9 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Session } from "@shopify/shopify-app-react-router/server";
 import type { ActionFunctionArgs } from "react-router";
 import { Errors } from "typesense";
+import Collection from "typesense/lib/Typesense/Collection";
 import Documents from "typesense/lib/Typesense/Documents";
+import Health from "typesense/lib/Typesense/Health";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type App, createApp } from "@server/app";
 import type { ToolConfig } from "@server/config/toolConfig";
@@ -11,8 +13,10 @@ import { Redacted } from "@server/lib/redacted";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
 import { schemaFor } from "@server/sync/fullReindex";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
+import { action as statusAction, loader as statusLoader } from "../../app/routes/app._index";
 import { action as webhookAction } from "../../app/routes/webhooks.$topic";
-import { sessionStorage } from "../../app/shopify.server";
+import type * as ShopifyServer from "../../app/shopify.server";
+import { authenticate, sessionStorage } from "../../app/shopify.server";
 import { capturedLogger, type LogEntry, testConfig } from "../support/app";
 import { collectionLine, productLine, variantLine } from "../support/bulk";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
@@ -31,6 +35,13 @@ vi.mock("../../app/services.server", () => ({
   },
 }));
 
+// an admin session needs a session token from shopify
+vi.mock("../../app/shopify.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof ShopifyServer>();
+  const admin = vi.fn<typeof actual.authenticate.admin>(async () => JSON.parse("{}"));
+  return { ...actual, authenticate: { ...actual.authenticate, admin } };
+});
+
 const SHOP = "route-test.myshopify.com";
 const APP_URL = "https://app.example.com";
 const page = { hasNextPage: false, endCursor: null };
@@ -45,7 +56,10 @@ const store = {
   collections: new Map<string, unknown>(),
   // inventory item to the product of its variant
   inventoryItems: new Map<string, string>(),
+  onlineStore: true,
 };
+
+let exportsStarted = 0;
 
 interface TestShop {
   readonly id: string;
@@ -76,12 +90,31 @@ const productNode = (id: number) => ({
 
 const responsesFor = (shopifyShopId: string): FakeResponses => ({
   ...shopDetailsResponse(shopifyShopId),
-  typesensePublications: {
+  typesensePublications: () => ({
     publications: {
       pageInfo: page,
-      nodes: [{ id: "gid://shopify/Publication/1", catalog: { apps: { nodes: [{ handle: "online_store" }] } } }],
+      nodes: store.onlineStore
+        ? [{ id: "gid://shopify/Publication/1", catalog: { apps: { nodes: [{ handle: "online_store" }] } } }]
+        : [],
     },
+  }),
+  typesenseProductIds: { products: { pageInfo: page, nodes: [] } },
+  typesenseCollectionIds: { collections: { pageInfo: page, nodes: [] } },
+  typesenseProductByHandle: (variables: Record<string, unknown>) => {
+    const id = String(variables.handle).replace("product-", "");
+    return { productByIdentifier: store.products.has(id) ? { id: `gid://shopify/Product/${id}` } : null };
   },
+  typesenseBulkRunning: { bulkOperations: { nodes: [] } },
+  typesenseBulkRun: () => {
+    exportsStarted += 1;
+    const gid = `gid://shopify/BulkOperation/${exportsStarted}`;
+    return { bulkOperationRunQuery: { bulkOperation: { id: gid, status: "CREATED" }, userErrors: [] } };
+  },
+  // an export never finishes, so a build runs until it is cancelled
+  typesenseBulkStatus: { bulkOperation: { status: "RUNNING", errorCode: null, objectCount: "0", url: null } },
+  typesenseBulkCancel: (variables: Record<string, unknown>) => ({
+    bulkOperationCancel: { bulkOperation: { id: String(variables.id), status: "CANCELING" }, userErrors: [] },
+  }),
   typesenseProductsRefetch: (variables: Record<string, unknown>) => ({
     nodes: idsOf(variables).map((gid) => store.products.get(numeric(gid)) ?? null),
   }),
@@ -231,6 +264,7 @@ afterEach(async () => {
   store.products.clear();
   store.collections.clear();
   store.inventoryItems.clear();
+  store.onlineStore = true;
   const prefix = `${shop.ns}_`;
   const { aliases } = await cluster.client.aliases().retrieve();
   for (const alias of aliases.filter((a) => a.name.startsWith(prefix))) {
@@ -347,6 +381,241 @@ describe("webhook route", () => {
     // past the window, whose refetch record would recreate the meta collection
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     expect(await ours()).toEqual([]);
+    expect(errors()).toEqual([]);
+  });
+});
+
+const load = () => statusLoader(args(new Request(`${APP_URL}/app`)));
+
+const submit = (fields: Record<string, string>) =>
+  statusAction(args(new Request(`${APP_URL}/app?index`, { method: "POST", body: new URLSearchParams(fields) })));
+
+const notice = (text: string, ok = true) => ({ kind: "notice", ok, text });
+
+const overviewOf = async () => {
+  const { overview } = await load();
+  if (!overview.ok) {
+    throw new Error(overview.error);
+  }
+  return overview.value;
+};
+
+const resourceOf = async (resource: string) => {
+  const found = (await overviewOf()).resources.find((r) => r.resource === resource);
+  if (found === undefined) {
+    throw new Error(`no ${resource} in the overview`);
+  }
+  return found;
+};
+
+const lagging = () =>
+  new Errors.ServerError("Request failed with HTTP code 503 | Server said: Not Ready or Lagging", undefined, 503);
+
+describe("status route", () => {
+  it("loads the cluster, the indexes and the builds", async () => {
+    await setup();
+    const request = new Request(`${APP_URL}/app`);
+    const data = await statusLoader(args(request));
+    expect(authenticate.admin).toHaveBeenLastCalledWith(request);
+    expect(data.nodes).toEqual(ts.nodes.map((node) => `http://${node.host}:${node.port}`));
+    expect(data.cluster).toEqual({
+      state: "healthy",
+      version: expect.any(String),
+      lastProbeAt: expect.any(String),
+      lastError: null,
+    });
+    expect(data.problems).toEqual([]);
+    const { resources, builds, webhooks } = await overviewOf();
+    expect(resources.map((r) => [r.resource, r.enabled, r.collection, r.active])).toEqual([
+      ["products", true, { name: `${shop.ns}_products__1`, documents: 0 }, null],
+      ["collections", true, { name: `${shop.ns}_collections__1`, documents: 0 }, null],
+    ]);
+    expect(builds).toEqual([]);
+    expect(webhooks).toEqual([]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("answers nothing before the admin session is checked", async () => {
+    await setup();
+    const refused = new Response(null, { status: 401 });
+    vi.mocked(authenticate.admin).mockRejectedValueOnce(refused);
+    await expect(load()).rejects.toBe(refused);
+    expect(shop.app.clusterStatus.snapshot().lastProbeAt).toBeNull();
+    vi.mocked(authenticate.admin).mockRejectedValueOnce(refused);
+    await expect(submit({ intent: "reindex", resource: "all" })).rejects.toBe(refused);
+    expect((await overviewOf()).resources.map((r) => r.active)).toEqual([null, null]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("says when the cluster does not answer and when a node has not caught up", async () => {
+    await setup();
+    expect((await load()).cluster.state).toBe("healthy");
+
+    // the snapshot keeps the health of the last probe that answered
+    const health = vi
+      .spyOn(Health.prototype, "retrieve")
+      .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:9"));
+    const down = await load();
+    expect(down.cluster).toEqual({
+      state: "error",
+      version: null,
+      lastProbeAt: expect.any(String),
+      lastError: expect.stringContaining("ECONNREFUSED"),
+    });
+    expect(down.problems).toEqual([expect.stringMatching(/^Node http:\/\/.+ is unreachable: /)]);
+
+    health.mockRejectedValue(lagging());
+    const behind = await load();
+    expect(behind.cluster).toMatchObject({ state: "not_ready", version: expect.any(String), lastError: null });
+    expect(behind.problems).toEqual([expect.stringMatching(/^Node http:\/\/.+ is not ready: /)]);
+    expect(errors()).toEqual(["task failed"]);
+  });
+
+  it("says why the indexes could not be read", async () => {
+    await setup();
+    vi.spyOn(Collection.prototype, "retrieve").mockRejectedValue(lagging());
+    const { overview } = await load();
+    expect(overview).toEqual({ ok: false, error: expect.stringMatching(/^The cluster answered 503: /) });
+    // the drift check reads the same aliases
+    expect(errors()).toEqual(["task failed"]);
+  });
+
+  it("reindexes, and skips a resource that is turned off", async () => {
+    await setup({ seeds: { indexing: { collections: false } } });
+    expect(await submit({ intent: "reindex", resource: "collections" })).toEqual(
+      notice("Reindex: collections turned off."),
+    );
+    expect(await submit({ intent: "reconcile", resource: "collections", mode: "updated_at" })).toEqual(
+      notice("Nothing to reconcile."),
+    );
+    expect(await submit({ intent: "reindex", resource: "all" })).toEqual(
+      notice("Reindex: products started, collections turned off."),
+    );
+
+    await vi.waitFor(async () => {
+      const { resources } = await overviewOf();
+      expect(resources.map((r) => [r.resource, r.active?.reason ?? null])).toEqual([
+        ["products", "manual"],
+        ["collections", null],
+      ]);
+    }, settledWithin);
+    expect(errors()).toEqual([]);
+  });
+
+  it("reconciles a resource in the mode asked for", async () => {
+    await setup();
+    expect(await submit({ intent: "reconcile", resource: "collections", mode: "id_diff" })).toEqual(
+      notice("Reconciling collections."),
+    );
+    await vi.waitFor(async () => {
+      const { reconciles } = await resourceOf("collections");
+      expect(reconciles.map((r) => [r.mode, r.lastFinishedAt === null])).toEqual([
+        ["updated_at", true],
+        ["id_diff", false],
+      ]);
+    }, settledWithin);
+    expect((await resourceOf("products")).reconciles.map((r) => r.lastFinishedAt)).toEqual([null, null]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("cancels one resource's build or every build, and says when none runs", async () => {
+    await setup();
+    expect(await submit({ intent: "cancel", resource: "all" })).toEqual(notice("No build was running."));
+    expect(await submit({ intent: "cancel", resource: "products" })).toEqual(notice("No build was running."));
+
+    expect(await submit({ intent: "reindex", resource: "all" })).toEqual(
+      notice("Reindex: products started, collections started."),
+    );
+    const builds = async () =>
+      (await overviewOf()).resources.map((r) => [r.resource, r.active?.status ?? null, r.lastFinished?.status ?? null]);
+    await vi.waitFor(
+      async () =>
+        expect(await builds()).toEqual([
+          ["products", "RUNNING", null],
+          ["collections", "RUNNING", null],
+        ]),
+      settledWithin,
+    );
+
+    // the build writes its cancel itself, so a failed record write is no failure to show
+    vi.spyOn(Documents.prototype, "upsert").mockRejectedValueOnce(lagging());
+    expect(await submit({ intent: "cancel", resource: "products" })).toEqual(
+      notice("Cancelling. The build stops within a few seconds."),
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await builds()).toEqual([
+          ["products", null, "CANCELLED"],
+          ["collections", "RUNNING", null],
+        ]),
+      settledWithin,
+    );
+
+    expect(await submit({ intent: "cancel", resource: "all" })).toEqual(
+      notice("Cancelling. The build stops within a few seconds."),
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await builds()).toEqual([
+          ["products", null, "CANCELLED"],
+          ["collections", null, "CANCELLED"],
+        ]),
+      settledWithin,
+    );
+    expect((await overviewOf()).resources.map((r) => r.collection?.name)).toEqual([
+      `${shop.ns}_products__1`,
+      `${shop.ns}_collections__1`,
+    ]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("looks up a product, and says why it cannot", async () => {
+    await setup();
+    store.products.set("11", productNode(11));
+    await seed(`${shop.ns}_products`, [
+      storedVariant("1101", "11", { handle: "product-11", title: "Product 11", sku: "SKU-11-1" }),
+    ]);
+    expect(await submit({ intent: "lookup", query: "  " })).toEqual(notice("Enter a product handle or id.", false));
+
+    store.onlineStore = false;
+    expect(await submit({ intent: "lookup", query: "11" })).toEqual(
+      notice("The Online Store channel was not found: no publication belongs to the online store channel", false),
+    );
+
+    store.onlineStore = true;
+    expect(await submit({ intent: "lookup", query: " product-11 " })).toEqual({
+      kind: "lookup",
+      lookup: {
+        query: "product-11",
+        productId: "11",
+        title: "Product 11",
+        inShopify: true,
+        problems: [],
+        documents: [
+          {
+            id: "1101",
+            title: "Product 11",
+            sku: "SKU-11-1",
+            price: 1,
+            inventory_available: false,
+            position: 1,
+            updated_at: 0,
+          },
+        ],
+      },
+    });
+    expect(errors()).toEqual([]);
+  });
+
+  it("rejects an unknown intent, resource or mode", async () => {
+    await setup();
+    const unavailable = notice("That action is not available.", false);
+    expect(await submit({ intent: "explode" })).toEqual(unavailable);
+    expect(await submit({ intent: "reindex", resource: "orders" })).toEqual(unavailable);
+    expect(await submit({ intent: "reindex" })).toEqual(unavailable);
+    expect(await submit({ intent: "reconcile", resource: "products" })).toEqual(unavailable);
+    expect(await submit({ intent: "remove-data" })).toEqual(unavailable);
+    expect((await overviewOf()).builds).toEqual([]);
     expect(errors()).toEqual([]);
   });
 });
