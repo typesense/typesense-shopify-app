@@ -1,0 +1,193 @@
+import { Result } from "better-result";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createLogger, type LogFields } from "@server/lib/log";
+import { Redacted } from "@server/lib/redacted";
+import { type SyncResource, type TaskName, TaskPayloads } from "@server/tasks/contracts";
+import { TaskFailed } from "@server/tasks/errors";
+import { createScheduler, type SchedulerDeps } from "@server/tasks/scheduler";
+import { TypesenseRequestError } from "@server/typesense/errors";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+// a thursday
+const THURSDAY_0300 = Date.UTC(2026, 9, 8, 3, 0, 30);
+
+// crosses one 04:00 that is not a sunday in a day of fake time
+const SATURDAY_0300 = Date.UTC(2026, 9, 10, 3, 0, 30);
+
+const DAY = 24 * 60 * 60_000;
+
+const advanceTo = (at: number) => vi.advanceTimersByTimeAsync(at - Date.now());
+
+const down = () =>
+  new TypesenseRequestError({ operation: "health.retrieve", status: null, message: "connection refused" });
+
+const unset = () => undefined;
+
+const setup = (missing: ReadonlyArray<SyncResource> = []) => {
+  const calls: Array<string> = [];
+  const submitted: Array<{ name: TaskName; payload: unknown }> = [];
+  const logs: Array<LogFields> = [];
+  const deps: SchedulerDeps = {
+    tasks: {
+      run: (name) => {
+        calls.push(`run ${name}`);
+        return Promise.resolve(Result.ok(undefined));
+      },
+      submit: (name, payload) => {
+        calls.push(`submit ${name}`);
+        submitted.push({ name, payload });
+      },
+      recover: () => {
+        calls.push("recover");
+        return Promise.resolve(Result.ok(0));
+      },
+    },
+    keys: {
+      parent: () => {
+        calls.push("search key");
+        return Promise.resolve(Result.ok({ id: 1, value: new Redacted("key") }));
+      },
+    },
+    fullReindex: {
+      missingAliases: () => {
+        calls.push("missing aliases");
+        return Promise.resolve(Result.ok(missing));
+      },
+    },
+    log: createLogger({ level: "debug", now: Date.now, write: (line) => logs.push(JSON.parse(line)) }),
+  };
+  const reconciles = () =>
+    submitted.filter((s) => s.name === "sync.reconcile").map((s) => TaskPayloads["sync.reconcile"].parse(s.payload));
+  const probes = () => submitted.filter((s) => s.name === "connection.probe").length;
+  return { deps, calls, submitted, logs, reconciles, probes };
+};
+
+describe("schedules", () => {
+  it("runs the daily reconcile at 03:30 utc and not at start", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, reconciles } = setup();
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 29, 59));
+    expect(reconciles()).toEqual([]);
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
+    expect(reconciles()).toEqual([
+      { resource: "products", since: null, mode: "updated_at" },
+      { resource: "collections", since: null, mode: "updated_at" },
+    ]);
+    await vi.advanceTimersByTimeAsync(DAY);
+    expect(reconciles()).toHaveLength(4);
+  });
+
+  it("runs the id diff on sunday at 04:00 utc", async () => {
+    vi.useFakeTimers({ now: SATURDAY_0300 });
+    const { deps, reconciles } = setup();
+    await createScheduler(deps).start();
+    const idDiffs = () => reconciles().filter((p) => p.mode === "id_diff");
+    await advanceTo(Date.UTC(2026, 9, 11, 3, 59, 59));
+    expect(idDiffs()).toEqual([]);
+    await advanceTo(Date.UTC(2026, 9, 11, 4));
+    expect(idDiffs()).toEqual([
+      { resource: "products", since: null, mode: "id_diff" },
+      { resource: "collections", since: null, mode: "id_diff" },
+    ]);
+  });
+
+  it("probes at the top of every hour", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, probes } = setup();
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 59, 59));
+    expect(probes()).toBe(0);
+    await advanceTo(Date.UTC(2026, 9, 8, 6, 59, 59));
+    expect(probes()).toBe(3);
+  });
+
+  it("keeps utc when the process runs in another timezone", async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    try {
+      vi.useFakeTimers({ now: THURSDAY_0300 });
+      const { deps, reconciles } = setup();
+      await createScheduler(deps).start();
+      await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
+      expect(reconciles()).toHaveLength(2);
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
+  it("stop disarms every schedule", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, submitted } = setup();
+    const scheduler = createScheduler(deps);
+    await scheduler.start();
+    scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(8 * DAY);
+    expect(submitted).toEqual([]);
+  });
+});
+
+describe("startup", () => {
+  it("mints the search key, recovers, probes, then builds each missing alias", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls, submitted } = setup(["collections"]);
+    await createScheduler(deps).start();
+    expect(calls).toEqual([
+      "search key",
+      "recover",
+      "run connection.probe",
+      "missing aliases",
+      "submit sync.full-reindex",
+    ]);
+    expect(submitted).toEqual([{ name: "sync.full-reindex", payload: { resource: "collections", reason: "startup" } }]);
+  });
+
+  it("logs a failed step and runs the next", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, submitted, logs } = setup(["products"]);
+    const failing: SchedulerDeps = {
+      ...deps,
+      keys: { parent: () => Promise.resolve(Result.err(down())) },
+      tasks: {
+        ...deps.tasks,
+        recover: () => Promise.resolve(Result.err(down())),
+        run: (name) => Promise.resolve(Result.err(new TaskFailed({ task: name, message: "probe failed" }))),
+      },
+    };
+    await createScheduler(failing).start();
+    expect(logs.filter((l) => l.msg === "startup step failed").map((l) => [l.level, l.step])).toEqual([
+      ["error", "search key"],
+      ["error", "abandoned builds"],
+      ["error", "probe"],
+    ]);
+    expect(submitted).toEqual([{ name: "sync.full-reindex", payload: { resource: "products", reason: "startup" } }]);
+  });
+
+  it("runs no step that has not begun once stopped", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls } = setup(["products"]);
+    let release: () => void = unset;
+    const held: SchedulerDeps = {
+      ...deps,
+      keys: {
+        parent: async () => {
+          calls.push("search key");
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return Result.ok({ id: 1, value: new Redacted("key") });
+        },
+      },
+    };
+    const scheduler = createScheduler(held);
+    const started = scheduler.start();
+    scheduler.stop();
+    release();
+    await started;
+    expect(calls).toEqual(["search key"]);
+  });
+});
