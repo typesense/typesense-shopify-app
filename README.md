@@ -43,6 +43,22 @@ and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "
 | `pnpm format`           | oxfmt                                  |
 | `pnpm test`             | unit tests                             |
 | `pnpm test:integration` | tests against a Typesense container    |
+| `pnpm test:e2e`         | sync tests against a dev store         |
+| `pnpm store:populate`   | fill a dev store with test products    |
+| `pnpm store:clean`      | delete what `store:populate` created   |
+
+## Dev store
+
+`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds 10 smart and 10 manual collections. Running it again only adds what is missing. `pnpm store:clean` deletes exactly what it created: products tagged `ts-populate` and collections whose handle starts with `ts-populate-`.
+
+The app only reads the store, so the scripts and the end-to-end tests write through a separate test helper app:
+
+1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper").
+2. Give its version the scopes `read_products,write_products,read_publications,write_publications` and release it. The publications scopes publish what the scripts create to the Online Store.
+3. Install it on the dev store.
+4. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
+
+`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, and a delete removing every variant document. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e` and deleted afterwards, and leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
 
 ## Deployment
 

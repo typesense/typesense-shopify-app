@@ -1,0 +1,71 @@
+import { Result } from "better-result";
+import { z } from "zod";
+import type { Node } from "@server/domain/connection";
+import { createLogger } from "@server/lib/log";
+import { Redacted } from "@server/lib/redacted";
+import { type RefetchState, stateIds } from "@server/state/documents";
+import { createStateStore, type StateStoreError } from "@server/state/stateStore";
+import { searchable } from "@server/sync/fullReindex";
+import { exportWhere, filterIn } from "@server/sync/write";
+import { absentOnNotFound, createCluster } from "@server/typesense/cluster";
+import type { TypesenseRequestError } from "@server/typesense/errors";
+import { fixedNamespace } from "@server/typesense/namespace";
+import { resourceName } from "@server/typesense/naming";
+import type { DecodeFailed } from "@server/lib/errors";
+
+export const ProductDoc = z.object({ id: z.string(), product_id: z.string(), title: z.string() });
+export type ProductDoc = z.infer<typeof ProductDoc>;
+
+export interface TypesenseIndex {
+  readonly namespace: string;
+  readonly productsAlias: string;
+  readonly metaCollection: string;
+  healthy(): Promise<Result<boolean, TypesenseRequestError>>;
+  // the products alias and the meta collection, both made by the app's first start
+  built(): Promise<Result<boolean, TypesenseRequestError>>;
+  productDocs(productId: string): Promise<Result<ReadonlyArray<ProductDoc>, TypesenseRequestError | DecodeFailed>>;
+  refetchRecord(): Promise<Result<RefetchState | null, StateStoreError>>;
+}
+
+// what the app wrote to the cluster, read the way the app reads it
+export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace: string): TypesenseIndex => {
+  const cluster = createCluster({ nodes, nearestNode: null, apiKey: new Redacted(apiKey) });
+  const store = createStateStore({
+    cluster,
+    namespace: fixedNamespace(namespace),
+    now: Date.now,
+    log: createLogger({ level: "warn", now: Date.now }),
+  });
+  const productsAlias = resourceName(namespace, "products");
+  const metaCollection = resourceName(namespace, "meta");
+
+  const productDocs: TypesenseIndex["productDocs"] = async (productId) => {
+    const docs: Array<ProductDoc> = [];
+    const read = await exportWhere(
+      cluster,
+      productsAlias,
+      { filterBy: filterIn("product_id", [productId]), includeFields: "id,product_id,title", schema: ProductDoc },
+      (doc) => {
+        docs.push(doc);
+      },
+    );
+    return read.map(() => docs.toSorted((a, b) => a.id.localeCompare(b.id)));
+  };
+
+  return {
+    namespace,
+    productsAlias,
+    metaCollection,
+    healthy: () => cluster.request("health.retrieve", (c) => c.health.retrieve()).then(Result.map((h) => h.ok)),
+    built: async () => {
+      const alias = await searchable(cluster, productsAlias);
+      if (alias.isErr() || !alias.value) {
+        return alias;
+      }
+      const meta = await cluster.request("collections.retrieve", (c) => c.collections(metaCollection).retrieve());
+      return absentOnNotFound(meta).map((found) => found !== null);
+    },
+    productDocs,
+    refetchRecord: () => store.get("refetch", stateIds.refetch("products")),
+  };
+};

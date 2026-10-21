@@ -17,7 +17,9 @@
     "config:link": "shopify app config link",
     "config:use": "shopify app config use",
     "deploy": "shopify app deploy",
-    "shopify": "shopify"
+    "shopify": "shopify",
+    "store:populate": "tsx scripts/dev-store/populate.ts",
+    "store:clean": "tsx scripts/dev-store/clean.ts"
   },
   "dependencies": {
     "@react-router/fs-routes": "7.18.2",

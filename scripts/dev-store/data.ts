@@ -1,0 +1,217 @@
+import { HANDLE_PREFIX, MARKER } from "./helper";
+
+// mulberry32 seeded by the product index, a rerun rebuilds the same product
+const rng = (seed: number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const at = <T>(items: ReadonlyArray<T>, index: number): T => {
+  const item = items[index % items.length];
+  if (item === undefined) {
+    throw new Error("picked from an empty list");
+  }
+  return item;
+};
+
+const pick = <T>(random: () => number, items: ReadonlyArray<T>): T => at(items, Math.floor(random() * items.length));
+
+// keeps the original order, which keeps sizes ascending
+const pickSome = <T>(random: () => number, items: ReadonlyArray<T>, count: number): Array<T> => {
+  const chosen = new Set(items.toSorted(() => random() - 0.5).slice(0, count));
+  return items.filter((item) => chosen.has(item));
+};
+
+export const VENDORS = [
+  "Northwind Outfitters",
+  "Alder & Pine",
+  "Kestrel Supply",
+  "Lumen Goods",
+  "Harbor Thread",
+  "Quarry Works",
+  "Saltmarsh Co",
+];
+
+export const PRODUCT_TYPES = ["Jacket", "Shirt", "Trousers", "Sneaker", "Sweater", "Dress", "Backpack", "Hat"];
+
+export const TAGS = [
+  "summer",
+  "winter",
+  "sale",
+  "new-arrival",
+  "organic",
+  "bestseller",
+  "limited",
+  "outdoor",
+  "casual",
+  "formal",
+];
+
+const ADJECTIVES = [
+  "Classic",
+  "Everyday",
+  "Trail",
+  "Coastal",
+  "Urban",
+  "Heritage",
+  "Lightweight",
+  "Rugged",
+  "Soft",
+  "Tailored",
+];
+const MATERIALS = ["Cotton", "Linen", "Wool", "Canvas", "Denim", "Merino", "Nylon", "Leather"];
+const COLORS = ["Black", "White", "Navy", "Olive", "Sand", "Rust", "Grey", "Forest", "Sky", "Burgundy"];
+const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+const SHOE_SIZES = ["38", "39", "40", "41", "42", "43", "44", "45"];
+const FITS = ["Regular", "Slim"];
+const CAPACITIES = ["18L", "24L", "30L"];
+
+interface OptionPlan {
+  readonly name: string;
+  readonly values: ReadonlyArray<string>;
+}
+
+// 2 or 3 options with 20 to 24 combinations
+const optionPlan = (random: () => number, productType: string): ReadonlyArray<OptionPlan> => {
+  const colors = (count: number) => ({ name: "Color", values: pickSome(random, COLORS, count) });
+  switch (productType) {
+    case "Sneaker":
+      return [colors(3), { name: "Size", values: pickSome(random, SHOE_SIZES, 7) }];
+    case "Backpack":
+      return [colors(4), { name: "Capacity", values: CAPACITIES }, { name: "Material", values: ["Canvas", "Nylon"] }];
+    case "Hat":
+      return [colors(6), { name: "Size", values: ["S/M", "L/XL"] }, { name: "Material", values: ["Wool", "Cotton"] }];
+    case "Trousers":
+      return [colors(3), { name: "Size", values: SIZES.slice(0, 4) }, { name: "Fit", values: FITS }];
+    default:
+      return random() < 0.5
+        ? [colors(5), { name: "Size", values: SIZES.slice(1, 5) }]
+        : [
+            colors(3),
+            { name: "Size", values: SIZES.slice(1, 5) },
+            { name: "Material", values: pickSome(random, MATERIALS, 2) },
+          ];
+  }
+};
+
+type OptionValue = { readonly optionName: string; readonly name: string };
+
+const combinations = (options: ReadonlyArray<OptionPlan>): Array<Array<OptionValue>> =>
+  options.reduce<Array<Array<OptionValue>>>(
+    (acc, option) => acc.flatMap((combo) => option.values.map((name) => [...combo, { optionName: option.name, name }])),
+    [[]],
+  );
+
+export interface PlannedProduct {
+  readonly handle: string;
+  readonly publish: boolean;
+  readonly variantCount: number;
+  readonly input: Record<string, unknown>;
+}
+
+export const productHandle = (index: number) => `${HANDLE_PREFIX}product-${String(index).padStart(4, "0")}`;
+
+export const productIndex = (handle: string): number | null => {
+  const digits = handle.startsWith(`${HANDLE_PREFIX}product-`) ? handle.slice(`${HANDLE_PREFIX}product-`.length) : "";
+  return /^\d+$/.test(digits) ? Number(digits) : null;
+};
+
+// some drafts and some hidden from the online store, which stay out of search
+export const planProduct = (index: number): PlannedProduct => {
+  const random = rng(index + 1);
+  const productType = at(PRODUCT_TYPES, index);
+  const vendor = pick(random, VENDORS);
+  const material = pick(random, MATERIALS);
+  const title = `${pick(random, ADJECTIVES)} ${material} ${productType} ${index}`;
+  const handle = productHandle(index);
+  const options = optionPlan(random, productType);
+  const basePrice = 10 + Math.round(random() * 290);
+  const discounted = random() < 0.25;
+  const draft = index % 11 === 5;
+  const hidden = !draft && index % 9 === 4;
+
+  const variants = combinations(options).map((optionValues, i) => {
+    const price = basePrice + (i % 4) * 5;
+    return {
+      optionValues,
+      price: price.toFixed(2),
+      ...(discounted ? { compareAtPrice: (price * (1.2 + random() * 0.3)).toFixed(2) } : {}),
+      inventoryPolicy: random() < 0.15 ? "DENY" : "CONTINUE",
+      inventoryItem: { sku: `TSP-${index}-${i + 1}`, tracked: false },
+    };
+  });
+
+  const metafields =
+    index % 5 === 0
+      ? [
+          { namespace: "ts_populate", key: "care", type: "single_line_text_field", value: `${material}, wash cold` },
+          {
+            namespace: "ts_populate",
+            key: "weight_grams",
+            type: "number_integer",
+            value: String(150 + Math.round(random() * 1200)),
+          },
+          { namespace: "ts_populate", key: "featured", type: "boolean", value: String(random() < 0.5) },
+        ]
+      : [];
+
+  return {
+    handle,
+    publish: !draft && !hidden,
+    variantCount: variants.length,
+    input: {
+      title,
+      handle,
+      vendor,
+      productType,
+      status: draft ? "DRAFT" : "ACTIVE",
+      tags: [MARKER, ...pickSome(random, TAGS, 1 + Math.floor(random() * 3))],
+      descriptionHtml: `<p>A ${material.toLowerCase()} ${productType.toLowerCase()} from ${vendor}, made for test searches.</p>`,
+      productOptions: options.map((o) => ({ name: o.name, values: o.values.map((name) => ({ name })) })),
+      variants,
+      ...(metafields.length > 0 ? { metafields } : {}),
+    },
+  };
+};
+
+export interface PlannedCollection {
+  readonly handle: string;
+  readonly title: string;
+  readonly publish: boolean;
+  readonly rule?: { readonly column: "TAG" | "TYPE" | "VENDOR"; readonly condition: string };
+}
+
+const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+// every fourth one stays unpublished
+export const smartCollections = (): Array<PlannedCollection> =>
+  [
+    ...PRODUCT_TYPES.slice(0, 4).map((type) => ({ column: "TYPE" as const, condition: type })),
+    ...VENDORS.slice(0, 3).map((vendor) => ({ column: "VENDOR" as const, condition: vendor })),
+    ...["sale", "bestseller", "outdoor"].map((tag) => ({ column: "TAG" as const, condition: tag })),
+  ].map((rule, i) => ({
+    handle: `${HANDLE_PREFIX}smart-${rule.column.toLowerCase()}-${slug(rule.condition)}`,
+    title: `${rule.condition} (${rule.column.toLowerCase()})`,
+    publish: i % 4 !== 3,
+    rule,
+  }));
+
+export const manualCollections = (): Array<PlannedCollection> =>
+  [
+    "Staff picks",
+    "Gift ideas",
+    "Weekend edit",
+    "Travel kit",
+    "Rainy days",
+    "Studio",
+    "Back to school",
+    "Last chance",
+    "Lookbook",
+    "Archive",
+  ].map((title, i) => ({ handle: `${HANDLE_PREFIX}manual-${slug(title)}`, title, publish: i % 4 !== 3 }));
