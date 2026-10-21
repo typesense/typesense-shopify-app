@@ -245,4 +245,12 @@ describe("visibility problems", () => {
       "not published to the Online Store",
     ]);
   });
+
+  it("names a product whose every variant is hidden, which builds no documents", () => {
+    const product = fixture("multi-variant");
+    const allHidden = { ...product, variants: product.variants.map((v) => ({ ...v, title: `${v.title} [hidden]` })) };
+    expect(visibilityProblems(allHidden, settings(), ctx.now)).toEqual(["every variant title contains [hidden]"]);
+    expect(buildProductDocuments(allHidden, settings(), ctx)).toEqual([]);
+    expect(visibilityProblems(fixture("hidden-variant"), settings(), ctx.now)).toEqual([]);
+  });
 });

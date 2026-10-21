@@ -295,6 +295,22 @@ describe("catalog", () => {
     ]);
   });
 
+  it("finds a product id by its handle, null for an unknown handle", async () => {
+    const { catalog, calls } = setup({
+      typesenseProductByHandle: (variables: Record<string, unknown>) => ({
+        productByIdentifier: variables.handle === "red-shirt" ? productGid(9) : null,
+      }),
+    });
+    const found = await catalog.productIdByHandle("red-shirt");
+    expect(found.isOk() && found.value).toBe("9");
+    const missing = await catalog.productIdByHandle("blue-shirt");
+    expect(missing.isOk() && missing.value).toBeNull();
+    expect(calls("typesenseProductByHandle").map((c) => c.variables)).toEqual([
+      { handle: "red-shirt" },
+      { handle: "blue-shirt" },
+    ]);
+  });
+
   it("sends nothing for a signal that already aborted", async () => {
     let answered = 0;
     const { catalog } = setup({

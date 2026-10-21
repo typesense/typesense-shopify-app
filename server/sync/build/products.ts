@@ -80,6 +80,7 @@ export const visibilityProblems = (input: ProductInput, settings: IndexSettings,
   ...(input.publishedAt === null || Date.parse(input.publishedAt) <= now ? [] : [`publishes at ${input.publishedAt}`]),
   ...(hasIgnoredTag(input.tags, settings.ignoreTags) ? ["has an ignore tag"] : []),
   ...(input.title.includes(HIDDEN_MARKER) ? [`title contains ${HIDDEN_MARKER}`] : []),
+  ...(input.variants.every((v) => v.title.includes(HIDDEN_MARKER)) ? [`every variant title contains ${HIDDEN_MARKER}`] : []),
 ];
 
 export const isProductVisible = (input: ProductInput, settings: IndexSettings, now: number): boolean =>
@@ -147,9 +148,6 @@ export const buildProductDocuments = (
     return [];
   }
   const variants = input.variants.filter((v) => !v.title.includes(HIDDEN_MARKER));
-  if (variants.length === 0) {
-    return [];
-  }
 
   const tags = settings.namedTags ? parseTags(input.tags) : { plain: input.tags, named: [] };
   const prices = variants.map((v) => v.price);

@@ -57,6 +57,11 @@ const CollectionProductsQuery = `#graphql
     }
   }`;
 
+const ProductByHandleQuery = `#graphql
+  query typesenseProductByHandle($handle: String!) {
+    productByIdentifier(identifier: { handle: $handle }) { id }
+  }`;
+
 // 25 requested points for 1 to 250 ids, measured on 2026-07
 const InventoryItemProductsQuery = `#graphql
   query typesenseInventoryItemProducts($ids: [ID!]!) {
@@ -100,6 +105,8 @@ const CollectionIdsResult = z.object({ collections: connection(SortOrderNode) })
 const CollectionProductsResult = z.object({
   collection: z.object({ sortOrder: z.string(), products: connection(IdNode) }).nullable(),
 });
+
+const ProductByHandleResult = z.object({ productByIdentifier: IdNode.nullable() });
 
 const ONLINE_STORE_APP = "online_store";
 
@@ -169,6 +176,8 @@ export interface Catalog {
     inventoryItemIds: ReadonlyArray<string>,
     signal?: AbortSignal,
   ): Promise<Result<ReadonlyArray<string>, ShopifyAdminError>>;
+  // null when no product has the handle
+  productIdByHandle(handle: string): Promise<Result<string | null, ShopifyAdminError>>;
 }
 
 // shopify search syntax. the timestamp is quoted, otherwise its colons would read as operators
@@ -471,5 +480,9 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
       ),
     collectionIds: (query, visit, signal) => each(collectionPage(query, signal), (n) => gidToId(n.id), visit, signal),
     inventoryItemProducts,
+    productIdByHandle: (handle) =>
+      admin
+        .graphql(ProductByHandleQuery, { variables: { handle }, schema: ProductByHandleResult })
+        .then(Result.map((data) => (data.productByIdentifier === null ? null : gidToId(data.productByIdentifier.id)))),
   };
 };
