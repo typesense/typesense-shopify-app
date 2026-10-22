@@ -26,6 +26,8 @@ const down = () =>
 
 const unset = () => undefined;
 
+const publish = { name: "config.publish", payload: { reason: "startup" } };
+
 const setup = (missing: ReadonlyArray<SyncResource> = []) => {
   const calls: Array<string> = [];
   const submitted: Array<{ name: TaskName; payload: unknown }> = [];
@@ -127,7 +129,7 @@ describe("schedules", () => {
     scheduler.stop();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(8 * DAY);
-    expect(submitted).toEqual([]);
+    expect(submitted).toEqual([publish]);
   });
 });
 
@@ -138,12 +140,16 @@ describe("startup", () => {
     await createScheduler(deps).start();
     expect(calls).toEqual([
       "search key",
+      "submit config.publish",
       "recover",
       "run connection.probe",
       "missing aliases",
       "submit sync.full-reindex",
     ]);
-    expect(submitted).toEqual([{ name: "sync.full-reindex", payload: { resource: "collections", reason: "startup" } }]);
+    expect(submitted).toEqual([
+      publish,
+      { name: "sync.full-reindex", payload: { resource: "collections", reason: "startup" } },
+    ]);
   });
 
   it("logs a failed step and runs the next", async () => {
@@ -164,7 +170,10 @@ describe("startup", () => {
       ["error", "abandoned builds"],
       ["error", "probe"],
     ]);
-    expect(submitted).toEqual([{ name: "sync.full-reindex", payload: { resource: "products", reason: "startup" } }]);
+    expect(submitted).toEqual([
+      publish,
+      { name: "sync.full-reindex", payload: { resource: "products", reason: "startup" } },
+    ]);
   });
 
   it("runs no step that has not begun once stopped", async () => {

@@ -8,6 +8,7 @@ import type { ShopDetails } from "../shopify/shopDetails";
 import type { Builds } from "../state/builds";
 import { REFETCH_IDS_KEPT, type RefetchState, stateIds } from "../state/documents";
 import type { StateStore, StateStoreError } from "../state/stateStore";
+import type { ConfigPublisher } from "../storefront/configPublisher";
 import { BuildFinishFailed } from "../sync/errors";
 import type { BuildOutcome, FullReindex, FullReindexError } from "../sync/fullReindex";
 import type { Reconcile } from "../sync/reconcile";
@@ -45,6 +46,7 @@ export interface TasksDeps {
   readonly builds: Builds;
   readonly cleanup: Cleanup;
   readonly clusterStatus: ClusterStatus;
+  readonly publisher: ConfigPublisher;
   readonly shopDetails: ShopDetails;
   readonly store: StateStore;
   readonly debouncers: ReadonlyArray<Pick<Debouncer, "clear">>;
@@ -79,6 +81,7 @@ export const createTasks = ({
   builds,
   cleanup,
   clusterStatus,
+  publisher,
   shopDetails,
   store,
   debouncers,
@@ -243,6 +246,7 @@ export const createTasks = ({
       return refetched;
     },
     "sync.reconcile": ({ resource, since, mode }, signal) => reconcile.run(resource, since, mode, { signal }),
+    "config.publish": () => publisher.publish(),
     "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
     "lifecycle.uninstall": ({ shopifyShopId }, signal) =>
       alone(signal, async () => (cleanupOnUninstall ? cleanup.removeStoreData(shopifyShopId) : Result.ok(null))),

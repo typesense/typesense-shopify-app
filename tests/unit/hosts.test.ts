@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCloudHost, isPrivateHost } from "@server/domain/connection";
+import { isCloudHost, isLoopbackHost, isPrivateHost } from "@server/domain/connection";
 
 describe("hosts", () => {
   it("classifies hosts", () => {
@@ -37,5 +37,32 @@ describe("hosts", () => {
     expect(isPrivateHost("LOCALHOST")).toBe(true);
     expect(isCloudHost("ABC.a1.Typesense.NET")).toBe(true);
     expect(isCloudHost("typesense.net.example.com")).toBe(false);
+  });
+
+  it("tells loopback hosts from other private ones", () => {
+    for (const host of [
+      "localhost",
+      "LOCALHOST",
+      "search.localhost",
+      "127.0.0.1",
+      "127.8.9.10",
+      "127.1",
+      "2130706433",
+      "::1",
+      "[::1]",
+    ]) {
+      expect(isLoopbackHost(host)).toBe(true);
+    }
+    for (const host of [
+      "10.0.0.5",
+      "128.0.0.1",
+      "192.168.1.9",
+      "host.docker.internal",
+      "printer.local",
+      "fd12::1",
+      "localhost.example.com",
+    ]) {
+      expect(isLoopbackHost(host)).toBe(false);
+    }
   });
 });

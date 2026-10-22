@@ -73,6 +73,7 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
     probe: () => Promise.resolve(Result.ok({ serverVersion: "30.2", healthy: true, probedAt: "2026-10-20T00:00:00Z" })),
     snapshot: () => ({ health: null, lastProbeAt: null, lastError: null }),
   },
+  publisher: { publish: () => Promise.resolve(Result.ok(undefined)) },
   shopDetails: fixedShopDetails("770001"),
   store,
   debouncers: [],

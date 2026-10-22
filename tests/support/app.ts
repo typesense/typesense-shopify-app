@@ -14,6 +14,7 @@ export const testConfig = (
   nodes: typesense.nodes,
   nearestNode: undefined,
   connectionTimeoutSeconds: undefined,
+  storefront: { nodes: typesense.nodes, nearestNode: undefined },
   import: { documentsPerRequest: 1000, timeoutSeconds: 60, retrySeconds: 0 },
   bulk: { pollSeconds: 1 },
   refetch: { idsPerRequest: 50, quietSeconds: 0.05, maxWaitSeconds: 1 },

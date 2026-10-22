@@ -10,6 +10,7 @@ import { createCatalog } from "./shopify/catalog";
 import { createShopDetails } from "./shopify/shopDetails";
 import { createBuilds } from "./state/builds";
 import { createStateStore } from "./state/stateStore";
+import { createConfigPublisher } from "./storefront/configPublisher";
 import { createSyncActions, type SyncActions } from "./sync/actions";
 import { createDeleteLog } from "./sync/deleteLog";
 import { createFullReindex } from "./sync/fullReindex";
@@ -68,6 +69,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
   const bulk = createBulk({ admin, fetch, log, settings: config.bulk });
   const writer = createWriter({ cluster, settings: config.import, now });
   const deleteLog = createDeleteLog();
+  const keys = createSearchKeys({ cluster, store, namespace, shopDetails, log });
 
   // a window waits for its refetch, retries included, before the next one fires
   const refetchWindow = (resource: RefetchResource): Debouncer =>
@@ -111,6 +113,16 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     builds,
     cleanup: createCleanup({ cluster, namespace: config.namespace, log }),
     clusterStatus,
+    publisher: createConfigPublisher({
+      admin,
+      cluster,
+      keys,
+      namespace,
+      shopDetails,
+      settings,
+      storefront: config.storefront,
+      log,
+    }),
     shopDetails,
     store,
     debouncers: Object.values(debouncers),
@@ -118,12 +130,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     log,
     now,
   });
-  const scheduler = createScheduler({
-    tasks,
-    keys: createSearchKeys({ cluster, store, namespace, shopDetails, log }),
-    fullReindex,
-    log,
-  });
+  const scheduler = createScheduler({ tasks, keys, fullReindex, log });
   let started: Promise<void> = Promise.resolve();
 
   return {

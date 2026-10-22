@@ -34,6 +34,7 @@ const responses: FakeResponses = {
   typesenseProductIds: { products: { pageInfo: page, nodes: [] } },
   typesenseCollectionIds: { collections: { pageInfo: page, nodes: [] } },
   typesenseBulkRunning: { bulkOperations: { nodes: [] } },
+  typesenseStorefrontConfigSet: { metafieldsSet: { userErrors: [] } },
   typesenseBulkRun: (variables: Record<string, unknown>) => {
     const kind = String(variables.query).includes("products {") ? "products" : "collections";
     const gid = `gid://shopify/BulkOperation/${operations.size + 1}`;
@@ -62,11 +63,12 @@ afterAll(async () => {
 });
 
 describe("app", () => {
-  it("mints the search key and builds each missing alias at start, and starts nothing once stopped", async () => {
+  it("mints the search key, publishes the storefront config and builds each missing alias at start, and starts nothing once stopped", async () => {
     const { log, entries } = capturedLogger();
+    const admin = fakeShopifyAdmin(responses);
     const app = createApp({
       config: testConfig(SHOP, ts),
-      admin: fakeShopifyAdmin(responses),
+      admin,
       fetch,
       log,
       now: Date.now,
@@ -74,6 +76,9 @@ describe("app", () => {
 
     await app.start();
     expect((await listKeys(cluster)).unwrap().map((key) => key.description)).toContain(`shop:${SHOP_ID}:search`);
+    await vi.waitFor(() =>
+      expect(admin.calls.filter((call) => call.operation === "typesenseStorefrontConfigSet")).toHaveLength(1),
+    );
     await vi.waitFor(
       async () => {
         const { resources } = (await app.status.overview()).unwrap();

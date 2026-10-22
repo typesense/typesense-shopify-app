@@ -64,6 +64,8 @@ The app only reads the store, so the scripts and the end-to-end tests write thro
 
 The Dockerfile builds one image that runs one process: the admin, the webhooks and the scheduler. Run a single replica. Mount the config file and set `CONFIG_PATH`. Bulk exports are staged in `TMPDIR`, which must be writable. Set `application_url` and the auth redirect URLs in your app config to the deployed URL before `pnpm deploy`.
 
+Shoppers' browsers search the cluster directly with a scoped search-only key. By default they get the nodes in `typesense.nodes`. When the tool reaches Typesense at an address browsers cannot, such as a private network, set `storefront.nodes` (and optionally `storefront.nearest_node`) to the public https address. Typesense allows cross-origin requests by default, and `--cors-domains` restricts them to the store's domains.
+
 ## License
 
 [ISC](LICENSE)

@@ -3,6 +3,7 @@ import { ToolConfigError } from "@server/config/errors";
 import { DecodeFailed } from "@server/lib/errors";
 import { ShopifyAuthError, ShopifyGraphqlError } from "@server/shopify/errors";
 import { BuildInProgress } from "@server/state/errors";
+import { StorefrontConfigRejected } from "@server/storefront/errors";
 import { BuildFinishFailed } from "@server/sync/errors";
 import { classify, describeError } from "@server/tasks/classify";
 import { CleanupIncomplete, TypesenseRequestError } from "@server/typesense/errors";
@@ -34,6 +35,10 @@ describe("task error classification", () => {
 
   it("fails on a response that does not decode, retrying would read the same shape", () => {
     expect(classify(new DecodeFailed({ source: "x", issues: [], message: "invalid x" }))).toBe("fail");
+  });
+
+  it("fails when shopify refuses the storefront config, the same value would be refused again", () => {
+    expect(classify(new StorefrontConfigRejected({ message: "Value is too big" }))).toBe("fail");
   });
 
   it("fails on a config error", () => {

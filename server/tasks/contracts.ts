@@ -23,10 +23,14 @@ export const BuildReason = z.enum([
 ]);
 export type BuildReason = z.infer<typeof BuildReason>;
 
+export const PublishReason = z.enum(["startup"]);
+export type PublishReason = z.infer<typeof PublishReason>;
+
 export const TaskPayloads = {
   "sync.full-reindex": z.object({ resource: SyncResource, reason: BuildReason }),
   "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()).readonly() }),
   "sync.reconcile": z.object({ resource: SyncResource, since: z.iso.datetime().nullable(), mode: ReconcileMode }),
+  "config.publish": z.object({ reason: PublishReason }),
   "connection.probe": z.object({}),
   "lifecycle.uninstall": z.object({ shopifyShopId: NumericId }),
   "lifecycle.redact-shop": z.object({ shopifyShopId: NumericId }),

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { Result } from "better-result";
 import { z } from "zod";
-import { isPrivateHost, Namespace, Node } from "../domain/connection";
+import { isLoopbackHost, isPrivateHost, Namespace, Node } from "../domain/connection";
 import { SHOP_DOMAIN_PATTERN } from "../domain/ids";
 import {
   IndexSettings,
@@ -31,6 +31,29 @@ const requireHttps = (node: Node, path: ReadonlyArray<PropertyKey>, ctx: z.Refin
   }
 };
 
+// shoppers' browsers call these nodes from the storefront's https pages
+const requireBrowserReachable =
+  (hint: string) => (node: Node, path: ReadonlyArray<PropertyKey>, ctx: z.RefinementCtx) => {
+    if (node.protocol !== "https" && !isLoopbackHost(node.host)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path],
+        message: `${node.host} must use https, the storefront calls it from shoppers' browsers${hint}`,
+      });
+    }
+  };
+
+const StorefrontFile = z.strictObject({
+  nodes: z.array(FileNode).nonempty(),
+  nearest_node: FileNode.optional(),
+});
+
+// without a storefront section the storefront gets the nodes the server uses
+const storefrontNodes = (file: {
+  readonly typesense: z.output<typeof StorefrontFile>;
+  readonly storefront?: z.output<typeof StorefrontFile>;
+}): z.output<typeof StorefrontFile> => file.storefront ?? file.typesense;
+
 const IndexingSeed = z
   .strictObject({
     ...IndexSettings.partial().shape,
@@ -59,26 +82,37 @@ const RefetchFile = z.strictObject({
   max_wait_seconds: z.number().positive().default(30),
 });
 
-export const ToolConfigFile = z.strictObject({
-  shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
-  shopify: z.strictObject({ bulk: BulkFile.prefault({}), refetch: RefetchFile.prefault({}) }).prefault({}),
-  typesense: z
-    .strictObject({
-      nodes: z.array(FileNode).nonempty(),
-      nearest_node: FileNode.optional(),
-      connection_timeout_seconds: z.number().positive().optional(),
-      import: ImportFile.prefault({}),
-    })
-    .superRefine((typesense, ctx) => {
-      typesense.nodes.forEach((node, i) => requireHttps(node, ["nodes", i], ctx));
-      if (typesense.nearest_node !== undefined) {
-        requireHttps(typesense.nearest_node, ["nearest_node"], ctx);
-      }
-    }),
-  namespace: Namespace.optional(),
-  settings: z.strictObject({ indexing: IndexingSeed.optional() }).optional(),
-  cleanup_on_uninstall: z.boolean().optional(),
-});
+export const ToolConfigFile = z
+  .strictObject({
+    shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
+    shopify: z.strictObject({ bulk: BulkFile.prefault({}), refetch: RefetchFile.prefault({}) }).prefault({}),
+    typesense: z
+      .strictObject({
+        nodes: z.array(FileNode).nonempty(),
+        nearest_node: FileNode.optional(),
+        connection_timeout_seconds: z.number().positive().optional(),
+        import: ImportFile.prefault({}),
+      })
+      .superRefine((typesense, ctx) => {
+        typesense.nodes.forEach((node, i) => requireHttps(node, ["nodes", i], ctx));
+        if (typesense.nearest_node !== undefined) {
+          requireHttps(typesense.nearest_node, ["nearest_node"], ctx);
+        }
+      }),
+    storefront: StorefrontFile.optional(),
+    namespace: Namespace.optional(),
+    settings: z.strictObject({ indexing: IndexingSeed.optional() }).optional(),
+    cleanup_on_uninstall: z.boolean().optional(),
+  })
+  .superRefine((file, ctx) => {
+    const section = file.storefront !== undefined ? "storefront" : "typesense";
+    const { nodes, nearest_node } = storefrontNodes(file);
+    const check = requireBrowserReachable(file.storefront !== undefined ? "" : ", or set storefront.nodes");
+    nodes.forEach((node, i) => check(node, [section, "nodes", i], ctx));
+    if (nearest_node !== undefined) {
+      check(nearest_node, [section, "nearest_node"], ctx);
+    }
+  });
 export type ToolConfigFile = z.infer<typeof ToolConfigFile>;
 
 const required = z.string({ error: "required" }).min(1, { error: "required" });
@@ -98,6 +132,7 @@ export interface ToolConfig {
   readonly nodes: ReadonlyArray<Node>;
   readonly nearestNode: Node | undefined;
   readonly connectionTimeoutSeconds: number | undefined;
+  readonly storefront: { readonly nodes: ReadonlyArray<Node>; readonly nearestNode: Node | undefined };
   readonly import: {
     readonly documentsPerRequest: number;
     readonly timeoutSeconds: number;
@@ -141,6 +176,7 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
   nodes: file.typesense.nodes,
   nearestNode: file.typesense.nearest_node,
   connectionTimeoutSeconds: file.typesense.connection_timeout_seconds,
+  storefront: { nodes: storefrontNodes(file).nodes, nearestNode: storefrontNodes(file).nearest_node },
   import: {
     documentsPerRequest: file.typesense.import.documents_per_request,
     timeoutSeconds: file.typesense.import.timeout_seconds,

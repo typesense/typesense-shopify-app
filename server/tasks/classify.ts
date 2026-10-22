@@ -16,6 +16,7 @@ export const classify = (error: unknown): TaskOutcome => {
     case "SchemaError":
     case "OnlineStoreNotFound":
     case "SettingsWriteFailed":
+    case "StorefrontConfigRejected":
       return "fail";
     case "TypesenseRequestError":
     case "ShopifyGraphqlError":

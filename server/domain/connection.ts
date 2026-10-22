@@ -51,10 +51,14 @@ for (const [network, prefix] of [
 
 const PRIVATE_NAMES = new Set(["localhost", "host.docker.internal"]);
 
-export const isPrivateHost = (host: string): boolean => {
-  // the url parser canonicalises shorthand addresses such as 127.1 and 2130706433 the way node resolves them
+// the url parser canonicalises shorthand addresses such as 127.1 and 2130706433 the way node resolves them
+const canonicalHost = (host: string): string => {
   const canonical = URL.parse(`http://${host}`)?.hostname ?? host.toLowerCase();
-  const name = canonical.startsWith("[") && canonical.endsWith("]") ? canonical.slice(1, -1) : canonical;
+  return canonical.startsWith("[") && canonical.endsWith("]") ? canonical.slice(1, -1) : canonical;
+};
+
+export const isPrivateHost = (host: string): boolean => {
+  const name = canonicalHost(host);
   switch (isIP(name)) {
     case 4:
       return privateRanges.check(name, "ipv4");
@@ -62,5 +66,22 @@ export const isPrivateHost = (host: string): boolean => {
       return privateRanges.check(name, "ipv6");
     default:
       return PRIVATE_NAMES.has(name) || name.endsWith(".local");
+  }
+};
+
+const loopback = new BlockList();
+loopback.addSubnet("127.0.0.0", 8, "ipv4");
+loopback.addAddress("::1", "ipv6");
+
+// a secure context trusts these, an https page may call them over http
+export const isLoopbackHost = (host: string): boolean => {
+  const name = canonicalHost(host);
+  switch (isIP(name)) {
+    case 4:
+      return loopback.check(name, "ipv4");
+    case 6:
+      return loopback.check(name, "ipv6");
+    default:
+      return name === "localhost" || name.endsWith(".localhost");
   }
 };

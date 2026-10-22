@@ -62,6 +62,10 @@ export const createScheduler = ({ tasks, keys, fullReindex, log }: SchedulerDeps
     start: async () => {
       jobs = schedules.map(([pattern, fire]) => new Cron(pattern, { timezone: "UTC" }, fire));
       await step("search key", () => keys.parent());
+      // with its own retries, the steps after it do not wait
+      if (!stopped) {
+        tasks.submit("config.publish", { reason: "startup" });
+      }
       // builds wait for it anyway, the probe's drift check among them
       await step("abandoned builds", () => tasks.recover());
       await step("probe", () => tasks.run("connection.probe", {}));

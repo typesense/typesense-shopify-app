@@ -54,6 +54,14 @@ const withShopify = (shopify: unknown) =>
 
 const withBulk = (bulk: unknown) => withShopify({ bulk });
 
+const withNodes = (typesense: unknown, storefront?: unknown) =>
+  withExample((value) => {
+    value.typesense = typesense;
+    if (storefront !== undefined) {
+      value.storefront = storefront;
+    }
+  });
+
 describe("tool config", () => {
   it("loads the example file with env secrets", async () => {
     const result = await load(example);
@@ -184,7 +192,11 @@ describe("tool config", () => {
       "typesense.nodes.0: search.example.com must use https",
     );
     expect((await load(node("localhost", "http"))).isOk()).toBe(true);
-    expect((await load(node("10.0.0.5", "http"))).isOk()).toBe(true);
+    const lan = withExample((value) => {
+      value.typesense = { nodes: [{ host: "10.0.0.5", port: 8108, protocol: "http" }] };
+      value.storefront = { nodes: [{ host: "search.example.com", port: 443, protocol: "https" }] };
+    });
+    expect((await load(lan)).isOk()).toBe(true);
     const nearest = withExample((value) => {
       value.typesense = {
         nodes: [{ host: "a.typesense.net", port: 443, protocol: "https" }],
@@ -192,6 +204,28 @@ describe("tool config", () => {
       };
     });
     expect(await failureMessage(nearest)).toContain("typesense.nearest_node: b.example.com must use https");
+  });
+
+  it("gives the storefront nodes that shoppers' browsers can reach", async () => {
+    const cloud = { host: "a.typesense.net", port: 443, protocol: "https" };
+    const lan = { host: "10.0.0.5", port: 8108, protocol: "http" };
+    const local = { host: "localhost", port: 8108, protocol: "http" };
+    const same = await load(withNodes({ nodes: [cloud], nearest_node: cloud }));
+    expect(same.isOk() && same.value.storefront).toEqual({ nodes: [cloud], nearestNode: cloud });
+    expect(await failureMessage(withNodes({ nodes: [lan] }))).toContain(
+      "typesense.nodes.0: 10.0.0.5 must use https, the storefront calls it from shoppers' browsers, or set storefront.nodes",
+    );
+    const split = await load(withNodes({ nodes: [lan], nearest_node: lan }, { nodes: [cloud] }));
+    expect(split.isOk() && split.value.storefront).toEqual({ nodes: [cloud], nearestNode: undefined });
+    const message = await failureMessage(withNodes({ nodes: [cloud] }, { nodes: [cloud, lan], nearest_node: lan }));
+    expect(message).toContain("storefront.nodes.1: 10.0.0.5 must use https");
+    expect(message).toContain("storefront.nearest_node: 10.0.0.5 must use https");
+    expect((await load(withNodes({ nodes: [local] }))).isOk()).toBe(true);
+    expect((await load(withNodes({ nodes: [cloud] }, { nodes: [local], nearest_node: local }))).isOk()).toBe(true);
+    expect(await failureMessage(withNodes({ nodes: [cloud] }, { nodes: [] }))).toContain("storefront.nodes");
+    expect(await failureMessage(withNodes({ nodes: [cloud] }, { nodes: [cloud], extra: 1 }))).toContain(
+      'storefront: Unrecognized key: "extra"',
+    );
   });
 
   it("rejects product level indexing at start-up", async () => {
