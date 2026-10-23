@@ -1,0 +1,5 @@
+roles = ["background"]
+
+[commands]
+dev = "pnpm --workspace-root run dev:storefront"
+build = "pnpm --workspace-root run build:storefront"

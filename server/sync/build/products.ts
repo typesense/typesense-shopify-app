@@ -1,3 +1,4 @@
+import type { StorefrontProduct } from "@typesense-shopify/storefront-config";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
@@ -14,7 +15,7 @@ export const HIDDEN_MARKER = "[hidden]";
 
 const DEFAULT_VARIANT_TITLE = "Default Title";
 
-export interface ProductDocument {
+export interface ProductDocument extends StorefrontProduct {
   readonly id: string;
   readonly product_id: string;
   readonly title: string;

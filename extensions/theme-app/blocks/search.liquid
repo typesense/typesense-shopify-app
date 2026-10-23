@@ -1,0 +1,36 @@
+{%- assign config = app.metafields.storefront.config.value -%}
+{%- if config -%}
+  <script type="application/json" id="typesense-shopify">
+    {
+      "config": {{ config | json }},
+      "input_selector": {{ block.settings.input_selector | json }},
+      "money_format": {{ shop.money_format | json }},
+      "root_url": {{ routes.root_url | json }},
+      "strings": {
+        "label": {{ 'autocomplete.label' | t | json }},
+        "collections": {{ 'autocomplete.collections' | t | json }},
+        "products": {{ 'autocomplete.products' | t | json }},
+        "see_all": {{ 'autocomplete.see_all' | t: terms: '[terms]' | json }},
+        "no_results": {{ 'autocomplete.no_results' | t: terms: '[terms]' | json }}
+      }
+    }
+  </script>
+  <script src="{{ 'typesense-shopify.js' | asset_url }}" defer></script>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "Search",
+  "target": "body",
+  "stylesheet": "typesense-shopify.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "input_selector",
+      "label": "Search inputs",
+      "info": "CSS selector of the theme's search inputs that get the autocomplete",
+      "default": "form[action$=\"/search\"] input[name=\"q\"]"
+    }
+  ]
+}
+{% endschema %}

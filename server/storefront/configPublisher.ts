@@ -10,6 +10,7 @@ import type { Logger } from "../lib/log";
 import type { Redacted } from "../lib/redacted";
 import type { ShopifyAdmin, ShopifyAdminError } from "../shopify/admin";
 import type { ShopDetails } from "../shopify/shopDetails";
+import type { ProductDocument } from "../sync/build/products";
 import type { TypesenseCluster } from "../typesense/cluster";
 import type { SearchKeys, SearchKeysError } from "../typesense/keys";
 import type { ShopNamespace } from "../typesense/namespace";
@@ -25,6 +26,30 @@ export const EXCLUDED_FIELDS: ReadonlyArray<string> = [
   "variants_inventory_count",
   "locations_inventory",
 ];
+
+// the fields algolia's shopify app searches, with the title weighted highest. meta.* waits for metafields, typesense
+// refuses a wildcard that matches no field
+const PRODUCT_FIELDS: ReadonlyArray<readonly [keyof ProductDocument, number]> = [
+  ["title", 8],
+  ["variant_title", 6],
+  ["vendor", 5],
+  ["product_type", 5],
+  ["tags", 4],
+  ["handle", 3],
+  ["sku", 3],
+  ["barcode", 3],
+  ["body_html_safe", 1],
+];
+
+export const PRODUCTS_QUERY: StorefrontConfig["query"] = {
+  query_by: PRODUCT_FIELDS.map(([field]) => field),
+  query_by_weights: PRODUCT_FIELDS.map(([, weight]) => weight),
+};
+
+export const AUTOCOMPLETE: StorefrontConfig["autocomplete"] = {
+  min_chars: 1,
+  hits_per_page: { products: 6, collections: 3 },
+};
 
 const SetConfig = `#graphql
   mutation typesenseStorefrontConfigSet($metafields: [MetafieldsSetInput!]!) {
@@ -84,6 +109,10 @@ export const createConfigPublisher = ({
     },
     collections: { products: resourceName(ns, "products"), collections: resourceName(ns, "collections") },
     index: { products: true, collections: settings.collections },
+    show_products: true,
+    presets: { autocomplete: resourceName(ns, "autocomplete") },
+    query: PRODUCTS_QUERY,
+    autocomplete: AUTOCOMPLETE,
   });
 
   const write = (ownerId: string, config: StorefrontConfig): Promise<Result<void, ConfigPublishError>> =>

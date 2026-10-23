@@ -1,0 +1,109 @@
+/* sizes in em follow the theme's input, colors derive from its text, and the script sets the background it shows */
+.ts-autocomplete {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  max-height: 70vh;
+  overflow-y: auto;
+  text-align: left;
+  background: Canvas;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 0 0 0.25em 0.25em;
+  box-shadow: 0 0.5em 1.5em rgba(0, 0, 0, 0.12);
+}
+
+.ts-autocomplete[hidden] {
+  display: none;
+}
+
+/* in the theme's own suggestions panel, which brings its spacing, background and scrolling */
+.ts-autocomplete--inline {
+  position: static;
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.ts-autocomplete-replaced {
+  display: none !important;
+}
+
+/* the rows' 1em of inset, at the heading's smaller size */
+.ts-autocomplete__heading {
+  padding: 1em calc(1em / 0.75) 0.25em;
+  font-size: 0.75em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.ts-autocomplete__option {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  padding: 0.6em 1em;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ts-autocomplete__option[aria-selected="true"] {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.ts-autocomplete__image {
+  flex-shrink: 0;
+  width: 60px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 0.25em;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.ts-autocomplete__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ts-autocomplete__title,
+.ts-autocomplete__vendor {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ts-autocomplete__title mark {
+  background: none;
+  color: inherit;
+  font-weight: bolder;
+}
+
+.ts-autocomplete__vendor {
+  font-size: 0.85em;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.ts-autocomplete__price {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ts-autocomplete__all {
+  position: sticky;
+  bottom: 0;
+  background: inherit;
+  justify-content: center;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.ts-autocomplete__empty {
+  padding: 1em;
+  text-align: center;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}

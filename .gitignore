@@ -19,8 +19,7 @@ package-lock.json
 yarn.lock
 
 /extensions/*/dist
-/extensions/theme-app/assets/*
-!/extensions/theme-app/assets/.gitkeep
+/extensions/theme-app/assets/
 
 .shopify/*
 .shopify.lock

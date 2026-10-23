@@ -1,18 +1,25 @@
+import { readFileSync } from "node:fs";
 import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Node } from "@server/domain/connection";
 import { defaultIndexSettings } from "@server/domain/indexSettings";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { type FakeResponse, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
+import { RefetchProduct, normalizeProduct, rawFromRefetch } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
 import { createConfigPublisher, type StorefrontNodes } from "@server/storefront/configPublisher";
+import type { CollectionDocument } from "@server/sync/build/content";
+import { buildProductDocuments } from "@server/sync/build/products";
+import { collectionsSchema } from "@server/sync/schema/content";
+import { productsSchema } from "@server/sync/schema/products";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { createSearchKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
+import { search } from "../../packages/storefront/src/search";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
 let ts: TypesenseHandle;
@@ -92,6 +99,46 @@ const seedProducts = async (ns: string) => {
     });
 };
 
+const productInput = normalizeProduct(
+  rawFromRefetch(
+    RefetchProduct.parse(
+      JSON.parse(readFileSync(new URL("../fixtures/products/multi-variant.json", import.meta.url), "utf8")),
+    ),
+  ),
+);
+
+const jackets: CollectionDocument = {
+  id: "7",
+  title: "Jackets",
+  handle: "jackets",
+  body_html: "",
+  body_html_safe: "Coats and shells",
+  image: "https://cdn.example.com/jackets.jpg",
+  products_count: 1,
+  sort_order: "BEST_SELLING",
+  updated_at: 1_790_000_000,
+};
+
+// the catalog as the full reindex builds it, with the schemas and documents it writes
+const seedCatalog = async (ns: string, { collections = true } = {}) => {
+  const ctx = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-09-25T12:00:00Z") };
+  const products = `${ns}_products__1`;
+  await cluster.client.collections().create(productsSchema(products, defaultIndexSettings, ctx));
+  await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: products });
+  const documents = buildProductDocuments(productInput, defaultIndexSettings, ctx);
+  await cluster.client
+    .collections(products)
+    .documents()
+    .import([...documents], { action: "create" });
+  if (collections) {
+    const physical = `${ns}_collections__1`;
+    await cluster.client.collections().create(collectionsSchema(physical, ctx));
+    await cluster.client.aliases().upsert(`${ns}_collections`, { collection_name: physical });
+    await cluster.client.collections(physical).documents().create(jackets);
+  }
+  return documents;
+};
+
 const searchAs = (key: string, collection: string, params: Record<string, string> = {}) =>
   createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(key) }).request(
     "collections.documents.search",
@@ -116,6 +163,23 @@ describe("storefront config", () => {
       connection: { nodes: ts.nodes, search_api_key: config.connection.search_api_key },
       collections: { products: `${shop.ns}_products`, collections: `${shop.ns}_collections` },
       index: { products: true, collections: true },
+      show_products: true,
+      presets: { autocomplete: `${shop.ns}_autocomplete` },
+      query: {
+        query_by: [
+          "title",
+          "variant_title",
+          "vendor",
+          "product_type",
+          "tags",
+          "handle",
+          "sku",
+          "barcode",
+          "body_html_safe",
+        ],
+        query_by_weights: [8, 6, 5, 5, 4, 3, 3, 3, 1],
+      },
+      autocomplete: { min_chars: 1, hits_per_page: { products: 6, collections: 3 } },
     });
 
     const key = config.connection.search_api_key;
@@ -153,6 +217,51 @@ describe("storefront config", () => {
     expect(connection.nodes).toEqual(nodes);
     expect(connection.nearest_node).toEqual(nearestNode);
     expect(index).toEqual({ products: true, collections: false });
+  });
+
+  it("lets the storefront search products once each and collections with the published config", async () => {
+    const shop = publisherFor("990205");
+    const documents = await seedCatalog(shop.ns);
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+
+    // the preset is not created until relevance settings exist, and typesense ignores it
+    const outcome = await search(config, "jack", new AbortController().signal);
+    assert(outcome.ok, "search failed");
+    const [first] = documents;
+    expect(outcome.results.products).toEqual([
+      {
+        document: {
+          id: expect.any(String),
+          handle: "alpine-jacket",
+          title: "Alpine Jacket",
+          vendor: "Summit",
+          price: expect.any(Number),
+          variants_min_price: first?.variants_min_price,
+          variants_max_price: first?.variants_max_price,
+          image: expect.any(String),
+          product_image: first?.product_image,
+        },
+        title: "Alpine <mark>Jack</mark>et",
+      },
+    ]);
+    expect(outcome.results.collections).toEqual([
+      { document: { id: "7", handle: "jackets", title: "Jackets" }, title: "<mark>Jack</mark>ets" },
+    ]);
+
+    const variants = await search({ ...config, show_products: false }, "jack", new AbortController().signal);
+    assert(variants.ok, "search failed");
+    expect(variants.results.products.map((hit) => hit.document.id).toSorted()).toEqual(
+      documents.map((document) => document.id).toSorted(),
+    );
+  });
+
+  it("gives the storefront typesense's answer when a searched alias is missing", async () => {
+    const shop = publisherFor("990206");
+    await seedCatalog(shop.ns, { collections: false });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const outcome = await search(shop.config(0), "jack", new AbortController().signal);
+    expect(!outcome.ok && outcome.error.message).toBe("typesense answered 404 Collection not found");
   });
 
   it("reports the user errors when shopify refuses the config", async () => {

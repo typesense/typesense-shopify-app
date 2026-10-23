@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "shopify app dev",
     "build": "react-router build",
+    "build:storefront": "vite build --config packages/storefront/vite.config.ts && tsx scripts/storefront-size.ts",
+    "dev:storefront": "vite build --watch --config packages/storefront/vite.config.ts",
     "start": "react-router-serve ./build/server/index.js",
-    "test": "vitest run --project unit",
+    "test": "vitest run --project unit --project storefront",
     "test:integration": "vitest run --project integration",
     "test:e2e": "vitest run --project e2e",
     "typecheck": "react-router typegen && tsc --noEmit",
@@ -16,7 +18,7 @@
     "format:check": "oxfmt --check",
     "config:link": "shopify app config link",
     "config:use": "shopify app config use",
-    "deploy": "shopify app deploy",
+    "deploy": "pnpm build:storefront && shopify app deploy",
     "shopify": "shopify",
     "store:populate": "tsx scripts/dev-store/populate.ts",
     "store:clean": "tsx scripts/dev-store/clean.ts"
@@ -46,6 +48,7 @@
     "@types/node": "^24.0.0",
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.7",
+    "jsdom": "^30.1.3",
     "oxfmt": "^0.72.0",
     "oxlint": "^1.87.0",
     "oxlint-tsgolint": "^7.0.2004",

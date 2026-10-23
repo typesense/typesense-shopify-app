@@ -1,9 +1,10 @@
+import type { StorefrontCollection } from "@typesense-shopify/storefront-config";
 import type { IndexSettings } from "../../domain/indexSettings";
 import type { CollectionInput } from "../../shopify/normalize";
 import { stripHtml, truncate } from "./html";
 import { HIDDEN_MARKER, epochSeconds, type BuildContext } from "./products";
 
-export interface CollectionDocument {
+export interface CollectionDocument extends StorefrontCollection {
   readonly id: string;
   readonly title: string;
   readonly handle: string;
