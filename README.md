@@ -4,14 +4,40 @@ Syncs one Shopify store's catalog into a Typesense cluster you run (self-hosted 
 
 > Early development. The first release covers products and collections sync, a status page in the Shopify admin, and storefront autocomplete and a results page.
 
+## What it does
+
+- **Sync.** A full reindex reads the catalog through a bulk export into a new collection and swaps an alias to it, so search never sees a half-built index. Webhooks keep it current within seconds, and a daily and weekly reconcile repair anything a lost webhook missed.
+- **Status page.** In the Shopify admin: cluster health, document counts, builds, reconciles, the last webhooks, and a product lookup that says why a product is or is not searchable.
+- **Storefront.** A theme app embed adds autocomplete to the theme's own search inputs, and a "Search results" app block replaces the theme's search page with filters, sorting and pagination. Shoppers' browsers search the cluster directly with a scoped, search-only key.
+
 ## Requirements
 
-- Node 22.12 or newer, pnpm
+- Node 22.12 or newer, and pnpm through [corepack](https://nodejs.org/api/corepack.html) (`corepack enable`)
 - A Shopify app created in the [Dev Dashboard](https://dev.shopify.com/) under the organization that owns the store, with custom distribution
-- A Typesense cluster (version 30 or newer) and an admin API key for it
-- Docker, for the integration tests
+- A Typesense cluster, version 30 or newer, and an admin API key for it (see [The Typesense key](#the-typesense-key))
+- Docker, for the container and the integration tests
 
-## Setup
+## Configuration
+
+The tool reads one JSON file, at `CONFIG_PATH` (default `./typesense-shopify.json`), and its secrets from the environment: `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `SHOPIFY_APP_URL` and `TYPESENSE_ADMIN_API_KEY`. [`typesense-shopify.example.json`](typesense-shopify.example.json) is a starting point and [`docs/configuration.md`](docs/configuration.md) describes every key. The tool checks both when it starts and stops with the problems named.
+
+## The Typesense key
+
+Give the tool an admin key limited to the actions it calls, with its collection actions limited to the collections of its namespace. The namespace defaults to `s` and the shop's numeric id; set `namespace` in the config file to know it in advance. With the cluster's bootstrap key:
+
+```sh
+curl "https://<cluster host>/keys" -X POST \
+  -H "X-TYPESENSE-API-KEY: <bootstrap key>" -H "Content-Type: application/json" \
+  -d '{
+    "description": "typesense-shopify",
+    "actions": ["collections:*", "documents:*", "aliases:*", "keys:create", "keys:delete", "keys:list", "keys:get", "debug:list"],
+    "collections": ["^<namespace>_.*"]
+  }'
+```
+
+The tool mints the storefront's search-only key from it. Typesense applies the collection pattern to collection actions only, so on a cluster shared with other apps this key can also list and delete their keys. The status page names anything the key lacks.
+
+## Development
 
 ```sh
 pnpm install
@@ -21,9 +47,7 @@ cp typesense-shopify.example.json typesense-shopify.json  # shop domain, cluster
 pnpm dev
 ```
 
-The config file is read from `CONFIG_PATH` (default `./typesense-shopify.json`). Secrets come from the environment only.
-
-For a local Typesense:
+`pnpm dev` runs the Shopify CLI dev server behind a tunnel, which sets `SHOPIFY_APP_URL`. For a local Typesense:
 
 ```sh
 docker run -p 8108:8108 --tmpfs /data typesense/typesense:30.2 --data-dir /data --api-key=xyz --enable-cors
@@ -31,21 +55,63 @@ docker run -p 8108:8108 --tmpfs /data typesense/typesense:30.2 --data-dir /data 
 
 and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "http" }` with `TYPESENSE_ADMIN_API_KEY=xyz`.
 
+## Deployment
+
+In this order:
+
+1. **Release the app.** In your app config (`shopify.app.<name>.toml`, from `pnpm config:link`), set `application_url` and the auth `redirect_urls` to the URL the tool will be served at, over https. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension.
+2. **Start the container**, below. Until the app is installed its startup steps fail, since Shopify gives the tool no token yet, and it logs them.
+3. **Install the app** on the store. The install goes through the running container.
+4. **Restart the container.** The startup steps run on every start: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. A step that fails is logged and runs again at the next start. The status page, under the app in the Shopify admin, shows the builds.
+5. **Set up the theme**, below.
+
+### The container
+
+The Dockerfile builds one image that runs one process: the admin, the webhooks and the scheduler.
+
+```sh
+docker build -t typesense-shopify .
+docker run -d --name typesense-shopify -p 3000:3000 \
+  -e SHOPIFY_API_KEY="<client id>" -e SHOPIFY_API_SECRET="<client secret>" \
+  -e SHOPIFY_APP_URL="https://<the tool's url>" -e TYPESENSE_ADMIN_API_KEY="<admin key>" \
+  -e CONFIG_PATH=/config/typesense-shopify.json \
+  -v "$PWD/typesense-shopify.json:/config/typesense-shopify.json:ro" \
+  typesense-shopify
+```
+
+- Run a single replica, behind a proxy that serves the app's URL over https. It listens on `PORT`, 3000 by default.
+- The process runs as user `node` (uid 1000), so the mounted config file must be readable by it.
+- Bulk exports are staged in `/tmp`, which must be writable and hold an export of the catalog.
+- `/healthz` answers while the process serves, and the image's health check calls it.
+- On `docker stop` the tool aborts its running work and exits within seconds. A build cut short is cleaned up at the next start.
+
+### The theme
+
+In the theme editor:
+
+1. Under **App embeds**, turn on **Search**. Its **Search inputs** setting selects the theme's inputs that get the autocomplete; the default matches the search forms of Dawn and Horizon.
+2. On the **Search** template, add the **Search results** app block. It hides the theme's own results, and its **Theme results to hide** setting takes a CSS selector when the default does not fit. The theme's results come back if the page cannot reach Typesense.
+
+Shoppers' browsers search the nodes in `typesense.nodes` unless the config file sets `storefront`, for a tool that reaches Typesense at an address browsers cannot, such as a private network. Typesense allows cross-origin requests by default, and its `--cors-domains` flag restricts them to the store's domains.
+
 ## Scripts
 
-| Script                  | What it does                           |
-| ----------------------- | -------------------------------------- |
-| `pnpm dev`              | Shopify CLI dev server behind a tunnel |
-| `pnpm build`            | production build                       |
-| `pnpm start`            | serve the build                        |
-| `pnpm typecheck`        | route type generation and `tsc`        |
-| `pnpm lint`             | oxlint, with type-aware rules          |
-| `pnpm format`           | oxfmt                                  |
-| `pnpm test`             | unit tests                             |
-| `pnpm test:integration` | tests against a Typesense container    |
-| `pnpm test:e2e`         | sync tests against a dev store         |
-| `pnpm store:populate`   | fill a dev store with test products    |
-| `pnpm store:clean`      | delete what `store:populate` created   |
+| Script                  | What it does                                           |
+| ----------------------- | ------------------------------------------------------ |
+| `pnpm dev`              | Shopify CLI dev server behind a tunnel                 |
+| `pnpm build`            | production build                                       |
+| `pnpm start`            | serve the build                                        |
+| `pnpm deploy`           | build the storefront bundle and release an app version |
+| `pnpm typecheck`        | route type generation and `tsc`                        |
+| `pnpm lint`             | oxlint, with type-aware rules                          |
+| `pnpm format`           | oxfmt                                                  |
+| `pnpm test`             | unit and storefront tests                              |
+| `pnpm test:integration` | tests against a Typesense container                    |
+| `pnpm test:e2e`         | sync tests against a dev store                         |
+| `pnpm build:storefront` | build the storefront bundle and check its size         |
+| `pnpm docs:config`      | write `docs/configuration.md` from the config schema   |
+| `pnpm store:populate`   | fill a dev store with test products                    |
+| `pnpm store:clean`      | delete what `store:populate` created                   |
 
 ## Dev store
 
@@ -59,12 +125,6 @@ The app only reads the store, so the scripts and the end-to-end tests write thro
 4. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
 
 `pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, and a delete removing every variant document. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e` and deleted afterwards, and leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
-
-## Deployment
-
-The Dockerfile builds one image that runs one process: the admin, the webhooks and the scheduler. Run a single replica. Mount the config file and set `CONFIG_PATH`. Bulk exports are staged in `TMPDIR`, which must be writable. Set `application_url` and the auth redirect URLs in your app config to the deployed URL before `pnpm deploy`.
-
-Shoppers' browsers search the cluster directly with a scoped search-only key. By default they get the nodes in `typesense.nodes`. When the tool reaches Typesense at an address browsers cannot, such as a private network, set `storefront.nodes` (and optionally `storefront.nearest_node`) to the public https address. Typesense allows cross-origin requests by default, and `--cors-domains` restricts them to the store's domains.
 
 ## License
 
