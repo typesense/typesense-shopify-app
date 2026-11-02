@@ -1,4 +1,4 @@
-node_modules
+**/node_modules
 build
 .react-router
 .env
@@ -6,3 +6,5 @@ build
 .git
 .shopify
 typesense-shopify.json
+extensions/theme-app/assets
+tests/e2e/.results.json
