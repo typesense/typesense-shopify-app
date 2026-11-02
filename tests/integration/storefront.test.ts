@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
+import type { StorefrontMetafields } from "@typesense-shopify/storefront-config";
 import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Node } from "@server/domain/connection";
@@ -19,6 +19,9 @@ import { productsSchema } from "@server/sync/schema/products";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { createSearchKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
+import { createAdapter, optionNames } from "../../packages/storefront/src/instantsearch/adapter";
+import { filtersFor, sortIndexName } from "../../packages/storefront/src/instantsearch/filters";
+import { OPTION_LISTS } from "../../packages/storefront/src/instantsearch/results";
 import { search } from "../../packages/storefront/src/search";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
@@ -41,6 +44,31 @@ const Metafields = z.object({
 });
 
 const accepted = { metafieldsSet: { userErrors: [] } };
+
+// the part of instantsearch's results the tests read
+const AdaptedResults = z.object({
+  results: z.array(
+    z.object({
+      nbHits: z.number(),
+      hits: z.array(z.object({ handle: z.string(), price: z.number() })),
+      facets: z.record(z.string(), z.record(z.string(), z.number())),
+      facets_stats: z.object({ price: z.object({ min: z.number(), max: z.number() }) }),
+    }),
+  ),
+});
+
+// searches as the results page does
+const searcherFor = (config: StorefrontMetafields["config"], facets: ReadonlyArray<string>) => {
+  const { searchClient } = createAdapter(config);
+  return async (params: Record<string, unknown>, indexName = config.collections.products) => {
+    const requests = [{ indexName, params: { query: "", facets, hitsPerPage: 24, maxValuesPerFacet: 10, ...params } }];
+    // the adapter types its client as algolia's composition client too, which no request list satisfies
+    const answered: unknown = await Reflect.apply(searchClient.search, searchClient, [requests]);
+    const [result] = AdaptedResults.parse(answered).results;
+    assert(result !== undefined, "no result");
+    return result;
+  };
+};
 
 // one shop per test, the cluster is shared
 const publisherFor = (
@@ -71,12 +99,13 @@ const publisherFor = (
     admin.calls
       .filter((call) => call.operation === "typesenseStorefrontConfigSet")
       .map((call) => Metafields.parse(call.variables).metafields);
-  const config = (index: number): StorefrontConfig => {
-    const metafield = published()[index]?.[0];
-    expect(metafield).toBeDefined();
-    return JSON.parse(metafield?.value ?? "null");
+  const metafield = <K extends keyof StorefrontMetafields>(index: number, key: K): StorefrontMetafields[K] => {
+    const written = published()[index]?.find((m) => m.key === key);
+    expect(written).toBeDefined();
+    return JSON.parse(written?.value ?? "null");
   };
-  return { ns, publisher, store, published, config };
+  const config = (index: number) => metafield(index, "config");
+  return { ns, publisher, store, published, metafield, config };
 };
 
 const seedProducts = async (ns: string) => {
@@ -99,13 +128,14 @@ const seedProducts = async (ns: string) => {
     });
 };
 
-const productInput = normalizeProduct(
-  rawFromRefetch(
-    RefetchProduct.parse(
-      JSON.parse(readFileSync(new URL("../fixtures/products/multi-variant.json", import.meta.url), "utf8")),
+const productInput = (fixture: string) =>
+  normalizeProduct(
+    rawFromRefetch(
+      RefetchProduct.parse(
+        JSON.parse(readFileSync(new URL(`../fixtures/products/${fixture}.json`, import.meta.url), "utf8")),
+      ),
     ),
-  ),
-);
+  );
 
 const jackets: CollectionDocument = {
   id: "7",
@@ -120,12 +150,20 @@ const jackets: CollectionDocument = {
 };
 
 // the catalog as the full reindex builds it, with the schemas and documents it writes
-const seedCatalog = async (ns: string, { collections = true } = {}) => {
+const seedCatalog = async (
+  ns: string,
+  {
+    collections = true,
+    products: fixtures = ["multi-variant"],
+  }: { collections?: boolean; products?: ReadonlyArray<string> } = {},
+) => {
   const ctx = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-09-25T12:00:00Z") };
   const products = `${ns}_products__1`;
   await cluster.client.collections().create(productsSchema(products, defaultIndexSettings, ctx));
   await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: products });
-  const documents = buildProductDocuments(productInput, defaultIndexSettings, ctx);
+  const documents = fixtures.flatMap((fixture) =>
+    buildProductDocuments(productInput(fixture), defaultIndexSettings, ctx),
+  );
   await cluster.client
     .collections(products)
     .documents()
@@ -154,8 +192,11 @@ describe("storefront config", () => {
     const shop = publisherFor("990201");
     await seedProducts(shop.ns);
     expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const ownerId = "gid://shopify/AppInstallation/1";
     expect(shop.published()[0]?.map(({ value: _value, ...rest }) => rest)).toEqual([
-      { ownerId: "gid://shopify/AppInstallation/1", namespace: "storefront", key: "config", type: "json" },
+      { ownerId, namespace: "storefront", key: "config", type: "json" },
+      { ownerId, namespace: "storefront", key: "facets", type: "json" },
+      { ownerId, namespace: "storefront", key: "sort_orders", type: "json" },
     ]);
     const config = shop.config(0);
     expect(config).toEqual({
@@ -164,7 +205,7 @@ describe("storefront config", () => {
       collections: { products: `${shop.ns}_products`, collections: `${shop.ns}_collections` },
       index: { products: true, collections: true },
       show_products: true,
-      presets: { autocomplete: `${shop.ns}_autocomplete` },
+      presets: { search: `${shop.ns}_search`, autocomplete: `${shop.ns}_autocomplete` },
       query: {
         query_by: [
           "title",
@@ -180,7 +221,20 @@ describe("storefront config", () => {
         query_by_weights: [8, 6, 5, 5, 4, 3, 3, 3, 1],
       },
       autocomplete: { min_chars: 1, hits_per_page: { products: 6, collections: 3 } },
+      instant_search: { hits_per_page: { products: 24 }, default_facet_limit: 10 },
     });
+    expect(shop.metafield(0, "facets")).toEqual([
+      { source: "field", name: "vendor", type: "disjunctive" },
+      { source: "field", name: "product_type", type: "disjunctive" },
+      { source: "field", name: "tags", type: "disjunctive" },
+      { source: "field", name: "price", type: "slider" },
+      { source: "option", name: "options", type: "disjunctive" },
+    ]);
+    expect(shop.metafield(0, "sort_orders")).toEqual([
+      { key: "price-ascending", field: "price", direction: "asc" },
+      { key: "price-descending", field: "price", direction: "desc" },
+      { key: "created-descending", field: "published_at", direction: "desc" },
+    ]);
 
     const key = config.connection.search_api_key;
     const found = (await searchAs(key, `${shop.ns}_products`)).unwrap();
@@ -254,6 +308,105 @@ describe("storefront config", () => {
     expect(variants.results.products.map((hit) => hit.document.id).toSorted()).toEqual(
       documents.map((document) => document.id).toSorted(),
     );
+  });
+
+  it("lets the results page facet, filter and sort the catalog with the published metafields", async () => {
+    const shop = publisherFor("990207");
+    await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+
+    const names = await optionNames(createAdapter(config).typesenseClient, config, OPTION_LISTS);
+    expect(names.toSorted()).toEqual(["Color", "Size"]);
+    const facets = filtersFor(shop.metafield(0, "facets"), names, {}).map((filter) => filter.attribute);
+    expect(facets).toEqual([
+      "vendor",
+      "product_type",
+      "tags",
+      "price",
+      ...names.map((name) => `options.${name.toLowerCase()}`),
+    ]);
+
+    const indexName = config.collections.products;
+    const searchWith = searcherFor(config, facets);
+
+    // one hit per product, and counts of products
+    const all = await searchWith({});
+    expect(all.nbHits).toBe(2);
+    expect(all.facets["vendor"]).toEqual({ Summit: 2 });
+    expect(all.facets["options.color"]).toEqual({ Black: 1, Blue: 1 });
+    expect(all.facets_stats.price).toEqual({ min: 25, max: 120 });
+
+    const blue = await searchWith({ facetFilters: [["options.color:Blue"]] });
+    expect(blue.hits.map((hit) => [hit.handle, hit.price])).toEqual([["alpine-jacket", 99.5]]);
+    const ranged = await searchWith({ numericFilters: ["price>=50", "price<=110"] });
+    expect(ranged.hits.map((hit) => hit.handle)).toEqual(["alpine-jacket"]);
+
+    const sorted = await Promise.all(
+      shop
+        .metafield(0, "sort_orders")
+        .map((order) => searchWith({}, sortIndexName(indexName, order.field, order.direction))),
+    );
+    expect(sorted.map((result) => result.hits.map((hit) => hit.handle))).toEqual([
+      ["canvas-tote", "alpine-jacket"],
+      ["alpine-jacket", "canvas-tote"],
+      [expect.any(String), expect.any(String)],
+    ]);
+  });
+
+  it("filters on a value that holds a colon, as structured tags do", async () => {
+    const shop = publisherFor("990210");
+    const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });
+    for (const document of documents) {
+      await cluster.client
+        .collections(`${shop.ns}_products`)
+        .documents(document.id)
+        .update({ tags: [document.handle === "canvas-tote" ? "size:small" : "size:large"] });
+    }
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const facets = filtersFor(shop.metafield(0, "facets"), [], {}).map((filter) => filter.attribute);
+
+    // the adapter splits the refinement at its last colon, typesense reads the field up to the first
+    const small = await searcherFor(config, facets)({ facetFilters: [["tags:size:small"]] });
+    expect(small.hits.map((hit) => hit.handle)).toEqual(["canvas-tote"]);
+  });
+
+  it("ranks the option names by the products that have them", async () => {
+    const shop = publisherFor("990209");
+    const physical = `${shop.ns}_products__1`;
+    await cluster.client.collections().create({
+      name: physical,
+      fields: [
+        { name: "product_id", type: "string", facet: true },
+        { name: "option_names", type: "string[]", facet: true },
+      ],
+    });
+    await cluster.client.aliases().upsert(`${shop.ns}_products`, { collection_name: physical });
+    // one product with three sizes, two products with a color
+    await cluster.client
+      .collections(physical)
+      .documents()
+      .import(
+        [
+          ...["1", "2", "3"].map((id) => ({ id, product_id: "a", option_names: ["Size"] })),
+          { id: "4", product_id: "b", option_names: ["Color"] },
+          { id: "5", product_id: "c", option_names: ["Color"] },
+        ],
+        { action: "create" },
+      );
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    expect(await optionNames(createAdapter(config).typesenseClient, config, 1)).toEqual(["Color"]);
+  });
+
+  it("finds no option names in a catalog whose products have no options", async () => {
+    const shop = publisherFor("990208");
+    await seedCatalog(shop.ns, { products: ["single-default-variant"] });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const adapter = createAdapter(config);
+    expect(await optionNames(adapter.typesenseClient, config, OPTION_LISTS)).toEqual([]);
   });
 
   it("gives the storefront typesense's answer when a searched alias is missing", async () => {

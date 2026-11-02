@@ -1,6 +1,9 @@
 import {
   STOREFRONT_CONFIG_VERSION,
+  type Facet,
+  type SortOrder,
   type StorefrontConfig,
+  type StorefrontMetafields,
   type StorefrontNode,
 } from "@typesense-shopify/storefront-config";
 import { Result } from "better-result";
@@ -50,6 +53,38 @@ export const AUTOCOMPLETE: StorefrontConfig["autocomplete"] = {
   min_chars: 1,
   hits_per_page: { products: 6, collections: 3 },
 };
+
+// dawn and horizon both page their search results by 24. 10 values is algolia's facet limit
+export const INSTANT_SEARCH: StorefrontConfig["instant_search"] = {
+  hits_per_page: { products: 24 },
+  default_facet_limit: 10,
+};
+
+type ProductField = keyof ProductDocument;
+
+const fieldFacet = (name: ProductField, type: "disjunctive" | "slider"): Facet => ({ source: "field", name, type });
+
+// lists combine their values with or, as shopify's own filters do. the slider filters the variant's price
+export const FACETS: ReadonlyArray<Facet> = [
+  fieldFacet("vendor", "disjunctive"),
+  fieldFacet("product_type", "disjunctive"),
+  fieldFacet("tags", "disjunctive"),
+  fieldFacet("price", "slider"),
+  { source: "option", name: "options", type: "disjunctive" },
+];
+
+const sortOrder = (key: string, field: ProductField, direction: SortOrder["direction"]): SortOrder => ({
+  key,
+  field,
+  direction,
+});
+
+// keyed by shopify's sort_by values. newest is the publish date, as in algolia's shopify app
+export const SORT_ORDERS: ReadonlyArray<SortOrder> = [
+  sortOrder("price-ascending", "price", "asc"),
+  sortOrder("price-descending", "price", "desc"),
+  sortOrder("created-descending", "published_at", "desc"),
+];
 
 const SetConfig = `#graphql
   mutation typesenseStorefrontConfigSet($metafields: [MetafieldsSetInput!]!) {
@@ -110,18 +145,23 @@ export const createConfigPublisher = ({
     collections: { products: resourceName(ns, "products"), collections: resourceName(ns, "collections") },
     index: { products: true, collections: settings.collections },
     show_products: true,
-    presets: { autocomplete: resourceName(ns, "autocomplete") },
+    presets: { search: resourceName(ns, "search"), autocomplete: resourceName(ns, "autocomplete") },
     query: PRODUCTS_QUERY,
     autocomplete: AUTOCOMPLETE,
+    instant_search: INSTANT_SEARCH,
   });
 
-  const write = (ownerId: string, config: StorefrontConfig): Promise<Result<void, ConfigPublishError>> =>
+  const write = (ownerId: string, values: StorefrontMetafields): Promise<Result<void, ConfigPublishError>> =>
     admin
       .graphql(SetConfig, {
         variables: {
-          metafields: [
-            { ownerId, namespace: METAFIELD_NAMESPACE, key: "config", type: "json", value: JSON.stringify(config) },
-          ],
+          metafields: Object.entries(values).map(([key, value]) => ({
+            ownerId,
+            namespace: METAFIELD_NAMESPACE,
+            key,
+            type: "json",
+            value: JSON.stringify(value),
+          })),
         },
         schema: SetConfigResult,
       })
@@ -136,7 +176,15 @@ export const createConfigPublisher = ({
   return {
     publish: () =>
       Result.allAsync([keys.parent(), namespace.get(), shopDetails.get()] as const)
-        .then(Result.andThenAsync(([parent, ns, shop]) => write(shop.appInstallationGid, configFor(ns, parent.value))))
+        .then(
+          Result.andThenAsync(([parent, ns, shop]) =>
+            write(shop.appInstallationGid, {
+              config: configFor(ns, parent.value),
+              facets: FACETS,
+              sort_orders: SORT_ORDERS,
+            }),
+          ),
+        )
         .then(Result.tap(() => log.info("storefront config published"))),
   };
 };

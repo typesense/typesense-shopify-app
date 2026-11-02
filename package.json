@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "shopify app dev",
     "build": "react-router build",
-    "build:storefront": "vite build --config packages/storefront/vite.config.ts && tsx scripts/storefront-size.ts",
-    "dev:storefront": "vite build --watch --config packages/storefront/vite.config.ts",
+    "build:storefront": "tsx scripts/storefront-build.ts && tsx scripts/storefront-size.ts",
+    "dev:storefront": "tsx scripts/storefront-build.ts --watch",
     "start": "react-router-serve ./build/server/index.js",
     "test": "vitest run --project unit --project storefront",
     "test:integration": "vitest run --project integration",

@@ -5,5 +5,32 @@
     "products": "Products",
     "see_all": "See all results for “{{ terms }}”",
     "no_results": "No results for “{{ terms }}”"
+  },
+  "results": {
+    "placeholder": "Search",
+    "filters": "Filters",
+    "close": "Close",
+    "show_results_one": "Show 1 result",
+    "show_results_other": "Show {{ number }} results",
+    "clear": "Clear all",
+    "sort_by": "Sort by",
+    "relevance": "Relevance",
+    "count_one": "1 result",
+    "count_other": "{{ number }} results",
+    "no_results": "No results for “{{ terms }}”",
+    "error": "Search is not available right now. Try again in a moment.",
+    "show_more": "Show more",
+    "show_less": "Show less",
+    "facets": {
+      "vendor": "Vendor",
+      "product_type": "Product type",
+      "tags": "Tags",
+      "price": "Price"
+    },
+    "sort_orders": {
+      "price_ascending": "Price, low to high",
+      "price_descending": "Price, high to low",
+      "created_descending": "Date, new to old"
+    }
   }
 }

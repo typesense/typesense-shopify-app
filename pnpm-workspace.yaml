@@ -8,6 +8,7 @@ allowBuilds:
   esbuild: true
   protobufjs: false
   ssh2: false
+  typesense-instantsearch-adapter: false
   unrs-resolver: true
 
 minimumReleaseAgeExclude:

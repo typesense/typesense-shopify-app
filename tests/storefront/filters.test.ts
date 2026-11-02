@@ -1,0 +1,45 @@
+import type { Facet } from "@typesense-shopify/storefront-config";
+import { describe, expect, it } from "vitest";
+import { filtersFor } from "../../packages/storefront/src/instantsearch/filters";
+
+const facets: ReadonlyArray<Facet> = [
+  { source: "field", name: "vendor", type: "disjunctive" },
+  { source: "option", name: "options", type: "disjunctive" },
+  { source: "field", name: "price", type: "slider" },
+];
+
+describe("results page filters", () => {
+  it("lists the fields with their labels and an option facet once for each option name", () => {
+    expect(filtersFor(facets, ["Color", "Shoe size"], { vendor: "Brand" })).toEqual([
+      { attribute: "vendor", title: "Brand", type: "disjunctive", param: "filter.p.vendor", variant: false },
+      {
+        attribute: "options.color",
+        title: "Color",
+        type: "disjunctive",
+        param: "filter.v.option.color",
+        variant: true,
+      },
+      {
+        attribute: "options.shoe size",
+        title: "Shoe size",
+        type: "disjunctive",
+        param: "filter.v.option.shoe size",
+        variant: true,
+      },
+      { attribute: "price", title: "price", type: "slider", param: "filter.v.price", variant: true },
+    ]);
+  });
+
+  it("shows no option lists for a catalog without options", () => {
+    expect(filtersFor(facets, [], {}).map((filter) => filter.attribute)).toEqual(["vendor", "price"]);
+  });
+
+  it("keeps one list for option names that share a field", () => {
+    expect(filtersFor(facets, ["Color", "color", "Col.or"], {}).map((filter) => filter.title)).toEqual([
+      "vendor",
+      "Color",
+      "Col.or",
+      "price",
+    ]);
+  });
+});

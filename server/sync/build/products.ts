@@ -1,4 +1,4 @@
-import type { StorefrontProduct } from "@typesense-shopify/storefront-config";
+import { optionKey, type StorefrontProduct } from "@typesense-shopify/storefront-config";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
@@ -86,9 +86,6 @@ export const visibilityProblems = (input: ProductInput, settings: IndexSettings,
 
 export const isProductVisible = (input: ProductInput, settings: IndexSettings, now: number): boolean =>
   visibilityProblems(input, settings, now).length === 0;
-
-// dots would split the key into nested typesense fields
-export const optionKey = (name: string): string => name.trim().toLowerCase().replaceAll(".", "_");
 
 const gramsPer: Record<WeightUnit, number> = {
   GRAMS: 1,

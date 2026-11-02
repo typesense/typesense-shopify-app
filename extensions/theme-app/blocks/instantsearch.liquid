@@ -1,0 +1,69 @@
+{%- assign facets = app.metafields.storefront.facets.value -%}
+{%- assign sort_orders = app.metafields.storefront.sort_orders.value -%}
+{%- if facets and sort_orders -%}
+  {%- comment -%} the theme's results stay hidden while the results page loads, and come back if it cannot run {%- endcomment -%}
+  <style id="typesense-shopify-hide">
+    {%- if block.settings.results_selector != blank -%}
+      {{ block.settings.results_selector }} { display: none !important; }
+    {%- else -%}
+      #shopify-section-{{ section.id }} ~ .shopify-section,
+      .shopify-section:has(~ #shopify-section-{{ section.id }}) { display: none !important; }
+    {%- endif -%}
+  </style>
+  <script type="application/json" id="typesense-shopify-instantsearch">
+    {
+      "facets": {{ facets | json }},
+      "sort_orders": {{ sort_orders | json }},
+      "strings": {
+        "placeholder": {{ 'results.placeholder' | t | json }},
+        "filters": {{ 'results.filters' | t | json }},
+        "close": {{ 'results.close' | t | json }},
+        "show_results_one": {{ 'results.show_results_one' | t | json }},
+        "show_results_other": {{ 'results.show_results_other' | t: number: '[count]' | json }},
+        "clear": {{ 'results.clear' | t | json }},
+        "sort_by": {{ 'results.sort_by' | t | json }},
+        "relevance": {{ 'results.relevance' | t | json }},
+        "count_one": {{ 'results.count_one' | t | json }},
+        "count_other": {{ 'results.count_other' | t: number: '[count]' | json }},
+        "no_results": {{ 'results.no_results' | t: terms: '[terms]' | json }},
+        "error": {{ 'results.error' | t | json }},
+        "show_more": {{ 'results.show_more' | t | json }},
+        "show_less": {{ 'results.show_less' | t | json }},
+        "facets": {
+          "vendor": {{ 'results.facets.vendor' | t | json }},
+          "product_type": {{ 'results.facets.product_type' | t | json }},
+          "tags": {{ 'results.facets.tags' | t | json }},
+          "price": {{ 'results.facets.price' | t | json }}
+        },
+        "sort_orders": {
+          "price-ascending": {{ 'results.sort_orders.price_ascending' | t | json }},
+          "price-descending": {{ 'results.sort_orders.price_descending' | t | json }},
+          "created-descending": {{ 'results.sort_orders.created_descending' | t | json }}
+        }
+      }
+    }
+  </script>
+  <div id="typesense-shopify-results" class="ts-results"></div>
+  <script
+    src="{{ 'typesense-shopify.instantsearch.js' | asset_url }}"
+    defer
+    onerror="document.getElementById('typesense-shopify-hide')?.remove()"
+  ></script>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "Search results",
+  "target": "content",
+  "stylesheet": "typesense-shopify.instantsearch.css",
+  "enabled_on": { "templates": ["search"] },
+  "settings": [
+    {
+      "type": "text",
+      "id": "results_selector",
+      "label": "Theme results to hide",
+      "info": "CSS selector of the theme's own search results. Leave empty to hide the other sections of this page"
+    }
+  ]
+}
+{% endschema %}

@@ -537,6 +537,13 @@ describe("accessibility and keys", () => {
     await open("jacket");
     expect(listbox.style.backgroundColor).toBe("rgb(1, 2, 3)");
     expect(listbox.style.color).toBe("");
+    // an image paints over its own color and the page's
+    ancestor?.style.setProperty("background-image", "linear-gradient(black, navy)");
+    document.body.style.backgroundColor = "rgb(255, 255, 255)";
+    await open("jack");
+    expect(listbox.style.backgroundColor).toBe("");
+    expect(listbox.style.color.toLowerCase()).toBe("canvastext");
+    document.body.style.removeProperty("background-color");
   });
 
   it("fits the list inside a container that clips it", async () => {

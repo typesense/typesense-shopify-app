@@ -1,0 +1,487 @@
+/* sizes in em follow the theme's text and colors derive from it, as in the autocomplete */
+.ts-results {
+  padding-block: 2em;
+}
+
+/* the theme's pinned header covers what a scroll brings to the top. the gap is the filter column's */
+.ts-results,
+.ts-results__main {
+  scroll-margin-top: calc(var(--ts-results-top, 0px) + 1em);
+}
+
+/* shopify's wrapper of an app block, which a section laying its blocks out in a flex column sizes to the content */
+.shopify-app-block:has(> .ts-results) {
+  align-self: stretch;
+}
+
+.ts-results [hidden] {
+  display: none !important;
+}
+
+.ts-results button,
+.ts-results select,
+.ts-results input {
+  font: inherit;
+  color: inherit;
+}
+
+.ts-results__search {
+  margin-bottom: 1.5em;
+}
+
+.ts-results .ais-SearchBox-form {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.ts-results .ais-SearchBox-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5em 0;
+  font-size: 1.25em;
+  border: 0;
+  background: none;
+  outline-offset: 0.25em;
+  appearance: none;
+}
+
+.ts-results .ais-SearchBox-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.ts-results .ais-SearchBox-submit,
+.ts-results .ais-SearchBox-reset {
+  display: flex;
+  padding: 0.5em;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.ts-results .ais-SearchBox-submitIcon,
+.ts-results .ais-SearchBox-resetIcon,
+.ts-results .ais-SearchBox-loadingIcon {
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.ts-results__body {
+  display: grid;
+  gap: 2em;
+}
+
+.ts-results__aside {
+  display: none;
+}
+
+/* on a narrow screen the button that opens the filters stays in view under the theme's header, with the sort order */
+.ts-results__toolbar {
+  position: sticky;
+  top: var(--ts-results-top, 0px);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em 1em;
+  margin-bottom: 1em;
+  padding-block: 0.5em;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--ts-results-text);
+  background: var(--ts-results-background);
+}
+
+.ts-results__toggle {
+  padding: 0.4em 1em;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 0.25em;
+  background: none;
+  cursor: pointer;
+}
+
+.ts-results__stats {
+  margin-bottom: 1.5em;
+}
+
+/* the grid area of a grid item bounds where it sticks, so the column only sticks while it is shorter than the results */
+@media (min-width: 750px) {
+  .ts-results__body {
+    grid-template-columns: minmax(12em, 16em) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .ts-results__aside {
+    display: block;
+    position: sticky;
+    top: var(--ts-results-top, 0px);
+  }
+
+  .ts-results__main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 1em;
+  }
+
+  .ts-results__main > * {
+    grid-column: 1 / -1;
+  }
+
+  .ts-results__toolbar {
+    display: contents;
+    color: inherit;
+  }
+
+  .ts-results__toggle {
+    display: none;
+  }
+
+  .ts-results__stats {
+    grid-area: 1 / 1;
+  }
+
+  .ts-results__sort {
+    grid-area: 1 / 2;
+    margin-bottom: 1.5em;
+  }
+}
+
+/* a full screen drawer, as dawn's and horizon's own filters on a narrow screen */
+.ts-results__drawer {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--ts-results-text);
+  background: var(--ts-results-background);
+}
+
+.ts-results__drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ts-results__drawer[open] {
+    transition: translate 0.25s ease-out;
+  }
+
+  @starting-style {
+    .ts-results__drawer[open] {
+      translate: -100% 0;
+    }
+  }
+}
+
+:root:has(.ts-results__drawer:modal) {
+  overflow: hidden;
+}
+
+.ts-results__drawer-head,
+.ts-results__drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75em 1em;
+}
+
+.ts-results__drawer-head {
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.ts-results__drawer-foot {
+  padding-bottom: max(0.75em, env(safe-area-inset-bottom));
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.ts-results__drawer-title {
+  margin: 0;
+  font-size: 1.15em;
+}
+
+/* a finger needs about 44px, apple's minimum touch target */
+.ts-results .ts-results__close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.25em;
+  font-size: 1.75em;
+  line-height: 1;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+/* the panels' own lines divide them */
+.ts-results__drawer-body {
+  flex: 1;
+  padding: 0 1em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* the theme's colors swapped. dawn's own buttons fill its translucent text color opaque */
+.ts-results .ts-results__show {
+  width: 100%;
+  padding: 0.8em;
+  border: 0;
+  border-radius: 0.25em;
+  color: var(--ts-results-background);
+  background: linear-gradient(var(--ts-results-text), var(--ts-results-text)), var(--ts-results-background);
+  cursor: pointer;
+}
+
+@supports (color: rgb(from red r g b / 1)) {
+  .ts-results .ts-results__show {
+    background: rgb(from var(--ts-results-text) r g b / 1);
+  }
+}
+
+.ts-results .ais-Panel {
+  padding: 1em 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.ts-results .ais-Panel-header {
+  margin-bottom: 0.75em;
+  font-size: 0.85em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ts-results .ais-RefinementList-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ts-results .ais-RefinementList-item + .ais-RefinementList-item {
+  margin-top: 0.4em;
+}
+
+.ts-results .ais-RefinementList-label {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  cursor: pointer;
+}
+
+.ts-results .ais-RefinementList-checkbox {
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: currentColor;
+}
+
+.ts-results .ais-RefinementList-labelText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ts-results .ais-RefinementList-count,
+.ts-results__stats,
+.ts-results__vendor,
+.ts-results__empty {
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.ts-results .ais-RefinementList-count {
+  font-size: 0.85em;
+}
+
+.ts-results .ais-RefinementList-showMore,
+.ts-results .ais-ClearRefinements-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.ts-results .ais-RefinementList-showMore {
+  margin-top: 0.75em;
+  font-size: 0.9em;
+}
+
+.ts-results .ais-RefinementList-showMore--disabled,
+.ts-results .ais-ClearRefinements-button--disabled {
+  display: none;
+}
+
+.ts-results__clear:has(.ais-ClearRefinements-button:not(.ais-ClearRefinements-button--disabled)) {
+  padding-bottom: 1em;
+}
+
+/* room for the handles past the rail's ends */
+.ts-results .ais-RangeSlider {
+  padding: 0.75em 0.625em;
+}
+
+/* dawn hides empty divs */
+.ts-results .rheostat-background,
+.ts-results .rheostat-progress,
+.ts-results .rheostat-handle {
+  display: block;
+}
+
+.ts-results .rheostat-background {
+  height: 0.25em;
+  border-radius: 0.125em;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.ts-results .rheostat-progress {
+  position: absolute;
+  top: 0;
+  height: 0.25em;
+  background: currentColor;
+}
+
+/* the slider draws the progress after the handles. they are the text color, which a theme may make translucent, laid
+   over the page's background */
+.ts-results .rheostat-handle {
+  z-index: 1;
+  top: -0.5em;
+  width: 1.25em;
+  height: 1.25em;
+  margin-left: -0.625em;
+  border-radius: 50%;
+  background: linear-gradient(currentColor, currentColor), var(--ts-results-background);
+  cursor: grab;
+  touch-action: none;
+}
+
+/* the handle stays small to the eye and takes a finger's 44px */
+.ts-results .rheostat-handle::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  translate: -50% -50%;
+}
+
+.ts-results .ais-Panel-footer {
+  margin-top: 0.5em;
+  font-size: 0.9em;
+}
+
+.ts-results__sort {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+}
+
+.ts-results .ais-SortBy-select {
+  padding: 0.4em 0.6em;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 0.25em;
+  background: transparent;
+}
+
+.ts-results .ais-Hits-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.75em 1em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 750px) {
+  .ts-results .ais-Hits-list {
+    grid-template-columns: repeat(auto-fill, minmax(12em, 1fr));
+  }
+}
+
+.ts-results__error {
+  margin: 0 0 1.5em;
+}
+
+.ts-results__error:empty {
+  display: none;
+}
+
+.ts-results__hits--stale {
+  opacity: 0.4;
+}
+
+.ts-results__card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ts-results__image {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  margin-bottom: 0.4em;
+  object-fit: cover;
+  border-radius: 0.25em;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.ts-results__card:hover .ts-results__title {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.ts-results .ais-Highlight-highlighted {
+  background: none;
+  color: inherit;
+  font-weight: bolder;
+}
+
+.ts-results__vendor {
+  font-size: 0.85em;
+}
+
+.ts-results__empty {
+  padding: 3em 0;
+  text-align: center;
+}
+
+.ts-results .ais-Pagination-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25em;
+  margin: 2.5em 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ts-results .ais-Pagination-link {
+  display: block;
+  min-width: 2.5em;
+  padding: 0.5em;
+  border-radius: 0.25em;
+  color: inherit;
+  text-align: center;
+  text-decoration: none;
+}
+
+.ts-results .ais-Pagination-item--selected .ais-Pagination-link {
+  font-weight: bolder;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.ts-results .ais-Pagination-item--disabled {
+  opacity: 0.35;
+}

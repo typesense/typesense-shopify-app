@@ -26,7 +26,7 @@ export type SearchOutcome =
   | { readonly ok: true; readonly results: Results }
   | { readonly ok: false; readonly error: SearchFailed };
 
-const PRODUCT_FIELDS: Record<keyof StorefrontProduct, true> = {
+export const PRODUCT_FIELDS: Record<keyof StorefrontProduct, true> = {
   id: true,
   handle: true,
   title: true,

@@ -1,6 +1,8 @@
 import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify/storefront-config";
-import { formatMoney, highlightParts, sizedImage, withTerms } from "./format";
+import { backgroundOf, el } from "./dom";
+import { highlightParts, sizedImage, withTerms } from "./format";
 import type { Page } from "./page";
+import { productImage, productPrice, productUrl } from "./product";
 import type { Hit, Results, SearchOutcome } from "./search";
 
 export const DEBOUNCE_MS = 200;
@@ -16,19 +18,6 @@ export interface AutocompleteContext {
   readonly moneyFormat: string;
   readonly search: Search;
 }
-
-const el = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attributes: Readonly<Record<string, string>>,
-  ...children: ReadonlyArray<Node | string>
-): HTMLElementTagNameMap[K] => {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attributes)) {
-    node.setAttribute(name, value);
-  }
-  node.append(...children);
-  return node;
-};
 
 const highlightedTitle = (title: string): HTMLElement =>
   el(
@@ -50,17 +39,6 @@ const searchUrl = (input: HTMLInputElement, rootUrl: string): string => {
     }
   }
   return `${form.action}?${params}`;
-};
-
-// the background the theme shows around the input, whatever form its colors are written in
-const backgroundOf = (element: Element | null): string => {
-  for (let node = element; node !== null; node = node.parentElement) {
-    const color = getComputedStyle(node).backgroundColor;
-    if (color !== "" && color !== "transparent" && color !== "rgba(0, 0, 0, 0)") {
-      return color;
-    }
-  }
-  return "";
 };
 
 // a container that clips, such as a search modal, keeps the list inside it and the list scrolls
@@ -221,17 +199,8 @@ export const attachAutocomplete = (
   const collectionUrl = (collection: StorefrontCollection): string =>
     `${rootUrl}collections/${encodeURIComponent(collection.handle)}`;
 
-  // a hit stands for its product when grouped, otherwise for its variant
-  const productUrl = (product: StorefrontProduct): string =>
-    `${rootUrl}products/${encodeURIComponent(product.handle)}${config.show_products ? "" : `?variant=${product.id}`}`;
-
   const productOption = ({ document: product, title }: Hit<StorefrontProduct>): ReadonlyArray<Node> => {
-    const grouped = config.show_products;
-    const image = grouped ? (product.product_image ?? product.image) : (product.image ?? product.product_image);
-    const price =
-      grouped && product.variants_min_price !== product.variants_max_price
-        ? `${formatMoney(product.variants_min_price, moneyFormat)} – ${formatMoney(product.variants_max_price, moneyFormat)}`
-        : formatMoney(product.price, moneyFormat);
+    const image = productImage(product, config.show_products);
     return [
       image === undefined
         ? el("span", { class: "ts-autocomplete__image" })
@@ -248,9 +217,21 @@ export const attachAutocomplete = (
         highlightedTitle(title),
         el("span", { class: "ts-autocomplete__vendor" }, product.vendor),
       ),
-      el("span", { class: "ts-autocomplete__price" }, price),
+      el("span", { class: "ts-autocomplete__price" }, productPrice(product, config.show_products, moneyFormat)),
     ];
   };
+
+  const group = (key: string, label: string, items: ReadonlyArray<HTMLElement>): ReadonlyArray<HTMLElement> =>
+    items.length === 0
+      ? []
+      : [
+          el(
+            "div",
+            { class: "ts-autocomplete__group", role: "group", "aria-labelledby": `${id}-${key}` },
+            el("div", { id: `${id}-${key}`, class: "ts-autocomplete__heading", role: "presentation" }, label),
+            ...items,
+          ),
+        ];
 
   const render = (q: string, { products, collections }: Results): void => {
     const created: Array<HTMLAnchorElement> = [];
@@ -269,17 +250,6 @@ export const attachAutocomplete = (
       created.push(node);
       return node;
     };
-    const group = (key: string, label: string, items: ReadonlyArray<HTMLElement>): ReadonlyArray<HTMLElement> =>
-      items.length === 0
-        ? []
-        : [
-            el(
-              "div",
-              { class: "ts-autocomplete__group", role: "group", "aria-labelledby": `${id}-${key}` },
-              el("div", { id: `${id}-${key}`, class: "ts-autocomplete__heading", role: "presentation" }, label),
-              ...items,
-            ),
-          ];
     const content =
       products.length === 0 && collections.length === 0
         ? [
@@ -300,7 +270,13 @@ export const attachAutocomplete = (
             ...group(
               "products",
               strings.products,
-              products.map((hit) => option(productUrl(hit.document), "ts-autocomplete__option", ...productOption(hit))),
+              products.map((hit) =>
+                option(
+                  productUrl(hit.document, rootUrl, config.show_products),
+                  "ts-autocomplete__option",
+                  ...productOption(hit),
+                ),
+              ),
             ),
             option(
               searchUrl(input, rootUrl),

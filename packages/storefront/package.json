@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@typesense-shopify/storefront-config": "workspace:*"
+    "@typesense-shopify/storefront-config": "workspace:*",
+    "instantsearch.js": "^4.120.0",
+    "typesense-instantsearch-adapter": "^3.0.2"
   },
   "devDependencies": {
     "typesense": "^3.2.0"
