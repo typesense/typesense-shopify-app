@@ -60,31 +60,16 @@ export const searchKeyCollectionsPattern = (ns: string): string =>
 
 export const belongsToShop = (name: string, ns: string): boolean => name.startsWith(`${ns}_`);
 
+// only the actions this release calls. a release that calls another adds it
 export const ADMIN_KEY_ACTIONS: ReadonlyArray<string> = [
   "collections:*",
   "documents:*",
   "aliases:*",
-  "presets:get",
-  "presets:list",
-  "presets:upsert",
-  "presets:delete",
-  "synonym_sets:*",
-  "synonym_sets/items:*",
-  "stopwords:*",
-  "curation_sets:*",
-  "curation_sets/items:*",
-  "analytics/rules:*",
-  "analytics/events:create",
   "keys:create",
   "keys:delete",
   "keys:list",
   "keys:get",
-  "metrics.json:list",
-  "stats.json:list",
   "debug:list",
-  "conversations/models:list",
-  "nl_search_models:list",
-  "operations/schema_changes:get",
 ];
 
 export const SEARCH_KEY_ACTIONS: ReadonlyArray<string> = ["documents:search"];
@@ -106,6 +91,9 @@ const collectionCovered = (patterns: ReadonlyArray<string>, name: string): boole
     }
   });
 
+// a build id is a time in milliseconds, so the key is checked against a physical collection named like a real one
+const SAMPLE_BUILD_ID = "1767225600000";
+
 // what an api key lacks compared with the admin key the tool needs for this namespace
 export const missingAdminAccess = (
   key: { readonly actions: ReadonlyArray<string>; readonly collections: ReadonlyArray<string> },
@@ -114,7 +102,9 @@ export const missingAdminAccess = (
   ...ADMIN_KEY_ACTIONS.filter((a) => !actionCovered(key.actions, a)),
   ...[
     resourceName(namespace, "products"),
-    physicalName(resourceName(namespace, "products"), "1"),
+    physicalName(resourceName(namespace, "products"), SAMPLE_BUILD_ID),
+    resourceName(namespace, "collections"),
+    physicalName(resourceName(namespace, "collections"), SAMPLE_BUILD_ID),
     resourceName(namespace, "meta"),
   ]
     .filter((name) => !collectionCovered(key.collections, name))

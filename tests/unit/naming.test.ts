@@ -83,9 +83,16 @@ describe("admin key access", () => {
   });
 
   it("lists missing actions and collections outside the key's pattern", () => {
-    const actions = naming.ADMIN_KEY_ACTIONS.filter((a) => a !== "keys:create" && !a.startsWith("presets:"));
+    const actions = naming.ADMIN_KEY_ACTIONS.filter((a) => a !== "debug:list" && !a.startsWith("keys:"));
     expect(
-      naming.missingAdminAccess({ actions: [...actions, "presets:*"], collections: ["^s1_products.*"] }, "s1"),
-    ).toEqual(["keys:create", "collection s1_meta"]);
+      naming.missingAdminAccess({ actions: [...actions, "keys:*"], collections: ["^s1_(products|meta).*"] }, "s1"),
+    ).toEqual(["debug:list", "collection s1_collections", "collection s1_collections__1767225600000"]);
+    // a key that allows one build's collection fails the next build
+    expect(
+      naming.missingAdminAccess(
+        { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta)$", "^s1_.*__1$"] },
+        "s1",
+      ),
+    ).toEqual(["collection s1_products__1767225600000", "collection s1_collections__1767225600000"]);
   });
 });
