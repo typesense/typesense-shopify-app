@@ -13,13 +13,14 @@ Syncs one Shopify store's catalog into a Typesense cluster you run (self-hosted 
 ## Requirements
 
 - Node 22.12 or newer, and pnpm through [corepack](https://nodejs.org/api/corepack.html) (`corepack enable`)
+- The [Shopify CLI](https://shopify.dev/docs/api/shopify-cli), installed globally
 - A Shopify app created in the [Dev Dashboard](https://dev.shopify.com/) under the organization that owns the store, with custom distribution
 - A Typesense cluster, version 30 or newer, and an admin API key for it (see [The Typesense key](#the-typesense-key))
 - Docker, for the container and the integration tests
 
 ## Configuration
 
-The tool reads one JSON file, at `CONFIG_PATH` (default `./typesense-shopify.json`), and its secrets from the environment: `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `SHOPIFY_APP_URL` and `TYPESENSE_ADMIN_API_KEY`. [`typesense-shopify.example.json`](typesense-shopify.example.json) is a starting point and [`docs/configuration.md`](docs/configuration.md) describes every key. The tool checks both when it starts and stops with the problems named.
+The tool reads one JSON file, at `CONFIG_PATH` (default `./typesense-shopify.json`), and its secrets from the environment: `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `SHOPIFY_APP_URL` and `TYPESENSE_ADMIN_API_KEY`. The first two are the app's client id and secret, under its Settings in the Dev Dashboard; `pnpm dev` supplies them in development. [`typesense-shopify.example.json`](typesense-shopify.example.json) is a starting point and [`docs/configuration.md`](docs/configuration.md) describes every key. The tool checks both when it starts and stops with the problems named.
 
 ## The Typesense key
 
@@ -59,7 +60,7 @@ and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "
 
 In this order:
 
-1. **Release the app.** In your app config (`shopify.app.<name>.toml`, from `pnpm config:link`), set `application_url` and the auth `redirect_urls` to the URL the tool will be served at, over https. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension.
+1. **Release the app.** In your app config (`shopify.app.<name>.toml`, from `pnpm config:link`), set `application_url` and the auth `redirect_urls` to the URL the tool will be served at, over https. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension. If you ran `pnpm dev` against the store, the dev preview it left there overrides the release, webhook URLs and theme app extension included: remove it with `shopify app dev clean --store your-store.myshopify.com`. Theme settings made under the dev preview do not carry over to the release.
 2. **Start the container**, below. Until the app is installed its startup steps fail, since Shopify gives the tool no token yet, and it logs them.
 3. **Install the app** on the store. The install goes through the running container.
 4. **Restart the container.** The startup steps run on every start: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. A step that fails is logged and runs again at the next start. The status page, under the app in the Shopify admin, shows the builds.
