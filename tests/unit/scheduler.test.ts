@@ -19,6 +19,10 @@ const SATURDAY_0300 = Date.UTC(2026, 9, 10, 3, 0, 30);
 
 const DAY = 24 * 60 * 60_000;
 
+// croner arms its timer for at most 30 s, so a day of fake time runs some 2,880 timers. that takes over a second here
+// and can pass vitest's 5 s default on a slow ci runner
+const LONG = { timeout: 30_000 };
+
 const advanceTo = (at: number) => vi.advanceTimersByTimeAsync(at - Date.now());
 
 const down = () =>
@@ -68,7 +72,7 @@ const setup = (missing: ReadonlyArray<SyncResource> = []) => {
 };
 
 describe("schedules", () => {
-  it("runs the daily reconcile at 03:30 utc and not at start", async () => {
+  it("runs the daily reconcile at 03:30 utc and not at start", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, reconciles } = setup();
     await createScheduler(deps).start();
@@ -83,7 +87,7 @@ describe("schedules", () => {
     expect(reconciles()).toHaveLength(4);
   });
 
-  it("runs the id diff on sunday at 04:00 utc", async () => {
+  it("runs the id diff on sunday at 04:00 utc", LONG, async () => {
     vi.useFakeTimers({ now: SATURDAY_0300 });
     const { deps, reconciles } = setup();
     await createScheduler(deps).start();
@@ -97,7 +101,7 @@ describe("schedules", () => {
     ]);
   });
 
-  it("probes at the top of every hour", async () => {
+  it("probes at the top of every hour", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, probes } = setup();
     await createScheduler(deps).start();
