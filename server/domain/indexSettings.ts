@@ -6,8 +6,7 @@ export type IndexingMode = z.infer<typeof IndexingMode>;
 // product level documents are not built yet, the mode stays in the type for when they are
 export const isIndexingModeAvailable = (mode: IndexingMode): boolean => mode === "VARIANT";
 
-export const UNAVAILABLE_INDEXING_MODE =
-  'product level indexing is not available yet, set indexingMode to "VARIANT" or leave it out';
+export const UNAVAILABLE_INDEXING_MODE = "product level indexing is not available yet";
 
 export const MarketsSettings = z.object({
   enabled: z.boolean(),
@@ -45,6 +44,3 @@ export const defaultIndexSettings: IndexSettings = {
   markets: { enabled: false, rows: [] },
   b2b: false,
 };
-
-export const IndexSettingsSeed = IndexSettings.partial();
-export type IndexSettingsSeed = z.infer<typeof IndexSettingsSeed>;

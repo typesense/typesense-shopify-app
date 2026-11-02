@@ -34,9 +34,9 @@ const withExample = (patch: (value: Record<string, unknown>) => void) => {
   return JSON.stringify(value);
 };
 
-const withMode = (indexingMode: string) =>
+const withIndexing = (indexing: Record<string, unknown>) =>
   withExample((value) => {
-    value.settings = { indexing: { indexingMode } };
+    value.settings = { indexing };
   });
 
 const withImport = (value: unknown) =>
@@ -92,6 +92,7 @@ describe("tool config", () => {
     if (!result.isOk()) return;
     expect(result.value.seeds.indexing).toEqual({});
     expect(result.value.cleanupOnUninstall).toBe(true);
+    expect(result.value.connectionTimeoutSeconds).toBe(10);
     expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
     expect(result.value.bulk).toEqual({ pollSeconds: 60 });
     expect(result.value.refetch).toEqual({ idsPerRequest: 50, quietSeconds: 5, maxWaitSeconds: 30 });
@@ -171,15 +172,13 @@ describe("tool config", () => {
     const message = await failureMessage(
       withExample((value) => {
         value.typesense = { nodes: [{ host: "localhost", port: 8108, protocol: "http", hots: "x" }] };
-        value.settings = { indexing: { namedTag: true, markets: { enabled: false, rows: [], extra: 1 } }, search: {} };
+        value.settings = { indexing: { namedTag: true }, search: {} };
       }),
     );
     expect(message).toContain("typesense.nodes.0: ");
     expect(message).toContain("hots");
     expect(message).toContain("settings.indexing: ");
     expect(message).toContain("namedTag");
-    expect(message).toContain("settings.indexing.markets: ");
-    expect(message).toContain("extra");
     expect(message).toContain('settings: Unrecognized key: "search"');
   });
 
@@ -228,13 +227,20 @@ describe("tool config", () => {
     );
   });
 
-  it("rejects product level indexing at start-up", async () => {
-    const message = await failureMessage(withMode("PRODUCT"));
-    expect(message).toContain("invalid config file");
-    expect(message).toContain("settings.indexing.indexingMode");
-    expect(message).toContain("not available yet");
-    const variant = await load(withMode("VARIANT"));
-    expect(variant.isOk() && variant.value.seeds.indexing.indexingMode).toBe("VARIANT");
+  it("accepts only the indexing settings this release reads", async () => {
+    const read = await load(withIndexing({ collections: false, namedTags: true, ignoreTags: ["hide"] }));
+    expect(read.isOk() && read.value.seeds.indexing).toEqual({
+      collections: false,
+      namedTags: true,
+      ignoreTags: ["hide"],
+    });
+    const message = await failureMessage(
+      withIndexing({ indexingMode: "VARIANT", orderCountWindowDays: 90, articles: true, markets: {} }),
+    );
+    expect(message).toContain("settings.indexing: ");
+    for (const key of ["indexingMode", "orderCountWindowDays", "articles", "markets"]) {
+      expect(message).toContain(key);
+    }
   });
 
   it("rejects invalid json and missing files", async () => {

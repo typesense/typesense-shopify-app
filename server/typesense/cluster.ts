@@ -1,6 +1,6 @@
 import { Result } from "better-result";
 import { Client } from "typesense";
-import type { Node } from "../domain/connection";
+import { CONNECTION_TIMEOUT_SECONDS, type Node } from "../domain/connection";
 import type { Redacted } from "../lib/redacted";
 import { TypesenseRequestError } from "./errors";
 import type { Labelled, LabelledClient, Operation } from "./operations";
@@ -62,7 +62,7 @@ export const createCluster = (config: ClusterConfig): TypesenseCluster => {
     nodes: config.nodes.map(clientNode),
     ...(config.nearestNode !== null ? { nearestNode: clientNode(config.nearestNode) } : {}),
     apiKey: config.apiKey.value(),
-    connectionTimeoutSeconds: config.connectionTimeoutSeconds ?? 10,
+    connectionTimeoutSeconds: config.connectionTimeoutSeconds ?? CONNECTION_TIMEOUT_SECONDS,
     numRetries: config.numRetries ?? 3,
     retryIntervalSeconds: 1,
     logLevel: "silent",

@@ -5,14 +5,16 @@ export const Protocol = z.enum(["http", "https"]);
 export type Protocol = z.infer<typeof Protocol>;
 
 export const Node = z.object({
-  host: z.string().min(1),
-  port: z.int().min(1).max(65535),
-  protocol: Protocol,
-  path: z.string().optional(),
+  host: z.string().min(1).meta({ description: "Host name or IP address." }),
+  port: z.int().min(1).max(65535).meta({ description: "Port." }),
+  protocol: Protocol.meta({ description: "Protocol." }),
+  path: z.string().optional().meta({ description: "Path prefix, for a cluster behind a reverse proxy." }),
 });
 export type Node = z.infer<typeof Node>;
 
 export const Nodes = z.array(Node).nonempty();
+
+export const CONNECTION_TIMEOUT_SECONDS = 10;
 export type Nodes = z.infer<typeof Nodes>;
 
 export const ConnectionKind = z.enum(["SELF_HOSTED", "MERCHANT_CLOUD", "MANAGED"]);

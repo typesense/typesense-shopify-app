@@ -1,15 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { Result } from "better-result";
 import { z } from "zod";
-import { isLoopbackHost, isPrivateHost, Namespace, Node } from "../domain/connection";
+import { CONNECTION_TIMEOUT_SECONDS, isLoopbackHost, isPrivateHost, Namespace, Node } from "../domain/connection";
 import { SHOP_DOMAIN_PATTERN } from "../domain/ids";
-import {
-  IndexSettings,
-  type IndexSettingsSeed,
-  isIndexingModeAvailable,
-  MarketsSettings,
-  UNAVAILABLE_INDEXING_MODE,
-} from "../domain/indexSettings";
+import { defaultIndexSettings } from "../domain/indexSettings";
 import { decode, decodeJson } from "../lib/decode";
 import { LogLevel } from "../lib/log";
 import { Redacted } from "../lib/redacted";
@@ -17,8 +11,9 @@ import { ToolConfigError } from "./errors";
 
 export const DEFAULT_CONFIG_PATH = "./typesense-shopify.json";
 
-// every object in the file is strict, so a misspelt key is named instead of ignored
-const FileNode = z.strictObject(Node.shape);
+// every object in the file is strict, so a misspelt key is named instead of ignored. the descriptions are the
+// configuration reference, which pnpm docs:config writes
+const FileNode = z.strictObject(Node.shape).meta({ id: "node" });
 
 // the admin key travels with every request, plain http is only allowed inside a private network
 const requireHttps = (node: Node, path: ReadonlyArray<PropertyKey>, ctx: z.RefinementCtx) => {
@@ -44,8 +39,11 @@ const requireBrowserReachable =
   };
 
 const StorefrontFile = z.strictObject({
-  nodes: z.array(FileNode).nonempty(),
-  nearest_node: FileNode.optional(),
+  nodes: z.array(FileNode).nonempty().meta({
+    description:
+      "The nodes shoppers' browsers search. Each must use https, or a loopback host for development, since the storefront's https pages call them.",
+  }),
+  nearest_node: FileNode.optional().meta({ description: "The node browsers try before the others." }),
 });
 
 // without a storefront section the storefront gets the nodes the server uses
@@ -54,55 +52,114 @@ const storefrontNodes = (file: {
   readonly storefront?: z.output<typeof StorefrontFile>;
 }): z.output<typeof StorefrontFile> => file.storefront ?? file.typesense;
 
-const IndexingSeed = z
-  .strictObject({
-    ...IndexSettings.partial().shape,
-    markets: z.strictObject(MarketsSettings.shape).optional(),
-  })
-  .superRefine((seed, ctx) => {
-    if (seed.indexingMode !== undefined && !isIndexingModeAvailable(seed.indexingMode)) {
-      ctx.addIssue({ code: "custom", path: ["indexingMode"], message: UNAVAILABLE_INDEXING_MODE });
-    }
-  });
+// only the settings this release reads, so no key is accepted and ignored. a release adds a key with its reader
+const IndexingSeed = z.strictObject({
+  collections: z.boolean().default(defaultIndexSettings.collections).meta({
+    description: "Index collections and each product's collections, for the autocomplete's collection results.",
+  }),
+  namedTags: z.boolean().default(defaultIndexSettings.namedTags).meta({
+    description: "Index tags written `name:value` as filterable `named_tags.<name>` fields.",
+  }),
+  ignoreTags: z
+    .array(z.string())
+    .default([...defaultIndexSettings.ignoreTags])
+    .meta({ description: "Products with any of these tags are left out of search." }),
+});
 
 const ImportFile = z.strictObject({
-  documents_per_request: z.int().positive().default(1000),
-  timeout_seconds: z.number().positive().default(3600),
-  retry_seconds: z.number().nonnegative().default(300),
+  documents_per_request: z
+    .int()
+    .positive()
+    .default(1000)
+    .meta({ description: "Documents sent in one import request." }),
+  timeout_seconds: z.number().positive().default(3600).meta({ description: "How long one import request may take." }),
+  retry_seconds: z.number().nonnegative().default(300).meta({
+    description:
+      "After the client's own retries a second apart, an import request that fails with a 502, 503 or 504 or loses its connection is retried after a random 10 to 60 seconds, and no such retry starts later than this after the first try. 0 turns these later retries off.",
+  }),
 });
 
 const BulkFile = z.strictObject({
-  poll_seconds: z.number().positive().default(60),
+  poll_seconds: z
+    .number()
+    .positive()
+    .default(60)
+    .meta({ description: "How often a running bulk export is checked. Shopify names no interval." }),
 });
 
 // shopify takes at most 250 ids in one argument
 const RefetchFile = z.strictObject({
-  ids_per_request: z.int().positive().max(250).default(50),
-  quiet_seconds: z.number().positive().default(5),
-  max_wait_seconds: z.number().positive().default(30),
+  ids_per_request: z
+    .int()
+    .positive()
+    .max(250)
+    .default(50)
+    .meta({ description: "Ids in one Admin API request that reads records by id, for refetches and reconciles." }),
+  quiet_seconds: z
+    .number()
+    .positive()
+    .default(5)
+    .meta({ description: "Changed records are read again this long after the last change reported." }),
+  max_wait_seconds: z.number().positive().default(30).meta({
+    description: "Or this long after the first, so a steady stream of changes is still read.",
+  }),
 });
 
 export const ToolConfigFile = z
   .strictObject({
-    shop: z.string().regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" }),
-    shopify: z.strictObject({ bulk: BulkFile.prefault({}), refetch: RefetchFile.prefault({}) }).prefault({}),
+    shop: z
+      .string()
+      .regex(SHOP_DOMAIN_PATTERN, { message: "Expected a *.myshopify.com domain" })
+      .meta({ description: "The store's `*.myshopify.com` domain." }),
+    shopify: z
+      .strictObject({
+        bulk: BulkFile.prefault({}).meta({ description: "Bulk exports, which full reindexes read." }),
+        refetch: RefetchFile.prefault({}).meta({
+          description: "How the products, collections and inventory that webhooks report as changed are read again.",
+        }),
+      })
+      .prefault({})
+      .meta({ description: "Shopify Admin API settings." }),
     typesense: z
       .strictObject({
-        nodes: z.array(FileNode).nonempty(),
-        nearest_node: FileNode.optional(),
-        connection_timeout_seconds: z.number().positive().optional(),
-        import: ImportFile.prefault({}),
+        nodes: z.array(FileNode).nonempty().meta({
+          description:
+            "The cluster's nodes. Each must use https unless its host is local or on a private network, since the admin key goes with every request. Shoppers' browsers search these nodes too, so a private http node needs `storefront` set.",
+        }),
+        nearest_node: FileNode.optional().meta({
+          description: "The node tried before the others, such as a Typesense Cloud search delivery network address.",
+        }),
+        connection_timeout_seconds: z.number().positive().default(CONNECTION_TIMEOUT_SECONDS).meta({
+          description:
+            "How long one attempt at a request to Typesense may take, other than an import. A request that meets a server error or loses its connection is tried again, so it can take longer.",
+        }),
+        import: ImportFile.prefault({}).meta({
+          description: "Import requests, which full reindexes, refetches and reconciles send.",
+        }),
       })
       .superRefine((typesense, ctx) => {
         typesense.nodes.forEach((node, i) => requireHttps(node, ["nodes", i], ctx));
         if (typesense.nearest_node !== undefined) {
           requireHttps(typesense.nearest_node, ["nearest_node"], ctx);
         }
-      }),
-    storefront: StorefrontFile.optional(),
-    namespace: Namespace.optional(),
-    settings: z.strictObject({ indexing: IndexingSeed.optional() }).optional(),
-    cleanup_on_uninstall: z.boolean().optional(),
+      })
+      .meta({ description: "The cluster the tool writes to." }),
+    storefront: StorefrontFile.optional().meta({
+      description:
+        "Where shoppers' browsers search, when they cannot reach `typesense.nodes`, such as a cluster on a private network. Defaults to `typesense`.",
+    }),
+    namespace: Namespace.optional().meta({
+      description:
+        "Prefix of the collections and aliases the tool creates, which also bounds what its search key can read: a lowercase letter, then up to 23 lowercase letters or digits. Defaults to `s` and the shop's numeric id.",
+    }),
+    settings: z
+      .strictObject({ indexing: IndexingSeed.optional().meta({ description: "What is indexed." }) })
+      .optional()
+      .meta({ description: "The settings the tool runs with." }),
+    cleanup_on_uninstall: z.boolean().default(true).meta({
+      description:
+        "Delete the store's collections, aliases and search key from the cluster when the app is uninstalled.",
+    }),
   })
   .superRefine((file, ctx) => {
     const section = file.storefront !== undefined ? "storefront" : "typesense";
@@ -117,13 +174,15 @@ export type ToolConfigFile = z.infer<typeof ToolConfigFile>;
 
 const required = z.string({ error: "required" }).min(1, { error: "required" });
 
-const Env = z.object({
-  CONFIG_PATH: z.string().min(1).default(DEFAULT_CONFIG_PATH),
-  SHOPIFY_API_KEY: required,
-  SHOPIFY_API_SECRET: required,
-  SHOPIFY_APP_URL: z.url({ error: "required, the public url of the tool" }),
-  TYPESENSE_ADMIN_API_KEY: required,
-  LOG_LEVEL: LogLevel.default("info"),
+export const Env = z.object({
+  CONFIG_PATH: z.string().min(1).default(DEFAULT_CONFIG_PATH).meta({ description: "Path of the config file." }),
+  SHOPIFY_API_KEY: required.meta({ description: "Client id of the Shopify app." }),
+  SHOPIFY_API_SECRET: required.meta({ description: "Client secret of the Shopify app." }),
+  SHOPIFY_APP_URL: z
+    .url({ error: "required, the public url of the tool" })
+    .meta({ description: "The tool's public URL, as in the app's `application_url`." }),
+  TYPESENSE_ADMIN_API_KEY: required.meta({ description: "An admin API key for the cluster." }),
+  LOG_LEVEL: LogLevel.default("info").meta({ description: "The lowest level written to the log." }),
 });
 
 export interface ToolConfig {
@@ -141,7 +200,7 @@ export interface ToolConfig {
   readonly bulk: { readonly pollSeconds: number };
   readonly refetch: { readonly idsPerRequest: number; readonly quietSeconds: number; readonly maxWaitSeconds: number };
   readonly namespace: Namespace | undefined;
-  readonly seeds: { readonly indexing: IndexSettingsSeed };
+  readonly seeds: { readonly indexing: Partial<z.output<typeof IndexingSeed>> };
   readonly cleanupOnUninstall: boolean;
   readonly logLevel: LogLevel;
   readonly appUrl: string;
@@ -190,7 +249,7 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
   },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
-  cleanupOnUninstall: file.cleanup_on_uninstall ?? true,
+  cleanupOnUninstall: file.cleanup_on_uninstall,
   logLevel: vars.LOG_LEVEL,
   appUrl: vars.SHOPIFY_APP_URL,
   shopifyApiKey: vars.SHOPIFY_API_KEY,

@@ -7,6 +7,7 @@
     "dev": "shopify app dev",
     "build": "react-router build",
     "build:storefront": "tsx scripts/storefront-build.ts && tsx scripts/storefront-size.ts",
+    "docs:config": "tsx scripts/config-reference.ts",
     "dev:storefront": "tsx scripts/storefront-build.ts --watch",
     "start": "react-router-serve ./build/server/index.js",
     "test": "vitest run --project unit --project storefront",
