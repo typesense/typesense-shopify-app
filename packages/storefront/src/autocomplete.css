@@ -1,13 +1,17 @@
-/* sizes in em follow the theme's input, colors derive from its text, and the script sets the background it shows */
+/* sizes in em follow the theme's input, colors derive from its text, and the script sets the background it shows. the
+   script places it under the input, over the browser's centred popover, and without popovers it stacks as high as a
+   page can */
 .ts-autocomplete {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 10;
+  position: fixed;
+  inset: auto;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
   max-height: 70vh;
   overflow-y: auto;
   text-align: left;
+  color: inherit;
   background: Canvas;
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 0 0 0.25em 0.25em;

@@ -1,5 +1,5 @@
 import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify/storefront-config";
-import { backgroundOf, el } from "./dom";
+import { backgroundOf, el, parentOf } from "./dom";
 import { highlightParts, sizedImage, withTerms } from "./format";
 import type { Page } from "./page";
 import { productImage, productPrice, productUrl } from "./product";
@@ -9,6 +9,9 @@ export const DEBOUNCE_MS = 200;
 
 // css pixels of a product image, requested at twice the size for dense screens
 const IMAGE_SIZE = 60;
+
+// a theme's drawer animates in and out well within this. an input hidden for longer is put away, and its list closes
+const HIDDEN_MS = 1000;
 
 export type Search = (q: string, signal: AbortSignal) => Promise<SearchOutcome>;
 
@@ -41,23 +44,12 @@ const searchUrl = (input: HTMLInputElement, rootUrl: string): string => {
   return `${form.action}?${params}`;
 };
 
-// a container that clips, such as a search modal, keeps the list inside it and the list scrolls
-const roomBelow = (listbox: HTMLElement): string => {
-  for (let node = listbox.parentElement; node !== null && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") {
-      const room = node.getBoundingClientRect().bottom - listbox.getBoundingClientRect().top;
-      return `min(70vh, ${Math.max(room, 0)}px)`;
-    }
-  }
-  return "";
-};
-
 // hidden the ways themes hide a panel between openings
 const shown = (element: Element): boolean => {
   if (getComputedStyle(element).visibility === "hidden") {
     return false;
   }
-  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+  for (let node: Element | null = element; node !== null; node = parentOf(node)) {
     const style = getComputedStyle(node);
     if (style.display === "none" || style.opacity === "0") {
       return false;
@@ -128,9 +120,6 @@ export const attachAutocomplete = (
   const id = `ts-autocomplete-${++instances}`;
   const listbox = el("div", { id, class: "ts-autocomplete", role: "listbox", "aria-label": strings.label });
   listbox.hidden = true;
-  if (getComputedStyle(host).position === "static") {
-    host.style.position = "relative";
-  }
   host.append(listbox);
 
   input.setAttribute("role", "combobox");
@@ -145,6 +134,12 @@ export const attachAutocomplete = (
   let request: AbortController | undefined;
   let options: ReadonlyArray<HTMLAnchorElement> = [];
   let active = -1;
+  // older safari has no popovers, which horizon ships a polyfill for. there the list stays fixed under the input,
+  // which a container's overflow does not clip unless the container transforms
+  const topLayer = typeof listbox.showPopover === "function";
+  let popped = false;
+  let frame = 0;
+  let hiddenSince = Number.NaN;
 
   const activate = (index: number): void => {
     options[active]?.setAttribute("aria-selected", "false");
@@ -159,30 +154,81 @@ export const attachAutocomplete = (
     option.scrollIntoView({ block: "nearest" });
   };
 
+  const unpop = (): void => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    hiddenSince = Number.NaN;
+    if (popped && listbox.hasAttribute("popover")) {
+      listbox.hidePopover();
+    }
+    popped = false;
+  };
+
+  // nothing the theme does to the input's containers hides the top layer. the list hides while the input does, as when
+  // a drawer fades
+  const position = (): void => {
+    const visible = shown(input);
+    if (!visible) {
+      activate(-1);
+    }
+    listbox.style.visibility = visible ? "" : "hidden";
+    const { bottom, left, width } = host.getBoundingClientRect();
+    listbox.style.top = `${bottom}px`;
+    listbox.style.left = `${left}px`;
+    listbox.style.width = `${width}px`;
+    listbox.style.maxHeight = `min(70vh, ${Math.max(window.innerHeight - bottom, 0)}px)`;
+    // outside the top layer a container that transforms holds the fixed list, which lands off by where it sits
+    if (!topLayer) {
+      const placed = listbox.getBoundingClientRect();
+      listbox.style.top = `${2 * bottom - placed.top}px`;
+      listbox.style.left = `${2 * left - placed.left}px`;
+    }
+  };
+
   const close = (): void => {
     activate(-1);
+    unpop();
     listbox.hidden = true;
     themePanel?.classList.remove("ts-autocomplete-replaced");
     input.setAttribute("aria-expanded", "false");
   };
 
-  // in the theme's own suggestions panel when it is on the page, which keeps the theme's layout. otherwise under the
-  // input, inside a container that clips it
+  // in the theme's own suggestions panel when it is on the page, which keeps the theme's layout. otherwise in the top
+  // layer under the input, where no container of the theme clips it, such as a drawer in a shadow root. it stays in
+  // the input's container, and a modal dialog around it leaves it usable
   const place = (): void => {
     const panelParent = themePanel?.parentElement;
     if (themePanel !== null && panelParent !== null && panelParent !== undefined && shown(panelParent)) {
+      unpop();
+      listbox.removeAttribute("popover");
       if (listbox.nextElementSibling !== themePanel) {
         themePanel.before(listbox);
       }
       listbox.classList.add("ts-autocomplete--inline");
       themePanel.classList.add("ts-autocomplete-replaced");
-      listbox.style.maxHeight = "";
+      for (const property of ["top", "left", "width", "maxHeight", "visibility"] as const) {
+        listbox.style[property] = "";
+      }
     } else {
+      themePanel?.classList.remove("ts-autocomplete-replaced");
       if (listbox.parentElement !== host) {
+        unpop();
         host.append(listbox);
       }
       listbox.classList.remove("ts-autocomplete--inline");
-      listbox.style.maxHeight = roomBelow(listbox);
+      if (topLayer) {
+        listbox.setAttribute("popover", "manual");
+      }
+      if (!popped) {
+        if (topLayer) {
+          listbox.showPopover();
+        }
+        popped = true;
+      }
+      position();
+      if (frame === 0) {
+        frame = requestAnimationFrame(follow);
+      }
     }
     // the see all row stays in view over the rows it covers
     const background = backgroundOf(listbox.parentElement);
@@ -194,6 +240,21 @@ export const attachAutocomplete = (
     clearTimeout(timer);
     request?.abort();
     request = undefined;
+  };
+
+  // while open the list follows the input whatever moves it, the page scrolling, a container in a shadow root whose
+  // scroll events never leave it, or the theme's drawer sliding in. it closes once the theme takes the input out of
+  // the page
+  const follow = (time: number): void => {
+    frame = 0;
+    position();
+    hiddenSince = listbox.style.visibility === "hidden" ? (Number.isNaN(hiddenSince) ? time : hiddenSince) : Number.NaN;
+    if (!input.isConnected || time - hiddenSince > HIDDEN_MS) {
+      cancel();
+      close();
+      return;
+    }
+    frame = requestAnimationFrame(follow);
   };
 
   const collectionUrl = (collection: StorefrontCollection): string =>
@@ -300,6 +361,11 @@ export const attachAutocomplete = (
         return;
       }
       request = undefined;
+      // the theme rendered its search again while the request ran
+      if (!input.isConnected) {
+        close();
+        return;
+      }
       if (outcome.ok) {
         render(q, outcome.results);
         return;
@@ -346,7 +412,7 @@ export const attachAutocomplete = (
       closing = filled;
       return filled;
     }
-    if (listbox.hidden) {
+    if (listbox.hidden || listbox.style.visibility === "hidden") {
       return false;
     }
     switch (event.key) {
@@ -383,6 +449,15 @@ export const attachAutocomplete = (
 
   owners.set(input, { input: onInput, keydown: onKeydown, keyup: onKeyup });
   listen();
+
+  // the browser closes a popover the theme takes out of the page or moves, and the list closes with it. a close of
+  // ours has already cleared the flag, and the browser merges a close and a reopen into one event that ends open
+  listbox.addEventListener("toggle", (event) => {
+    if ("newState" in event && event.newState === "closed" && popped) {
+      popped = false;
+      close();
+    }
+  });
 
   input.addEventListener("blur", () => {
     cancel();

@@ -5,8 +5,25 @@ import type { Page } from "../../packages/storefront/src/page";
 import { SearchFailed, type Results, type SearchOutcome } from "../../packages/storefront/src/search";
 import { testConfig, testPage } from "./support";
 
+// jsdom has no popovers. an open one is marked for the tests to see
+const OPEN = "data-test-popover-open";
+
+// as a browser does, a popover out of the page can't open
+function showPopover(this: HTMLElement): void {
+  if (!this.isConnected) {
+    throw new DOMException("the popover is not in the page", "InvalidStateError");
+  }
+  this.setAttribute(OPEN, "");
+}
+
+function hidePopover(this: HTMLElement): void {
+  this.removeAttribute(OPEN);
+}
+
 beforeAll(() => {
   Element.prototype.scrollIntoView = () => undefined;
+  HTMLElement.prototype.showPopover = showPopover;
+  HTMLElement.prototype.hidePopover = hidePopover;
 });
 
 // a theme reacts to the input on the input itself, on an ancestor or on the document, as dawn and horizon do
@@ -123,7 +140,9 @@ const mount = ({
 };
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame"],
+  });
 });
 
 afterEach(() => {
@@ -546,16 +565,190 @@ describe("accessibility and keys", () => {
     document.body.style.removeProperty("background-color");
   });
 
-  it("fits the list inside a container that clips it", async () => {
+  it("takes the background the theme shows around the input inside a shadow root", async () => {
+    const { input, open, listbox } = mount();
+    const field = input.parentElement;
+    const theme = document.createElement("div");
+    field?.before(theme);
+    const content = document.createElement("div");
+    content.style.backgroundColor = "rgb(4, 5, 6)";
+    content.append(document.createElement("slot"));
+    theme.attachShadow({ mode: "open" }).append(content);
+    if (field !== null) {
+      theme.append(field);
+    }
+    await open();
+    expect(listbox.style.backgroundColor).toBe("rgb(4, 5, 6)");
+  });
+
+  it("shows its own list in the top layer, under the input's container and as wide", async () => {
+    const { input, open, listbox } = mount();
+    vi.spyOn(input.parentElement ?? input, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 100, 600, 40));
+    await open();
+    expect(listbox.getAttribute("popover")).toBe("manual");
+    expect(listbox.hasAttribute(OPEN)).toBe(true);
+    expect([listbox.style.top, listbox.style.left, listbox.style.width]).toEqual(["140px", "20px", "600px"]);
+    expect(listbox.style.maxHeight).toBe(`min(70vh, ${window.innerHeight - 140}px)`);
+  });
+
+  it("keeps its list fixed under the input in a browser without popovers", async () => {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    try {
+      const { input, open, listbox } = mount();
+      const rect = vi.spyOn(input.parentElement ?? input, "getBoundingClientRect");
+      rect.mockReturnValue(new DOMRect(20, 100, 600, 40));
+      vi.spyOn(listbox, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(Number.parseFloat(listbox.style.left), Number.parseFloat(listbox.style.top), 600, 300),
+      );
+      await open();
+      expect(listbox.hidden).toBe(false);
+      expect(listbox.hasAttribute("popover")).toBe(false);
+      expect(listbox.style.top).toBe("140px");
+      rect.mockReturnValue(new DOMRect(20, 60, 600, 40));
+      vi.advanceTimersToNextFrame();
+      expect(listbox.style.top).toBe("100px");
+    } finally {
+      HTMLElement.prototype.showPopover = showPopover;
+    }
+  });
+
+  it("makes up for a container that transforms, in a browser without popovers", async () => {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    try {
+      const { input, open, listbox } = mount();
+      vi.spyOn(input.parentElement ?? input, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 100, 600, 40));
+      vi.spyOn(listbox, "getBoundingClientRect").mockImplementation(
+        () =>
+          new DOMRect(Number.parseFloat(listbox.style.left) + 5, Number.parseFloat(listbox.style.top) + 67, 600, 300),
+      );
+      await open();
+      expect([listbox.style.top, listbox.style.left]).toEqual(["73px", "15px"]);
+    } finally {
+      HTMLElement.prototype.showPopover = showPopover;
+    }
+  });
+
+  it("follows the input while it is open, whatever moves it", async () => {
+    const { input, open, listbox } = mount();
+    const rect = vi.spyOn(input.parentElement ?? input, "getBoundingClientRect");
+    rect.mockReturnValue(new DOMRect(20, 100, 600, 40));
+    await open();
+    rect.mockReturnValue(new DOMRect(20, 60, 600, 40));
+    vi.advanceTimersToNextFrame();
+    expect(listbox.style.top).toBe("100px");
+  });
+
+  it("stops following the input once it closes", async () => {
+    const { input, open, type } = mount();
+    const rect = vi.spyOn(input.parentElement ?? input, "getBoundingClientRect");
+    await open();
+    await type("");
+    const calls = rect.mock.calls.length;
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersToNextFrame();
+    expect(rect.mock.calls.length).toBe(calls);
+  });
+
+  it.each([
+    ["hides", "display: none"],
+    ["fades", "opacity: 0"],
+  ])("hides its list while the theme %s the input, and shows it again after", async (_, style) => {
     const { open, listbox } = mount();
     await open();
-    expect(listbox.style.maxHeight).toBe("");
-    const modal = document.querySelector<HTMLElement>(".theme-search");
-    modal?.style.setProperty("overflow-y", "hidden");
-    vi.spyOn(modal ?? listbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 400));
-    vi.spyOn(listbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 50, 600, 900));
+    const container = document.querySelector(".theme-search");
+    container?.setAttribute("style", style);
+    vi.advanceTimersToNextFrame();
+    expect(listbox.style.visibility).toBe("hidden");
+    expect(listbox.hasAttribute(OPEN)).toBe(true);
+    container?.removeAttribute("style");
+    vi.advanceTimersToNextFrame();
+    expect(listbox.style.visibility).toBe("");
+  });
+
+  it("leaves the keys to the theme while its list is hidden with the input", async () => {
+    const { open, key, options, listbox } = mount();
+    await open();
+    key("ArrowDown");
+    document.querySelector(".theme-search")?.setAttribute("style", "opacity: 0");
+    vi.advanceTimersToNextFrame();
+    expect(listbox.style.visibility).toBe("hidden");
+    expect(options().some((option) => option.getAttribute("aria-selected") === "true")).toBe(false);
+    expect(key("ArrowDown").defaultPrevented).toBe(false);
+    expect(key("Enter").defaultPrevented).toBe(false);
+  });
+
+  it("closes once the input stays hidden longer than a theme's animation", async () => {
+    const { input, open, listbox } = mount();
+    await open();
+    document.querySelector(".theme-search")?.setAttribute("style", "opacity: 0");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listbox.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("shows its list at once when it opens again after the input was hidden", async () => {
+    const { open, type, listbox } = mount();
+    await open();
+    const container = document.querySelector(".theme-search");
+    container?.setAttribute("style", "opacity: 0");
+    vi.advanceTimersToNextFrame();
+    await type("");
+    container?.removeAttribute("style");
     await open("jacket");
-    expect(listbox.style.maxHeight).toBe("min(70vh, 350px)");
+    expect(listbox.style.visibility).toBe("");
+  });
+
+  it("closes when the theme takes the input out of the page", async () => {
+    const { input, open, listbox } = mount();
+    await open();
+    document.querySelector(".theme-search")?.remove();
+    vi.advanceTimersToNextFrame();
+    expect(listbox.hidden).toBe(true);
+    expect(listbox.hasAttribute(OPEN)).toBe(false);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes with the browser's own close, and opens again after", async () => {
+    const { input, open, key, options, listbox } = mount();
+    await open();
+    listbox.removeAttribute(OPEN);
+    listbox.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" }));
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(key("ArrowDown").defaultPrevented).toBe(false);
+    expect(options().some((option) => option.getAttribute("aria-selected") === "true")).toBe(false);
+    await open("jacket");
+    expect(listbox.hasAttribute(OPEN)).toBe(true);
+  });
+
+  it("stays open in the theme's panel through the close event of leaving the top layer", async () => {
+    const { open, listbox } = mount({ panel: "hidden" });
+    await open();
+    document.querySelector<HTMLElement>(".theme-panel")?.style.removeProperty("display");
+    await open("jacket");
+    expect(listbox.classList.contains("ts-autocomplete--inline")).toBe(true);
+    listbox.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" }));
+    expect(listbox.hidden).toBe(false);
+  });
+
+  it("drops a result that arrives after the theme rendered its search again", async () => {
+    const { type, pending, listbox } = mount();
+    await type("jack");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    document.querySelector(".theme-search")?.remove();
+    await pending.at(-1)?.answer(ok());
+    expect(listbox.hidden).toBe(true);
+    expect(listbox.hasAttribute(OPEN)).toBe(false);
+  });
+
+  it("takes its own list out of the top layer when it closes", async () => {
+    const { open, type, listbox } = mount();
+    await open();
+    await type("");
+    expect(listbox.hasAttribute(OPEN)).toBe(false);
+    expect(listbox.hidden).toBe(true);
   });
 
   it("takes the place of the theme's own suggestions panel while it is open", async () => {
@@ -565,6 +758,7 @@ describe("accessibility and keys", () => {
     expect(listbox.nextElementSibling).toBe(themePanel);
     expect(listbox.classList.contains("ts-autocomplete--inline")).toBe(true);
     expect(themePanel?.classList.contains("ts-autocomplete-replaced")).toBe(true);
+    expect(listbox.hasAttribute("popover")).toBe(false);
     expect(listbox.style.maxHeight).toBe("");
     await type("");
     expect(themePanel?.classList.contains("ts-autocomplete-replaced")).toBe(false);
@@ -582,12 +776,12 @@ describe("accessibility and keys", () => {
     expect(document.getElementById("predictive-search-results")?.classList.contains("ts-autocomplete-replaced")).toBe(
       false,
     );
-    document.querySelector<HTMLElement>(".theme-search")?.style.setProperty("overflow-y", "hidden");
-    await open("jacket");
-    expect(listbox.style.maxHeight).not.toBe("");
+    expect(listbox.hasAttribute(OPEN)).toBe(true);
     document.querySelector<HTMLElement>(".theme-panel")?.style.removeProperty("display");
     await open("jackets");
     expect(listbox.classList.contains("ts-autocomplete--inline")).toBe(true);
+    expect(listbox.hasAttribute(OPEN)).toBe(false);
+    expect(listbox.hasAttribute("popover")).toBe(false);
     expect(listbox.style.maxHeight).toBe("");
   });
 
@@ -605,6 +799,23 @@ describe("accessibility and keys", () => {
     expect(document.getElementById("search-status")?.classList.contains("ts-autocomplete-replaced")).toBe(false);
   });
 
+  it("keeps its own list when a shadow root around the theme's panel hides it, as a closed drawer does", async () => {
+    const { input, open, listbox } = mount({ panel: "shown" });
+    const form = input.form;
+    const drawer = document.createElement("div");
+    form?.before(drawer);
+    const content = document.createElement("div");
+    content.style.display = "none";
+    content.append(document.createElement("slot"));
+    drawer.attachShadow({ mode: "open" }).append(content);
+    if (form !== null) {
+      drawer.append(form);
+    }
+    await open();
+    expect(listbox.parentElement).toBe(input.parentElement);
+    expect(listbox.classList.contains("ts-autocomplete--inline")).toBe(false);
+  });
+
   it.each([
     ["invisible", "visibility: hidden"],
     ["transparent", "opacity: 0"],
@@ -615,9 +826,9 @@ describe("accessibility and keys", () => {
     expect(listbox.parentElement).toBe(input.parentElement);
   });
 
-  it("positions the listbox under the input's own container", () => {
+  it("keeps the listbox in the input's own container and leaves the theme's styles alone", () => {
     const { input, listbox } = mount();
     expect(listbox.parentElement).toBe(input.parentElement);
-    expect(input.parentElement?.style.position).toBe("relative");
+    expect(input.parentElement?.getAttribute("style")).toBe(null);
   });
 });
