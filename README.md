@@ -62,9 +62,8 @@ In this order:
 
 1. **Release the app.** In your app config (`shopify.app.<name>.toml`, from `pnpm config:link`), set `application_url` and the auth `redirect_urls` to the URL the tool will be served at, over https. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension. If you ran `pnpm dev` against the store, the dev preview it left there overrides the release, webhook URLs and theme app extension included: remove it with `shopify app dev clean --store your-store.myshopify.com`. Theme settings made under the dev preview do not carry over to the release.
 2. **Start the container**, below. Until the app is installed its startup steps fail, since Shopify gives the tool no token yet, and it logs them.
-3. **Install the app** on the store. The install goes through the running container.
-4. **Restart the container.** The startup steps run on every start: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. A step that fails is logged and runs again at the next start. The status page, under the app in the Shopify admin, shows the builds.
-5. **Set up the theme**, below.
+3. **Install the app** on the store. The install goes through the running container, and Shopify then opens the app, whose first page load runs the startup steps again: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. The steps run on every start and again on the first admin page load after it. A step that fails is logged and runs again then, except the clean-up of builds cut short, which runs once per start. The status page, under the app in the Shopify admin, shows the builds.
+4. **Set up the theme**, below.
 
 ### The container
 

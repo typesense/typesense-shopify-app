@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger, type LogFields } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { type SyncResource, type TaskName, TaskPayloads } from "@server/tasks/contracts";
-import { TaskFailed } from "@server/tasks/errors";
+import { NotStarted, TaskFailed } from "@server/tasks/errors";
+import { ShopifyAuthError } from "@server/shopify/errors";
 import { createScheduler, type SchedulerDeps } from "@server/tasks/scheduler";
 import { TypesenseRequestError } from "@server/typesense/errors";
 
@@ -32,6 +33,24 @@ const unset = () => undefined;
 
 const publish = { name: "config.publish", payload: { reason: "startup" } };
 
+const shop = {
+  shopifyShopId: "1",
+  name: "Test shop",
+  currencyCode: "USD",
+  primaryLocale: "en",
+  appInstallationGid: "gid://shopify/AppInstallation/1",
+};
+
+const pass = [
+  "track",
+  "shop details",
+  "search key",
+  "submit config.publish",
+  "recover",
+  "run connection.probe",
+  "missing aliases",
+];
+
 const setup = (missing: ReadonlyArray<SyncResource> = []) => {
   const calls: Array<string> = [];
   const submitted: Array<{ name: TaskName; payload: unknown }> = [];
@@ -50,11 +69,21 @@ const setup = (missing: ReadonlyArray<SyncResource> = []) => {
         calls.push("recover");
         return Promise.resolve(Result.ok(0));
       },
+      track: async (work) => {
+        calls.push("track");
+        return Result.ok(await work());
+      },
     },
     keys: {
       parent: () => {
         calls.push("search key");
         return Promise.resolve(Result.ok({ id: 1, value: new Redacted("key") }));
+      },
+    },
+    shopDetails: {
+      refresh: () => {
+        calls.push("shop details");
+        return Promise.resolve(Result.ok(shop));
       },
     },
     fullReindex: {
@@ -138,18 +167,11 @@ describe("schedules", () => {
 });
 
 describe("startup", () => {
-  it("mints the search key, recovers, probes, then builds each missing alias", async () => {
+  it("reads the shop, mints the search key, recovers, probes, then builds each missing alias", async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, calls, submitted } = setup(["collections"]);
     await createScheduler(deps).start();
-    expect(calls).toEqual([
-      "search key",
-      "submit config.publish",
-      "recover",
-      "run connection.probe",
-      "missing aliases",
-      "submit sync.full-reindex",
-    ]);
+    expect(calls).toEqual([...pass, "submit sync.full-reindex"]);
     expect(submitted).toEqual([
       publish,
       { name: "sync.full-reindex", payload: { resource: "collections", reason: "startup" } },
@@ -161,6 +183,12 @@ describe("startup", () => {
     const { deps, submitted, logs } = setup(["products"]);
     const failing: SchedulerDeps = {
       ...deps,
+      shopDetails: {
+        refresh: () =>
+          Promise.resolve(
+            Result.err(new ShopifyAuthError({ status: 400, message: "not installed", tokenRejected: false })),
+          ),
+      },
       keys: { parent: () => Promise.resolve(Result.err(down())) },
       tasks: {
         ...deps.tasks,
@@ -170,6 +198,7 @@ describe("startup", () => {
     };
     await createScheduler(failing).start();
     expect(logs.filter((l) => l.msg === "startup step failed").map((l) => [l.level, l.step])).toEqual([
+      ["error", "shop details"],
       ["error", "search key"],
       ["error", "abandoned builds"],
       ["error", "probe"],
@@ -198,9 +227,87 @@ describe("startup", () => {
     };
     const scheduler = createScheduler(held);
     const started = scheduler.start();
+    await vi.waitFor(() => expect(calls).toContain("search key"));
     scheduler.stop();
     release();
     await started;
-    expect(calls).toEqual(["search key"]);
+    await scheduler.runStartupSteps();
+    expect(calls).toEqual(["track", "shop details", "search key", "track"]);
+  });
+
+  it("logs a step that throws, runs the next, and runs again after", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls, logs } = setup();
+    let throws = true;
+    const crashing: SchedulerDeps = {
+      ...deps,
+      shopDetails: {
+        refresh: () => {
+          calls.push("shop details");
+          if (throws) {
+            throws = false;
+            throw new Error("a bug");
+          }
+          return Promise.resolve(Result.ok(shop));
+        },
+      },
+    };
+    const scheduler = createScheduler(crashing);
+    await scheduler.start();
+    await scheduler.runStartupSteps();
+    expect(logs.filter((l) => l.msg === "startup step crashed").map((l) => l.step)).toEqual(["shop details"]);
+    expect(calls).toEqual([...pass, ...pass]);
+    scheduler.stop();
+  });
+
+  it("logs a run the tasks refuse and runs none of its steps", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls, logs } = setup();
+    const refusing: SchedulerDeps = {
+      ...deps,
+      tasks: {
+        ...deps.tasks,
+        track: () => Promise.resolve(Result.err(new NotStarted({ message: "the store's data is being removed" }))),
+      },
+    };
+    const scheduler = createScheduler(refusing);
+    await scheduler.start();
+    expect(calls).toEqual([]);
+    expect(logs.filter((l) => l.msg === "startup steps not started").map((l) => [l.level, l.reason])).toEqual([
+      ["info", "the store's data is being removed"],
+    ]);
+    scheduler.stop();
+  });
+
+  it("runs the steps again once the run in progress is done", async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls } = setup();
+    let release: () => void = unset;
+    let held = true;
+    const holding: SchedulerDeps = {
+      ...deps,
+      keys: {
+        parent: async () => {
+          calls.push("search key");
+          if (held) {
+            held = false;
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return Result.ok({ id: 1, value: new Redacted("key") });
+        },
+      },
+    };
+    const scheduler = createScheduler(holding);
+    const started = scheduler.start();
+    await vi.waitFor(() => expect(calls).toContain("search key"));
+    const again = scheduler.runStartupSteps();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["track", "shop details", "search key"]);
+    release();
+    await Promise.all([started, again]);
+    expect(calls).toEqual([...pass, ...pass]);
+    scheduler.stop();
   });
 });

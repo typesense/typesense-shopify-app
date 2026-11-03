@@ -18,7 +18,7 @@ import type { ClusterStatus } from "../typesense/clusterStatus";
 import type { TypesenseRequestError } from "../typesense/errors";
 import { classify, describeError } from "./classify";
 import { type RefetchResource, type SyncResource, type TaskName, type TaskPayload, TaskPayloads } from "./contracts";
-import { TaskFailed } from "./errors";
+import { NotStarted, TaskFailed } from "./errors";
 
 const RETRIES = 3;
 
@@ -33,6 +33,8 @@ export interface RunOptions {
 export interface Tasks {
   run<N extends TaskName>(name: N, payload: TaskPayload<N>, options?: RunOptions): Promise<Result<void, TaskFailed>>;
   submit<N extends TaskName>(name: N, payload: TaskPayload<N>): void;
+  // work outside the tasks, such as the startup steps. it is refused and waited for as a task is
+  track<A>(work: () => Promise<A>): Promise<Result<A, NotStarted>>;
   // runs once. a build waits for it, and the first build starts it when the boot has not
   recover(): Promise<Result<number, TypesenseRequestError | StateStoreError>>;
   // aborts every task and waits for them. nothing starts after
@@ -135,15 +137,14 @@ export const createTasks = ({
     }
   };
 
-  const run: Tasks["run"] = async (name, payload, { retry = true } = {}) => {
-    const taskLog = log.child({ task: name });
-    if (stopped || exclusive > 0) {
-      const reason = stopped ? "tasks are stopped" : "the store's data is being removed";
-      taskLog.info("task not started", { reason });
-      return Result.err(new TaskFailed({ task: name, message: `not started, ${reason}` }));
+  const refusal = (): string | null => {
+    if (stopped) {
+      return "tasks are stopped";
     }
-    const controller = new AbortController();
-    const done = execute(name, payload, controller.signal, retry, taskLog);
+    return exclusive > 0 ? "the store's data is being removed" : null;
+  };
+
+  const register = async <A>(controller: AbortController, done: Promise<A>): Promise<A> => {
     const entry: Running = { controller, done };
     running.add(entry);
     try {
@@ -151,6 +152,28 @@ export const createTasks = ({
     } finally {
       running.delete(entry);
     }
+  };
+
+  const run: Tasks["run"] = (name, payload, { retry = true } = {}) => {
+    const taskLog = log.child({ task: name });
+    const reason = refusal();
+    if (reason !== null) {
+      taskLog.info("task not started", { reason });
+      return Promise.resolve(Result.err(new TaskFailed({ task: name, message: `not started, ${reason}` })));
+    }
+    const controller = new AbortController();
+    return register(controller, execute(name, payload, controller.signal, retry, taskLog));
+  };
+
+  const track: Tasks["track"] = (work) => {
+    const reason = refusal();
+    if (reason !== null) {
+      return Promise.resolve(Result.err(new NotStarted({ message: reason })));
+    }
+    return register(
+      new AbortController(),
+      work().then((done) => Result.ok(done)),
+    );
   };
 
   const submit: Tasks["submit"] = (name, payload) => {
@@ -266,6 +289,7 @@ export const createTasks = ({
   return {
     run,
     submit,
+    track,
     recover,
     stop: async () => {
       stopped = true;

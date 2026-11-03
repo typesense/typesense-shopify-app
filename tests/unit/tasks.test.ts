@@ -383,6 +383,25 @@ describe("removing the store's data", () => {
     expect(refetched).toEqual([]);
   });
 
+  it("waits for tracked work before it removes the data, and refuses tracked work until it is done", async () => {
+    const { tasks, order } = removal();
+    const [hold, release] = held();
+    const steps = tasks.track(async () => {
+      await hold;
+      order.push("steps done");
+    });
+    const uninstall = tasks.run("lifecycle.uninstall", { shopifyShopId: SHOP_ID }, { retry: false });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const during = await tasks.track(() => Promise.resolve());
+    expect(during.isErr() && during.error.message).toBe("the store's data is being removed");
+    expect(order).toEqual([]);
+    release();
+    expect((await uninstall).isOk()).toBe(true);
+    expect((await steps).isOk()).toBe(true);
+    expect(order).toEqual(["steps done", "cleanup 770001"]);
+    expect((await tasks.track(() => Promise.resolve(3))).unwrap()).toBe(3);
+  });
+
   it("keeps the data on uninstall when the config says to, and removes it on redact once the app is gone", async () => {
     const { deps, tasks, cancel, cleanup } = removal(false);
     await tasks.run("lifecycle.uninstall", { shopifyShopId: SHOP_ID });
@@ -430,5 +449,26 @@ describe("removing the store's data", () => {
     expect(refetched).toEqual([["1"]]);
     expect((await tasks.run("connection.probe", {})).isErr()).toBe(true);
     expect(logged("connection.probe")).toEqual(["task not started"]);
+  });
+
+  it("waits for tracked work on shutdown and refuses it after", async () => {
+    const { tasks, order } = removal();
+    const [hold, release] = held();
+    const steps = tasks.track(async () => {
+      await hold;
+      order.push("steps done");
+    });
+    let stopped = false;
+    const stopping = tasks.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect((await steps).isOk()).toBe(true);
+    expect(order).toEqual(["steps done"]);
+    const after = await tasks.track(() => Promise.resolve());
+    expect(after.isErr() && after.error.message).toBe("tasks are stopped");
   });
 });

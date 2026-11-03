@@ -40,6 +40,8 @@ export interface App {
   readonly tasks: Pick<Tasks, "run">;
   // arms the schedules and runs the startup steps, resolving once the steps are done
   start(): Promise<void>;
+  // runs the startup steps again once the run in progress is done
+  runStartupSteps(): Promise<void>;
   // aborts every task and waits for them. nothing starts after
   stop(): Promise<void>;
 }
@@ -130,8 +132,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     log,
     now,
   });
-  const scheduler = createScheduler({ tasks, keys, fullReindex, log });
-  let started: Promise<void> = Promise.resolve();
+  const scheduler = createScheduler({ tasks, keys, shopDetails, fullReindex, log });
 
   return {
     config,
@@ -141,15 +142,11 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     clusterStatus,
     configCheck: createConfigCheck({ cluster, config: clusterConfig, namespace }),
     tasks,
-    start: () => {
-      started = scheduler.start();
-      return started;
-    },
+    start: () => scheduler.start(),
+    runStartupSteps: () => scheduler.runStartupSteps(),
     stop: async () => {
       scheduler.stop();
       await tasks.stop();
-      // the search key step is no task. a dev reload's next app would mint a key beside it
-      await started;
     },
   };
 };

@@ -5,3 +5,8 @@ export class TaskFailed extends TaggedError("TaskFailed")<{
   task: TaskName;
   message: string;
 }> {}
+
+// work outside the tasks, refused for the reasons a task is
+export class NotStarted extends TaggedError("NotStarted")<{
+  message: string;
+}> {}
