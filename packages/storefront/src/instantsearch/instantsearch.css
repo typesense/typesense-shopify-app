@@ -1,6 +1,12 @@
-/* sizes in em follow the theme's text and colors derive from it, as in the autocomplete */
+/* sizes in em follow the theme's text and colors derive from it unless the app embed sets them, as in the
+   autocomplete */
 .ts-results {
   padding-block: 2em;
+}
+
+/* the root keeps the theme's color, which the script reads for the drawer */
+.ts-results > * {
+  color: var(--ts-text, currentColor);
 }
 
 /* the theme's pinned header covers what a scroll brings to the top. the gap is the filter column's */
@@ -207,6 +213,11 @@
   font-size: 1.15em;
 }
 
+/* a theme may color its headings, which the text color overrides */
+.ts-results__drawer-title-text {
+  color: var(--ts-text, currentColor);
+}
+
 /* a finger needs about 44px, apple's minimum touch target */
 .ts-results .ts-results__close {
   display: flex;
@@ -230,20 +241,22 @@
   overscroll-behavior: contain;
 }
 
-/* the theme's colors swapped. dawn's own buttons fill its translucent text color opaque */
+/* the main color, or the theme's colors swapped. dawn's own buttons fill its translucent text color opaque */
 .ts-results .ts-results__show {
   width: 100%;
   padding: 0.8em;
   border: 0;
   border-radius: 0.25em;
   color: var(--ts-results-background);
-  background: linear-gradient(var(--ts-results-text), var(--ts-results-text)), var(--ts-results-background);
+  background:
+    linear-gradient(var(--ts-accent, var(--ts-results-text)), var(--ts-accent, var(--ts-results-text))),
+    var(--ts-results-background);
   cursor: pointer;
 }
 
 @supports (color: rgb(from red r g b / 1)) {
   .ts-results .ts-results__show {
-    background: rgb(from var(--ts-results-text) r g b / 1);
+    background: rgb(from var(--ts-accent, var(--ts-results-text)) r g b / 1);
   }
 }
 
@@ -279,7 +292,7 @@
 .ts-results .ais-RefinementList-checkbox {
   flex-shrink: 0;
   margin: 0;
-  accent-color: currentColor;
+  accent-color: var(--ts-accent, currentColor);
 }
 
 .ts-results .ais-RefinementList-labelText {
@@ -292,7 +305,7 @@
 .ts-results__stats,
 .ts-results__vendor,
 .ts-results__empty {
-  color: color-mix(in srgb, currentColor 60%, transparent);
+  color: var(--ts-muted, color-mix(in srgb, currentColor 60%, transparent));
 }
 
 .ts-results .ais-RefinementList-count {
@@ -345,11 +358,11 @@
   position: absolute;
   top: 0;
   height: 0.25em;
-  background: currentColor;
+  background: var(--ts-accent, currentColor);
 }
 
-/* the slider draws the progress after the handles. they are the text color, which a theme may make translucent, laid
-   over the page's background */
+/* the slider draws the progress after the handles. they are the main or the text color, which a theme may make
+   translucent, laid over the page's background */
 .ts-results .rheostat-handle {
   z-index: 1;
   top: -0.5em;
@@ -357,7 +370,8 @@
   height: 1.25em;
   margin-left: -0.625em;
   border-radius: 50%;
-  background: linear-gradient(currentColor, currentColor), var(--ts-results-background);
+  background:
+    linear-gradient(var(--ts-accent, currentColor), var(--ts-accent, currentColor)), var(--ts-results-background);
   cursor: grab;
   touch-action: none;
 }
@@ -443,7 +457,7 @@
 
 .ts-results .ais-Highlight-highlighted {
   background: none;
-  color: inherit;
+  color: var(--ts-highlight, currentColor);
   font-weight: bolder;
 }
 
@@ -477,6 +491,7 @@
 }
 
 .ts-results .ais-Pagination-item--selected .ais-Pagination-link {
+  color: var(--ts-accent, currentColor);
   font-weight: bolder;
   text-decoration: underline;
   text-underline-offset: 0.3em;

@@ -1,5 +1,17 @@
 {%- assign config = app.metafields.storefront.config.value -%}
 {%- if config -%}
+  {% style %}
+    :root {
+      {%- if block.settings.main_color != blank %} --ts-accent: {{ block.settings.main_color }};{% endif -%}
+      {%- if block.settings.secondary_color != blank %} --ts-text: {{ block.settings.secondary_color }};{% endif -%}
+      {%- if block.settings.muted_color != blank %} --ts-muted: {{ block.settings.muted_color }};{% endif -%}
+      {%- if block.settings.highlight_color != blank %} --ts-highlight: {{ block.settings.highlight_color }};{% endif %}
+    }
+    {%- if block.settings.main_color != blank %}
+      {%- comment -%} accent-color misses a checkbox the theme draws itself {%- endcomment %}
+      .ts-results .ais-RefinementList-checkbox:checked { background-color: var(--ts-accent); border-color: var(--ts-accent); }
+    {%- endif %}
+  {% endstyle %}
   <script type="application/json" id="typesense-shopify">
     {
       "config": {{ config | json }},
@@ -30,6 +42,39 @@
       "label": "Search inputs",
       "info": "CSS selector of the theme's search inputs that get the autocomplete",
       "default": "form[action$=\"/search\"] input[name=\"q\"]"
+    },
+    {
+      "type": "header",
+      "content": "Colors",
+      "info": "An empty color derives from the text color, the theme's or the secondary color. A color you pick doesn't change with the theme's backgrounds, so check that it reads on them"
+    },
+    {
+      "type": "color",
+      "id": "main_color",
+      "label": "Main color",
+      "info": "Headings and See all in the suggestions. The Show results button, checked filters, price slider and current page on the results page",
+      "placeholder": "Theme"
+    },
+    {
+      "type": "color",
+      "id": "secondary_color",
+      "label": "Secondary color",
+      "info": "Text",
+      "placeholder": "Theme"
+    },
+    {
+      "type": "color",
+      "id": "muted_color",
+      "label": "Muted color",
+      "info": "Vendors, counts and no-results messages",
+      "placeholder": "Theme"
+    },
+    {
+      "type": "color",
+      "id": "highlight_color",
+      "label": "Highlight color",
+      "info": "Words that match the search",
+      "placeholder": "Theme"
     }
   ]
 }

@@ -1,6 +1,6 @@
-/* sizes in em follow the theme's input, colors derive from its text, and the script sets the background it shows. the
-   script places it under the input, over the browser's centred popover, and without popovers it stacks as high as a
-   page can */
+/* sizes in em follow the theme's input, colors derive from its text unless the app embed sets them, and the script
+   sets the background it shows. the script places it under the input, over the browser's centred popover, and without
+   popovers it stacks as high as a page can */
 .ts-autocomplete {
   position: fixed;
   inset: auto;
@@ -11,7 +11,7 @@
   max-height: 70vh;
   overflow-y: auto;
   text-align: left;
-  color: inherit;
+  color: var(--ts-text, currentColor);
   background: Canvas;
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 0 0 0.25em 0.25em;
@@ -42,7 +42,7 @@
   font-size: 0.75em;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: color-mix(in srgb, currentColor 60%, transparent);
+  color: var(--ts-accent, color-mix(in srgb, currentColor 60%, transparent));
 }
 
 .ts-autocomplete__option {
@@ -82,13 +82,13 @@
 
 .ts-autocomplete__title mark {
   background: none;
-  color: inherit;
+  color: var(--ts-highlight, currentColor);
   font-weight: bolder;
 }
 
 .ts-autocomplete__vendor {
   font-size: 0.85em;
-  color: color-mix(in srgb, currentColor 60%, transparent);
+  color: var(--ts-muted, color-mix(in srgb, currentColor 60%, transparent));
 }
 
 .ts-autocomplete__price {
@@ -103,11 +103,17 @@
   justify-content: center;
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   text-decoration: underline;
+  text-decoration-color: var(--ts-accent, currentColor);
   text-underline-offset: 0.2em;
+}
+
+/* the row's line and its selected background stay in the text color */
+.ts-autocomplete__all-text {
+  color: var(--ts-accent, currentColor);
 }
 
 .ts-autocomplete__empty {
   padding: 1em;
   text-align: center;
-  color: color-mix(in srgb, currentColor 60%, transparent);
+  color: var(--ts-muted, color-mix(in srgb, currentColor 60%, transparent));
 }

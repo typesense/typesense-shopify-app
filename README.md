@@ -89,7 +89,7 @@ docker run -d --name typesense-shopify -p 3000:3000 \
 
 In the theme editor:
 
-1. Under **App embeds**, turn on **Search**. Its **Search inputs** setting selects the theme's inputs that get the autocomplete; the default matches the search forms of Dawn and Horizon.
+1. Under **App embeds**, turn on **Search**. Its **Search inputs** setting selects the theme's inputs that get the autocomplete; the default matches the search forms of Dawn and Horizon. Its four **Colors**, main, secondary, muted and highlight as in Algolia's app, override the theme's colors in the autocomplete and the search results. One left empty derives from the text color, which is the theme's unless secondary is set.
 2. On the **Search** template, add the **Search results** app block. It hides the theme's own results, and its **Theme results to hide** setting takes a CSS selector when the default does not fit. The theme's results come back if the page cannot reach Typesense.
 
 Shoppers' browsers search the nodes in `typesense.nodes` unless the config file sets `storefront`, for a tool that reaches Typesense at an address browsers cannot, such as a private network. Typesense allows cross-origin requests by default, and its `--cors-domains` flag restricts them to the store's domains.

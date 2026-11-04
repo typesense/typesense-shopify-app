@@ -233,7 +233,7 @@ export const attachAutocomplete = (
     // the see all row stays in view over the rows it covers
     const background = backgroundOf(listbox.parentElement);
     listbox.style.backgroundColor = background;
-    listbox.style.color = background === "" ? "CanvasText" : "";
+    listbox.style.color = background === "" ? "var(--ts-text, CanvasText)" : "";
   };
 
   const cancel = (): void => {
@@ -342,7 +342,7 @@ export const attachAutocomplete = (
             option(
               searchUrl(input, rootUrl),
               "ts-autocomplete__option ts-autocomplete__all",
-              withTerms(strings.see_all, q),
+              el("span", { class: "ts-autocomplete__all-text" }, withTerms(strings.see_all, q)),
             ),
           ];
     activate(-1);

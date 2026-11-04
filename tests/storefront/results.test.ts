@@ -218,7 +218,7 @@ describe("results page", () => {
       document
         .querySelector<HTMLElement>(".ts-results__body")
         ?.parentElement?.style.getPropertyValue("--ts-results-text"),
-    ).toBe("rgba(18, 18, 18, 0.75)");
+    ).toBe("var(--ts-text, rgba(18, 18, 18, 0.75))");
   });
 
   it("covers the page in the browser's own colors where it shows a gradient or an image", async () => {
@@ -233,7 +233,7 @@ describe("results page", () => {
       },
     );
     expect(root.style.getPropertyValue("--ts-results-background")).toBe("Canvas");
-    expect(root.style.getPropertyValue("--ts-results-text")).toBe("CanvasText");
+    expect(root.style.getPropertyValue("--ts-results-text")).toBe("var(--ts-text, CanvasText)");
     document.body.style.removeProperty("background-color");
   });
 
@@ -303,6 +303,9 @@ describe("results page", () => {
     expect(drawer()?.open).toBe(false);
     click(".ts-results__toggle");
     expect(drawer()?.open).toBe(true);
+    // named by its title, whose words take the text color over a theme's heading color
+    expect(drawer()?.getAttribute("aria-labelledby")).toBe(drawer()?.querySelector("h2")?.id);
+    expect(drawer()?.querySelector("h2 > .ts-results__drawer-title-text")?.textContent).toBe("Filters");
     expect(drawer()?.querySelector(".ais-Panel")).not.toBeNull();
     expect(document.querySelector(".ts-results__show")?.textContent).toBe("Show 1 result");
     click(".ts-results__show");

@@ -141,7 +141,14 @@ const mount = ({
 
 beforeEach(() => {
   vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame"],
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ],
   });
 });
 
@@ -237,6 +244,10 @@ describe("results", () => {
       "http://localhost:3000/search?q=jack&options%5Bprefix%5D=last",
     ]);
     expect(options().at(-1)?.textContent).toBe("See all results for “jack”");
+    // the main color paints the text, not the row's line or its selected background
+    expect(options().at(-1)?.querySelector(".ts-autocomplete__all-text")?.textContent).toBe(
+      "See all results for “jack”",
+    );
   });
 
   it("links under the locale's root", async () => {
@@ -551,7 +562,7 @@ describe("accessibility and keys", () => {
     const ancestor = document.querySelector<HTMLElement>(".theme-search");
     await open();
     expect(listbox.style.backgroundColor).toBe("");
-    expect(listbox.style.color.toLowerCase()).toBe("canvastext");
+    expect(listbox.style.color).toBe("var(--ts-text, CanvasText)");
     ancestor?.style.setProperty("background-color", "rgb(1, 2, 3)");
     await open("jacket");
     expect(listbox.style.backgroundColor).toBe("rgb(1, 2, 3)");
@@ -561,7 +572,7 @@ describe("accessibility and keys", () => {
     document.body.style.backgroundColor = "rgb(255, 255, 255)";
     await open("jack");
     expect(listbox.style.backgroundColor).toBe("");
-    expect(listbox.style.color.toLowerCase()).toBe("canvastext");
+    expect(listbox.style.color).toBe("var(--ts-text, CanvasText)");
     document.body.style.removeProperty("background-color");
   });
 

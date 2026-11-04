@@ -129,7 +129,11 @@ export const startResults = async ({
     el(
       "div",
       { class: "ts-results__drawer-head" },
-      el("h2", { id: DRAWER_TITLE_ID, class: "ts-results__drawer-title" }, strings.filters),
+      el(
+        "h2",
+        { id: DRAWER_TITLE_ID, class: "ts-results__drawer-title" },
+        el("span", { class: "ts-results__drawer-title-text" }, strings.filters),
+      ),
       close,
     ),
     drawerBody,
@@ -137,10 +141,12 @@ export const startResults = async ({
   );
   root.replaceChildren(box, body, drawer);
   // the sticky buttons and the drawer cover the page in its colors. over a gradient or an image they take the browser's
-  // own pair, as the autocomplete's list does, whatever form the theme writes its colors in
+  // own pair, as the autocomplete's list does, whatever form the theme writes its colors in. the app embed's text color
+  // stays a reference, which the theme editor changes while the page runs
   const background = backgroundOf(root);
+  const text = background === "" ? "CanvasText" : getComputedStyle(root).color;
   root.style.setProperty("--ts-results-background", background || "Canvas");
-  root.style.setProperty("--ts-results-text", background === "" ? "CanvasText" : getComputedStyle(root).color);
+  root.style.setProperty("--ts-results-text", `var(--ts-text, ${text})`);
 
   // the filters stay beside the results, and on a narrow screen open in a drawer from a button that stays in view
   const wide = window.matchMedia(WIDE);
