@@ -1,9 +1,19 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
 import { forEachLimit } from "../../scripts/dev-store/helper";
-import { deleteProduct, updateProductTitle } from "../../scripts/dev-store/store";
+import { idToGid } from "@server/domain/ids";
+import { deleteProduct, setAvailable } from "../../scripts/dev-store/store";
 import { type E2eEnvironment, preflight } from "./support/environment";
 import { recordTiming, writeResults } from "./support/results";
-import { createProduct, deleteProductIfExists, sweep, TEST_TAG, type TestProduct } from "./support/store";
+import {
+  createProduct,
+  deleteProductIfExists,
+  type ProductShape,
+  sweep,
+  TEST_TAG,
+  type TestProduct,
+  updateTitle,
+} from "./support/store";
 import type { ProductDoc } from "./support/typesense";
 import { waitFor, waitForQuiet } from "./support/wait";
 
@@ -59,9 +69,9 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
   const products: Array<string> = [];
   const stamp = Date.now();
 
-  const newProduct = async (label: string) => {
+  const newProduct = async (label: string, shape?: ProductShape) => {
     const { admin, publicationId } = env();
-    const product = (await createProduct(admin, publicationId, `${TEST_TAG} ${label} ${stamp}`)).unwrap();
+    const product = (await createProduct(admin, publicationId, `${TEST_TAG} ${label} ${stamp}`, shape)).unwrap();
     products.push(product.gid);
     return product;
   };
@@ -96,7 +106,7 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     recordTiming("createVisibleMs", (await indexed(product, createdAt)).elapsedMs);
 
     const title = `${TEST_TAG} edited ${stamp}`;
-    (await updateProductTitle(env().admin, product.gid, title)).unwrap();
+    (await updateTitle(env().admin, product.gid, title)).unwrap();
     const edited = await titled(product, title, Date.now());
     recordTiming("editVisibleMs", edited.elapsedMs);
     expect(edited.value.map((d) => d.title)).toEqual(product.variantIds.map(() => title));
@@ -115,11 +125,9 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     const burstAt = Date.now();
     // one at a time takes about 25 s, close to the window. the last title goes alone so it lands last
     (
-      await forEachLimit(titles.slice(0, -1), BURST_CONCURRENCY, (title) =>
-        updateProductTitle(admin, product.gid, title),
-      )
+      await forEachLimit(titles.slice(0, -1), BURST_CONCURRENCY, (title) => updateTitle(admin, product.gid, title))
     ).unwrap();
-    (await updateProductTitle(admin, product.gid, last)).unwrap();
+    (await updateTitle(admin, product.gid, last)).unwrap();
     const sentAt = Date.now();
     recordTiming("burstMutationsMs", sentAt - burstAt);
     expect(sentAt - burstAt, "the burst outlasted one refetch window").toBeLessThan(BURST_WINDOW_MS);
@@ -131,6 +139,41 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     expect(after?.lastIds).toContain(product.id);
     expect((await docsOf(product)()).map((d) => d.title)).toEqual(product.variantIds.map(() => last));
   }, 300_000);
+
+  it("indexes and edits every variant of a product past the refetch's first page", async () => {
+    const sizes = Array.from({ length: REFETCH_VARIANTS_PAGE + 20 }, (_, i) => `${i + 1}`);
+    const createdAt = Date.now();
+    const product = await newProduct("variants", { sizes });
+    expect(product.variantIds).toHaveLength(sizes.length);
+    recordTiming("manyVariantsVisibleMs", (await indexed(product, createdAt)).elapsedMs);
+
+    const title = `${TEST_TAG} many variants edited ${stamp}`;
+    (await updateTitle(env().admin, product.gid, title)).unwrap();
+    expect((await titled(product, title, Date.now())).value).toHaveLength(sizes.length);
+  }, 180_000);
+
+  it("follows a variant's stock to zero and back", async () => {
+    const product = await newProduct("stock", { sizes: ["One"], tracked: true });
+    await indexed(product, Date.now());
+    const variant = idToGid("ProductVariant", product.variantIds[0] ?? "");
+    const stocked = (quantity: number) =>
+      waitFor(
+        `stock ${quantity}`,
+        docsOf(product),
+        allVariants(product, (d) => d.inventory_quantity === quantity && d.inventory_available === quantity > 0),
+        { timeoutMs: VISIBLE_TIMEOUT, from: Date.now() },
+      );
+
+    (await setAvailable(env().admin, variant, 5)).unwrap();
+    const inStock = await stocked(5);
+    recordTiming("inStockVisibleMs", inStock.elapsedMs);
+    expect(inStock.value.map((d) => d.inventory_available)).toEqual([true]);
+
+    (await setAvailable(env().admin, variant, 0)).unwrap();
+    const outOfStock = await stocked(0);
+    recordTiming("outOfStockVisibleMs", outOfStock.elapsedMs);
+    expect(outOfStock.value.map((d) => d.inventory_available)).toEqual([false]);
+  });
 
   it("removes every variant document when the product is deleted", async () => {
     const product = await newProduct("delete");

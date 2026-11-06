@@ -13,7 +13,13 @@ import { fixedNamespace } from "@server/typesense/namespace";
 import { resourceName } from "@server/typesense/naming";
 import type { DecodeFailed } from "@server/lib/errors";
 
-export const ProductDoc = z.object({ id: z.string(), product_id: z.string(), title: z.string() });
+export const ProductDoc = z.object({
+  id: z.string(),
+  product_id: z.string(),
+  title: z.string(),
+  inventory_quantity: z.number(),
+  inventory_available: z.boolean(),
+});
 export type ProductDoc = z.infer<typeof ProductDoc>;
 
 export interface TypesenseIndex {
@@ -44,7 +50,11 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
     const read = await exportWhere(
       cluster,
       productsAlias,
-      { filterBy: filterIn("product_id", [productId]), includeFields: "id,product_id,title", schema: ProductDoc },
+      {
+        filterBy: filterIn("product_id", [productId]),
+        includeFields: "id,product_id,title,inventory_quantity,inventory_available",
+        schema: ProductDoc,
+      },
       (doc) => {
         docs.push(doc);
       },

@@ -10,6 +10,8 @@ import {
   CollectionsQuery,
   Counts,
   CountsQuery,
+  InventorySet,
+  InventorySetMutation,
   MarkedProduct,
   MarkedProductsQuery,
   ProductDelete,
@@ -20,6 +22,8 @@ import {
   ProductUpdateMutation,
   Publish,
   PublishMutation,
+  VariantInventory,
+  VariantInventoryQuery,
 } from "./queries";
 
 export const tagQuery = (tag: string) => `tag:'${tag}'`;
@@ -69,6 +73,44 @@ export const updateProductTitle = (
   admin
     .graphql(ProductUpdateMutation, { variables: { product: { id: gid, title } }, schema: ProductUpdate })
     .then(Result.andThen((data) => accepted("productUpdate", data.productUpdate)))
+    .then(Result.map(() => undefined));
+
+// the available quantity at the first location that stocks the variant
+export const setAvailable = (
+  admin: ShopifyAdmin,
+  variantGid: string,
+  quantity: number,
+): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(VariantInventoryQuery, { variables: { id: variantGid }, schema: VariantInventory })
+    .then(
+      Result.andThen((data): Result<{ itemId: string; locationId: string }, HelperError> => {
+        const item = data.productVariant?.inventoryItem;
+        const level = item?.inventoryLevels.nodes[0];
+        return item === undefined || level === undefined
+          ? Result.err(
+              new StoreRefused({ operation: "inventorySetQuantities", message: `${variantGid} is stocked nowhere` }),
+            )
+          : Result.ok({ itemId: item.id, locationId: level.location.id });
+      }),
+    )
+    .then(
+      Result.andThenAsync(({ itemId, locationId }) =>
+        admin
+          .graphql(InventorySetMutation, {
+            variables: {
+              key: crypto.randomUUID(),
+              input: {
+                name: "available",
+                reason: "correction",
+                quantities: [{ inventoryItemId: itemId, locationId, quantity, changeFromQuantity: null }],
+              },
+            },
+            schema: InventorySet,
+          })
+          .then(Result.andThen((data) => accepted("inventorySetQuantities", data.inventorySetQuantities))),
+      ),
+    )
     .then(Result.map(() => undefined));
 
 export const deleteProduct = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>

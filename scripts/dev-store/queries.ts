@@ -63,6 +63,31 @@ export const ProductUpdateMutation = `#graphql
 
 export const ProductUpdate = z.object({ productUpdate: z.object({ userErrors: UserErrors }) });
 
+export const VariantInventoryQuery = `#graphql
+  query devStoreVariantInventory($id: ID!) {
+    productVariant(id: $id) { inventoryItem { id inventoryLevels(first: 1) { nodes { location { id } } } } }
+  }`;
+
+export const VariantInventory = z.object({
+  productVariant: z
+    .object({
+      inventoryItem: z.object({
+        id: z.string(),
+        inventoryLevels: z.object({ nodes: z.array(z.object({ location: z.object({ id: z.string() }) })) }),
+      }),
+    })
+    .nullable(),
+});
+
+export const InventorySetMutation = `#graphql
+  mutation devStoreInventorySet($input: InventorySetQuantitiesInput!, $key: String!) {
+    inventorySetQuantities(input: $input) @idempotent(key: $key) {
+      userErrors { field message }
+    }
+  }`;
+
+export const InventorySet = z.object({ inventorySetQuantities: z.object({ userErrors: UserErrors }) });
+
 export const PublishMutation = `#graphql
   mutation devStorePublish($id: ID!, $input: [PublicationInput!]!) {
     publishablePublish(id: $id, input: $input) {

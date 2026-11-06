@@ -132,11 +132,11 @@ Shoppers' browsers search the nodes in `typesense.nodes` unless the config file 
 The app only reads the store, so the scripts and the end-to-end tests write through a separate test helper app:
 
 1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper").
-2. Give its version the scopes `read_products,write_products,read_publications,write_publications` and release it. The publications scopes publish what the scripts create to the Online Store.
+2. Give its version the scopes `read_products,write_products,read_publications,write_publications,read_inventory,write_inventory` and release it. The publications scopes publish what the scripts create to the Online Store, and the inventory scopes let the end-to-end tests change stock.
 3. Install it on the dev store.
 4. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
 
-`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, and a delete removing every variant document. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e` and deleted afterwards, and leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
+`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, a product with 120 variants indexed and edited whole, a variant's stock going to zero and back, and a delete removing every variant document. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e` and deleted afterwards, and leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
 
 ## License
 
