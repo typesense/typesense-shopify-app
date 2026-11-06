@@ -289,6 +289,15 @@
   cursor: pointer;
 }
 
+/* themes style label elements as form labels, impulse in uppercase with wide spacing. its own filters opt out, so ours
+   do too, with enough weight to beat label:not(.kit-radio):not(.text-label) */
+.ts-results .ais-RefinementList-item .ais-RefinementList-label,
+.ts-results .ts-results__toolbar > .ts-results__sort {
+  font-size: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
 .ts-results .ais-RefinementList-checkbox {
   flex-shrink: 0;
   margin: 0;
