@@ -76,7 +76,9 @@ describe("app", () => {
     });
 
     await app.start();
-    expect((await listKeys(cluster)).unwrap().map((key) => key.description)).toContain(`shop:${SHOP_ID}:search`);
+    expect((await listKeys(cluster)).unwrap().map((key) => key.description)).toContain(
+      `typesense-shopify:s${SHOP_ID}:search`,
+    );
     await vi.waitFor(() =>
       expect(admin.calls.filter((call) => call.operation === "typesenseStorefrontConfigSet")).toHaveLength(1),
     );
@@ -123,7 +125,7 @@ describe("app", () => {
     expect(answered).toBe(true);
     await started;
     expect((await listKeys(cluster)).unwrap().map((key) => key.description)).not.toContain(
-      `shop:${shopifyShopId}:search`,
+      `typesense-shopify:s${shopifyShopId}:search`,
     );
     expect(entries.filter((entry) => entry.level === "error").map((entry) => entry.msg)).toEqual([]);
   });
@@ -156,7 +158,9 @@ describe("app", () => {
         { timeout: 20_000, interval: 100 },
       );
     const searchKeys = async () =>
-      (await listKeys(cluster)).unwrap().filter((key) => key.description === `shop:${shopifyShopId}:search`);
+      (await listKeys(cluster))
+        .unwrap()
+        .filter((key) => key.description === `typesense-shopify:s${shopifyShopId}:search`);
 
     await app.start();
     await built();
@@ -200,7 +204,7 @@ describe("app", () => {
     const collections = (await cluster.request("collections.retrieve", (c) => c.collections().retrieve())).unwrap();
     expect(collections.map((c) => c.name).filter((name) => name.startsWith(`s${shopifyShopId}_`))).toEqual([]);
     expect((await listKeys(cluster)).unwrap().map((key) => key.description)).not.toContain(
-      `shop:${shopifyShopId}:search`,
+      `typesense-shopify:s${shopifyShopId}:search`,
     );
     expect(entries.filter((entry) => entry.level === "error").map((entry) => entry.step)).toEqual(["probe"]);
     await app.stop();

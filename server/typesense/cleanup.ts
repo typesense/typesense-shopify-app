@@ -55,7 +55,7 @@ const sweep = async <A>(
 export const createCleanup = ({ cluster, namespace, log }: CleanupDeps): Cleanup => {
   const removeStoreData: Cleanup["removeStoreData"] = async (shopifyShopId) => {
     const ns = namespaceFor(namespace, shopifyShopId);
-    const description = searchKeyDescription(shopifyShopId);
+    const description = searchKeyDescription(ns);
     const failures: Array<SweepError> = [];
     const aliases = await sweep(
       () =>

@@ -71,7 +71,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
   const bulk = createBulk({ admin, fetch, log, settings: config.bulk });
   const writer = createWriter({ cluster, settings: config.import, now });
   const deleteLog = createDeleteLog();
-  const keys = createSearchKeys({ cluster, store, namespace, shopDetails, log });
+  const keys = createSearchKeys({ cluster, store, namespace, log });
 
   // a window waits for its refetch, retries included, before the next one fires
   const refetchWindow = (resource: RefetchResource): Debouncer =>

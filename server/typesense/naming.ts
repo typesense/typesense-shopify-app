@@ -49,7 +49,8 @@ export const parsePhysicalName = (name: string): { readonly alias: string; reado
 export const isPhysicalOf = (name: string, alias: string): boolean =>
   name.startsWith(`${alias}${BUILD_SEPARATOR}`) && parsePhysicalName(name) !== null;
 
-export const searchKeyDescription = (shopifyShopId: string): string => `shop:${shopifyShopId}:search`;
+// per namespace, so two deployments on one shop keep their own keys
+export const searchKeyDescription = (ns: string): string => `typesense-shopify:${ns}:search`;
 
 // recommended for the admin key the developer supplies
 export const adminKeyCollectionsPattern = (ns: string): string => `^${ns}_.*`;

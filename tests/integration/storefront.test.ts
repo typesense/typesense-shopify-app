@@ -84,7 +84,7 @@ const publisherFor = (
   const admin = fakeShopifyAdmin({ ...shopDetailsResponse(shopifyShopId), typesenseStorefrontConfigSet: setConfig });
   const shopDetails = createShopDetails({ admin });
   const store = createStateStore({ cluster, namespace, now: Date.now, log: silentLogger });
-  const keys = createSearchKeys({ cluster, store, namespace, shopDetails, log: silentLogger });
+  const keys = createSearchKeys({ cluster, store, namespace, log: silentLogger });
   const publisher = createConfigPublisher({
     admin,
     cluster,

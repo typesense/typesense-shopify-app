@@ -5,7 +5,6 @@ import type { DecodeFailed } from "../lib/errors";
 import type { Logger } from "../lib/log";
 import { Redacted } from "../lib/redacted";
 import type { ShopifyAdminError } from "../shopify/admin";
-import type { ShopDetails } from "../shopify/shopDetails";
 import { stateIds } from "../state/documents";
 import type { StateStore, StateStoreError } from "../state/stateStore";
 import { absentOnNotFound, ignoreNotFound, type TypesenseCluster } from "./cluster";
@@ -56,11 +55,10 @@ export interface SearchKeysDeps {
   readonly cluster: TypesenseCluster;
   readonly store: StateStore;
   readonly namespace: ShopNamespace;
-  readonly shopDetails: ShopDetails;
   readonly log: Logger;
 }
 
-export const createSearchKeys = ({ cluster, store, namespace, shopDetails, log }: SearchKeysDeps): SearchKeys => {
+export const createSearchKeys = ({ cluster, store, namespace, log }: SearchKeysDeps): SearchKeys => {
   // the stored key while the cluster still has it under its id, with the description the cluster has for it
   const stored = async (): Promise<Result<{ key: MintedKey; description?: string } | null, SearchKeysError>> => {
     const state = await store.get("key", stateIds.key);
@@ -98,11 +96,12 @@ export const createSearchKeys = ({ cluster, store, namespace, shopDetails, log }
     }
   };
 
-  const mint = async (description: string): Promise<Result<MintedKey, SearchKeysError>> => {
+  const mint = async (): Promise<Result<MintedKey, SearchKeysError>> => {
     const ns = await namespace.get();
     if (ns.isErr()) {
       return ns;
     }
+    const description = searchKeyDescription(ns.value);
     const created = await cluster
       .request("keys.create", (c) =>
         c.keys().create({
@@ -139,11 +138,7 @@ export const createSearchKeys = ({ cluster, store, namespace, shopDetails, log }
       }
       return Result.ok(key);
     }
-    const shop = await shopDetails.get();
-    if (shop.isErr()) {
-      return shop;
-    }
-    return mint(searchKeyDescription(shop.value.shopifyShopId));
+    return mint();
   };
 
   let inFlight: Promise<Result<MintedKey, SearchKeysError>> | null = null;

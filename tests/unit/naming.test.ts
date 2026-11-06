@@ -54,7 +54,7 @@ describe("naming", () => {
   });
 
   it("describes keys and the collections they reach", () => {
-    expect(naming.searchKeyDescription("42")).toBe("shop:42:search");
+    expect(naming.searchKeyDescription("s42")).toBe("typesense-shopify:s42:search");
     expect(naming.adminKeyCollectionsPattern("s42")).toBe("^s42_.*");
     const search = new RegExp(naming.searchKeyCollectionsPattern("s42"));
     for (const name of [

@@ -7,7 +7,7 @@ import Keys from "typesense/lib/Typesense/Keys";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
-import { fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
+import { fakeShopifyAdmin } from "@server/shopify/fakeAdmin";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
@@ -25,7 +25,7 @@ import {
 import { createClusterStatus, probeConfig } from "@server/typesense/clusterStatus";
 import { createConfigCheck } from "@server/typesense/configCheck";
 import { createSearchKeys, listKeys } from "@server/typesense/keys";
-import { fixedNamespace } from "@server/typesense/namespace";
+import { createShopNamespace, fixedNamespace } from "@server/typesense/namespace";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 import { idleTaskDeps, uninstalledShopDetails } from "../support/tasks";
 
@@ -54,15 +54,14 @@ const configFor = (apiKey: string, nearestNode: ClusterConfig["nearestNode"] = n
   apiKey: new Redacted(apiKey),
 });
 
-// one shop per test, the cluster is shared
-const shopFor = (shopifyShopId: string) => {
-  const ns = `s${shopifyShopId}`;
+// one shop per test, the cluster is shared. a configured namespace is a second deployment on the shop
+const shopFor = (shopifyShopId: string, configured?: string) => {
+  const ns = configured ?? `s${shopifyShopId}`;
   const namespace = fixedNamespace(ns);
-  const shopDetails = createShopDetails({ admin: fakeShopifyAdmin(shopDetailsResponse(shopifyShopId)) });
   const store = createStateStore({ cluster, namespace, now: () => Date.now(), log: silentLogger });
-  const keys = createSearchKeys({ cluster, store, namespace, shopDetails, log: silentLogger });
-  const cleanup = createCleanup({ cluster, namespace: undefined, log: silentLogger });
-  const description = `shop:${shopifyShopId}:search`;
+  const keys = createSearchKeys({ cluster, store, namespace, log: silentLogger });
+  const cleanup = createCleanup({ cluster, namespace: configured, log: silentLogger });
+  const description = `typesense-shopify:${ns}:search`;
   const shopKeys = () =>
     listKeys(cluster).then((listed) => listed.unwrap().filter((key) => key.description === description));
   const removeStoreData = () => cleanup.removeStoreData(shopifyShopId);
@@ -285,11 +284,22 @@ describe("search keys", () => {
     const keys = createSearchKeys({
       cluster,
       store: shop.store,
-      namespace: shop.namespace,
-      shopDetails: offline,
+      namespace: createShopNamespace({ configured: undefined, shopDetails: offline }),
       log: silentLogger,
     });
     expect((await keys.parent()).unwrap().id).toBe(key.id);
+  });
+
+  it("leaves the key of another deployment on the same shop", async () => {
+    const shop = shopFor("990110");
+    const other = shopFor("990110", "d990110");
+    const key = (await shop.keys.parent()).unwrap();
+    const otherKey = (await other.keys.parent()).unwrap();
+    expect((await shop.keys.parent()).unwrap().id).toBe(key.id);
+    expect((await shop.shopKeys()).map((k) => k.id)).toEqual([key.id]);
+    expect((await other.removeStoreData()).unwrap().keys).toBe(1);
+    expect((await other.shopKeys()).map((k) => k.id)).not.toContain(otherKey.id);
+    expect((await shop.shopKeys()).map((k) => k.id)).toEqual([key.id]);
   });
 
   it("mints a new key when the stored id belongs to another key", async () => {
