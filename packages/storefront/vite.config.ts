@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
     root: import.meta.dirname,
     build: {
       outDir: "../../extensions/theme-app/assets",
-      // the builds share the folder, scripts/storefront-build.ts empties it once
+      // the builds share the folder, scripts/storefront-build.ts empties it before a build that doesn't watch
       emptyOutDir: false,
       lib: {
         entry: bundle.entry,
