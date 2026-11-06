@@ -1,4 +1,4 @@
-# run `pnpm config:link` to create a config for your own app, then `pnpm config:use <name>`
+# a template: copy it to shopify.app.<name>.toml, set client_id, then run `pnpm config:use <name>`
 client_id = ""
 name = "Typesense Search"
 application_url = "https://example.com"
@@ -11,11 +11,7 @@ automatically_update_urls_on_dev = true
 scopes = "read_products,read_inventory,read_locales,read_publications"
 
 [auth]
-redirect_urls = [
-  "https://example.com/auth/callback",
-  "https://example.com/auth/shopify/callback",
-  "https://example.com/api/auth/callback",
-]
+redirect_urls = ["https://example.com/auth/callback"]
 
 [webhooks]
 api_version = "2026-07"

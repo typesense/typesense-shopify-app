@@ -12,7 +12,7 @@ node_modules
 # local config, the example is tracked
 /typesense-shopify.json
 
-# app configs created by `shopify app config link`
+# your own app configs, see the readme
 shopify.app.*.toml
 
 package-lock.json

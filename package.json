@@ -17,7 +17,6 @@
     "lint": "oxlint --type-aware --deny-warnings",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "config:link": "shopify app config link",
     "config:use": "shopify app config use",
     "deploy": "pnpm build:storefront && shopify app deploy",
     "shopify": "shopify",

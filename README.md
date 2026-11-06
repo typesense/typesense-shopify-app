@@ -38,11 +38,23 @@ curl "https://<cluster host>/keys" -X POST \
 
 The tool mints the storefront's search-only key from it. Typesense applies the collection pattern to collection actions only, so on a cluster shared with other apps this key can also list and delete their keys. The status page names anything the key lacks.
 
+## The app config
+
+`shopify.app.toml` is a template with the scopes and webhooks the tool needs and no `client_id`. Copy it to a config of your own, which git ignores, and make it the Shopify CLI's default:
+
+```sh
+cp shopify.app.toml shopify.app.<name>.toml  # set client_id to the app's client id, and name
+pnpm config:use <name>
+```
+
+Don't create it with `shopify app config link`: that pulls the app's config from the Dev Dashboard, which for a new app has no webhooks, and writes it over the file. Changing `name` renames the app but not its handle, the slug in its admin URL, which keeps the name the app was created with.
+
 ## Development
+
+With [the app config](#the-app-config) in place:
 
 ```sh
 pnpm install
-pnpm config:link                                         # create a config for your own Shopify app
 cp .env.example .env                                     # SHOPIFY_API_KEY, SHOPIFY_API_SECRET, TYPESENSE_ADMIN_API_KEY
 cp typesense-shopify.example.json typesense-shopify.json  # shop domain, cluster nodes, indexing settings
 pnpm dev
@@ -60,7 +72,7 @@ and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "
 
 In this order:
 
-1. **Release the app.** In your app config (`shopify.app.<name>.toml`, from `pnpm config:link`), set `application_url` and the auth `redirect_urls` to the URL the tool will be served at, over https. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension. If you ran `pnpm dev` against the store, the dev preview it left there overrides the release, webhook URLs and theme app extension included: remove it with `shopify app dev clean --store your-store.myshopify.com`. Theme settings made under the dev preview do not carry over to the release.
+1. **Release the app.** In [your app config](#the-app-config), set `application_url` to the URL the tool will be served at, over https, and `redirect_urls` to that URL followed by `/auth/callback`. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension. If you ran `pnpm dev` against the store, the dev preview it left there overrides the release, webhook URLs and theme app extension included: remove it with `shopify app dev clean --store your-store.myshopify.com`. Theme settings made under the dev preview do not carry over to the release.
 2. **Start the container**, below. Until the app is installed its startup steps fail, since Shopify gives the tool no token yet, and it logs them.
 3. **Install the app** on the store. The install goes through the running container, and Shopify then opens the app, whose first page load runs the startup steps again: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. The steps run on every start and again on the first admin page load after it. A step that fails is logged and runs again then, except the clean-up of builds cut short, which runs once per start. The status page, under the app in the Shopify admin, shows the builds.
 4. **Set up the theme**, below.
