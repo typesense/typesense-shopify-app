@@ -68,6 +68,8 @@ docker run -p 8108:8108 --tmpfs /data typesense/typesense:30.2 --data-dir /data 
 
 and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "http" }` with `TYPESENSE_ADMIN_API_KEY=xyz`.
 
+Safari and Firefox need more before the storefront can search a local Typesense. Safari upgrades the storefront's requests to `http://localhost` to https, so put an https proxy with a certificate Safari trusts in front of Typesense and list it in `storefront.nodes`. Firefox holds the requests until you allow its local network access prompt for the store.
+
 ## Deployment
 
 In this order:
