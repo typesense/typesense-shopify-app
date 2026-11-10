@@ -10,10 +10,17 @@ import { type BulkGroup, type PageOptions, stageBulk } from "../shopify/bulkStag
 import type { Catalog } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
 import {
+  articlesBulkQuery,
+  type BulkLine,
   collectionsBulkQuery,
+  decodeBulkArticle,
   decodeBulkCollection,
+  decodeBulkPage,
+  normalizeArticle,
   normalizeCollection,
+  normalizePage,
   normalizeProduct,
+  pagesBulkQuery,
   productsBulkQuery,
   rawFromBulk,
   withCollectionPositions,
@@ -28,12 +35,12 @@ import { absentOnNotFound, ignoreNotFound, type TypesenseCluster } from "../type
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
-import { buildCollectionDocument } from "./build/content";
+import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
 import type { DeleteLog, DeleteTracking } from "./deleteLog";
 import { BuildCancelled, BuildFinishFailed, type FinishCause } from "./errors";
 import type { Indexer, IndexerError } from "./indexer";
-import { collectionsSchema } from "./schema/content";
+import { articlesSchema, collectionsSchema, pagesSchema } from "./schema/content";
 import { schemaHash } from "./schema/hash";
 import { productsSchema, type SchemaContext } from "./schema/products";
 import { addReports, emptyReport, type ImportError, type WriteReport, type Writer } from "./write";
@@ -106,6 +113,8 @@ const SCHEMAS: {
 } = {
   products: productsSchema,
   collections: (name, _settings, ctx) => collectionsSchema(name, ctx),
+  articles: (name, _settings, ctx) => articlesSchema(name, ctx),
+  pages: (name, _settings, ctx) => pagesSchema(name, ctx),
 };
 
 export const schemaFor = (
@@ -145,16 +154,21 @@ const productDocuments = (
   return { docs, failures };
 };
 
-const collectionDocuments = (groups: ReadonlyArray<BulkGroup>, settings: IndexSettings, ctx: BuildContext): Built => {
+// one document per line and no children: collections, articles, pages
+const flatDocuments = <N>(
+  groups: ReadonlyArray<BulkGroup>,
+  decodeLine: (line: BulkLine) => Result<N, DecodeFailed>,
+  build: (node: N) => DocumentSchema | null,
+): Built => {
   const docs: Array<DocumentSchema> = [];
   const failures: Array<string> = [];
   for (const { parent } of groups) {
-    const node = decodeBulkCollection(parent);
+    const node = decodeLine(parent);
     if (node.isErr()) {
       failures.push(`${parent.id ?? "?"}: ${node.error.message}`);
       continue;
     }
-    const doc = buildCollectionDocument(normalizeCollection(node.value), settings, ctx);
+    const doc = build(node.value);
     if (doc !== null) {
       docs.push(doc);
     }
@@ -340,18 +354,32 @@ export const createFullReindex = ({
       ),
     );
 
-  const populate = (b: Building): Promise<Result<WriteReport, PopulateError>> =>
-    catalog
-      .onlineStorePublicationId()
-      .then(
-        Result.andThenAsync((publicationId: string) =>
-          b.resource === "products"
-            ? populateProducts(b, publicationId)
-            : exported(b, collectionsBulkQuery(publicationId), 0, (groups) =>
-                collectionDocuments(groups, settings, b.ctx),
-              ),
+  const populateCollections = (b: Building, publicationId: string): Promise<Result<WriteReport, PopulateError>> =>
+    exported(b, collectionsBulkQuery(publicationId), 0, (groups) =>
+      flatDocuments(groups, decodeBulkCollection, (node) =>
+        buildCollectionDocument(normalizeCollection(node), settings, b.ctx),
+      ),
+    );
+
+  const published =
+    (fill: (b: Building, publicationId: string) => Promise<Result<WriteReport, PopulateError>>) => (b: Building) =>
+      catalog.onlineStorePublicationId().then(Result.andThenAsync((publicationId: string) => fill(b, publicationId)));
+
+  // articles and pages need no publication, isPublished is the online store's flag
+  const populate: { readonly [R in SyncResource]: (b: Building) => Promise<Result<WriteReport, PopulateError>> } = {
+    products: published(populateProducts),
+    collections: published(populateCollections),
+    articles: (b) =>
+      exported(b, articlesBulkQuery, 0, (groups) =>
+        flatDocuments(groups, decodeBulkArticle, (node) =>
+          buildArticleDocument(normalizeArticle(node), settings, b.ctx),
         ),
-      );
+      ),
+    pages: (b) =>
+      exported(b, pagesBulkQuery, 0, (groups) =>
+        flatDocuments(groups, decodeBulkPage, (node) => buildPageDocument(normalizePage(node), settings, b.ctx)),
+      ),
+  };
 
   const swap = async (b: Building): Promise<Result<void, PrepareError>> => {
     if (b.signal.aborted) {
@@ -390,7 +418,7 @@ export const createFullReindex = ({
       .then(Result.andThenAsync(() => builds.markRunning(b.buildId)))
       .then(
         Result.andThenAsync((startedAt: string) =>
-          populate(b).then(Result.map((report: WriteReport): Started => ({ startedAt, report }))),
+          populate[b.resource](b).then(Result.map((report: WriteReport): Started => ({ startedAt, report }))),
         ),
       )
       .then(Result.andThenAsync((started: Started) => swap(b).then(Result.map(() => started))));
@@ -415,12 +443,17 @@ export const createFullReindex = ({
     return Result.err(error);
   };
 
+  const remove: { readonly [R in SyncResource]: (id: string) => Promise<Result<void, IndexerError>> } = {
+    products: (id) => indexer.removeProducts([id]).then(Result.map(() => undefined)),
+    collections: (id) => indexer.removeCollection(id),
+    // no webhook deletes them, the reconcile does
+    articles: () => Promise.resolve(Result.ok(undefined)),
+    pages: () => Promise.resolve(Result.ok(undefined)),
+  };
+
   const replay = async (resource: SyncResource, ids: ReadonlyArray<string>): Promise<Result<void, IndexerError>> => {
     for (const id of ids) {
-      const removed =
-        resource === "products"
-          ? (await indexer.removeProducts([id])).map(() => undefined)
-          : await indexer.removeCollection(id);
+      const removed = await remove[resource](id);
       if (removed.isErr()) {
         return removed;
       }

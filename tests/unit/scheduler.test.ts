@@ -1,7 +1,9 @@
 import { Result } from "better-result";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultIndexSettings, type IndexSettings } from "@server/domain/indexSettings";
 import { createLogger, type LogFields } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
+import type { ReconcileRunning } from "@server/sync/reconcile";
 import { type SyncResource, type TaskName, TaskPayloads } from "@server/tasks/contracts";
 import { NotStarted, TaskFailed } from "@server/tasks/errors";
 import { ShopifyAuthError } from "@server/shopify/errors";
@@ -51,9 +53,14 @@ const pass = [
   "missing aliases",
 ];
 
-const setup = (missing: ReadonlyArray<SyncResource> = []) => {
+const setup = (
+  missing: ReadonlyArray<SyncResource> = [],
+  settings: IndexSettings = defaultIndexSettings,
+  contentIntervalMinutes = 15,
+) => {
   const calls: Array<string> = [];
   const submitted: Array<{ name: TaskName; payload: unknown }> = [];
+  const running: Array<ReconcileRunning> = [];
   const logs: Array<LogFields> = [];
   const deps: SchedulerDeps = {
     tasks: {
@@ -92,12 +99,15 @@ const setup = (missing: ReadonlyArray<SyncResource> = []) => {
         return Promise.resolve(Result.ok(missing));
       },
     },
+    settings,
+    contentIntervalMinutes,
+    reconcile: { running: () => running },
     log: createLogger({ level: "debug", now: Date.now, write: (line) => logs.push(JSON.parse(line)) }),
   };
   const reconciles = () =>
     submitted.filter((s) => s.name === "sync.reconcile").map((s) => TaskPayloads["sync.reconcile"].parse(s.payload));
   const probes = () => submitted.filter((s) => s.name === "connection.probe").length;
-  return { deps, calls, submitted, logs, reconciles, probes };
+  return { deps, calls, submitted, logs, reconciles, probes, running };
 };
 
 describe("schedules", () => {
@@ -128,6 +138,79 @@ describe("schedules", () => {
       { resource: "products", since: null, mode: "id_diff" },
       { resource: "collections", since: null, mode: "id_diff" },
     ]);
+  });
+
+  it("reconciles blog posts and pages both ways every 15 minutes", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, reconciles } = setup([], { ...defaultIndexSettings, articles: true, pages: true });
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 14, 59));
+    expect(reconciles()).toEqual([]);
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 15));
+    expect(reconciles()).toEqual([
+      { resource: "articles", since: null, mode: "updated_at" },
+      { resource: "articles", since: null, mode: "id_diff" },
+      { resource: "pages", since: null, mode: "updated_at" },
+      { resource: "pages", since: null, mode: "id_diff" },
+    ]);
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 44, 59));
+    expect(reconciles().filter((r) => r.resource === "articles" || r.resource === "pages")).toHaveLength(8);
+  });
+
+  it("reconciles blog posts and pages at the configured interval", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, reconciles } = setup([], { ...defaultIndexSettings, pages: true }, 10);
+    await createScheduler(deps).start();
+    const pages = () => reconciles().filter((r) => r.resource === "pages");
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 9, 59));
+    expect(pages()).toEqual([]);
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 10));
+    expect(pages()).toHaveLength(2);
+    await advanceTo(Date.UTC(2026, 9, 8, 4, 0));
+    expect(pages()).toHaveLength(12);
+  });
+
+  it(
+    "skips a scheduled reconcile whose last run is still going, the next one starts where it started",
+    LONG,
+    async () => {
+      vi.useFakeTimers({ now: THURSDAY_0300 });
+      const { deps, reconciles, running, logs } = setup([], { ...defaultIndexSettings, pages: true }, 5);
+      await createScheduler(deps).start();
+      running.push({ resource: "pages", mode: "id_diff", startedAt: "2026-10-08T03:00:00Z" });
+      await advanceTo(Date.UTC(2026, 9, 8, 3, 5));
+      expect(reconciles()).toEqual([{ resource: "pages", since: null, mode: "updated_at" }]);
+      expect(logs).toContainEqual(
+        expect.objectContaining({ msg: "scheduled reconcile skipped, the last run is still going", resource: "pages" }),
+      );
+      running.length = 0;
+      await advanceTo(Date.UTC(2026, 9, 8, 3, 10));
+      expect(reconciles()).toHaveLength(3);
+    },
+  );
+
+  it("reconciles blog posts and pages hourly on the hour", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, reconciles } = setup([], { ...defaultIndexSettings, pages: true }, 60);
+    await createScheduler(deps).start();
+    const pages = () => reconciles().filter((r) => r.resource === "pages");
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 59, 59));
+    expect(pages()).toEqual([]);
+    await advanceTo(Date.UTC(2026, 9, 8, 5, 0));
+    expect(pages()).toHaveLength(4);
+  });
+
+  it("submits no reconcile for a resource that is not indexed", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, reconciles } = setup([], { ...defaultIndexSettings, collections: false, pages: true });
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
+    // the 03:30 daily run and the quarter hour fire together, in either order
+    expect(
+      reconciles()
+        .map((r) => `${r.resource} ${r.mode}`)
+        .toSorted(),
+    ).toEqual(["pages id_diff", "pages id_diff", "pages updated_at", "pages updated_at", "products updated_at"]);
   });
 
   it("probes at the top of every hour", LONG, async () => {

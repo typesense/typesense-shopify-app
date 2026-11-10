@@ -4,7 +4,13 @@ import { exponentialBackoff, retrying } from "@server/lib/retry";
 import type { ShopifyAdmin } from "@server/shopify/admin";
 import type { HelperError } from "../../../scripts/dev-store/helper";
 import {
+  deleteArticle,
+  deleteBlog,
+  deletePage,
   deleteProduct,
+  markedArticles,
+  markedBlogs,
+  markedPages,
   publish,
   setProduct,
   taggedProducts,
@@ -14,7 +20,13 @@ import {
 // writes go through the test helper app, the app under test only reads
 export const TEST_TAG = "ts-e2e";
 
+// blogs, articles and pages carry it in their handle, since blogs and pages have no tags
+export const TEST_HANDLE_PREFIX = `${TEST_TAG}-`;
+
 export const REQUIRED_SCOPES = ["write_products", "write_publications", "write_inventory"];
+
+// only the content test writes blogs, articles and pages
+export const CONTENT_SCOPE = "write_content";
 
 export interface TestProduct {
   readonly gid: string;
@@ -74,6 +86,29 @@ export const deleteProductIfExists = (admin: ShopifyAdmin, gid: string): Promise
       ? Result.ok(undefined)
       : deleted,
   );
+
+// test blogs, articles and pages. only the content test, which has the scopes
+export const sweepContent = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
+  let removed = 0;
+  for (const [list, remove] of [
+    [markedArticles, deleteArticle],
+    [markedPages, deletePage],
+    [markedBlogs, deleteBlog],
+  ] as const) {
+    const nodes = await list(admin, TEST_HANDLE_PREFIX);
+    if (nodes.isErr()) {
+      return nodes;
+    }
+    for (const node of nodes.value) {
+      const deleted = await remove(admin, node.id);
+      if (deleted.isErr()) {
+        return deleted;
+      }
+      removed += 1;
+    }
+  }
+  return Result.ok(removed);
+};
 
 // leftovers of a run that stopped before its teardown
 export const sweep = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {

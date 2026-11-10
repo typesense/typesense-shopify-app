@@ -32,3 +32,42 @@ export const collectionsSchema = (name: string, ctx: SchemaContext): CollectionC
     field("meta.*", "auto", optional),
     field("updated_at", "int64"),
   ]);
+
+export const articlesSchema = (name: string, ctx: SchemaContext): CollectionCreateSchema =>
+  base(name, [
+    field("id", "string"),
+    titleField(ctx),
+    field("handle", "string"),
+    field("body_html", "string", stored),
+    field("body_html_safe", "string", optional),
+    field("image", "string", stored),
+    field("tags", "string[]", { facet: true }),
+    field("named_tags.*", "auto", { facet: true, optional: true }),
+    field("named_tags_names", "string[]", { facet: true, optional: true }),
+    field("author.name", "string", { facet: true, optional: true }),
+    field("blog.id", "string", { facet: true }),
+    field("blog.title", "string", { facet: true }),
+    field("blog.handle", "string"),
+    field("blog.commentable", "bool", optional),
+    field("blog.created_at", "int64", optional),
+    field("blog.updated_at", "int64", optional),
+    field("template_suffix", "string", stored),
+    field("meta.*", "auto", optional),
+    field("created_at", "int64"),
+    field("updated_at", "int64"),
+    field("published_at", "int64", { optional: true, sort: true }),
+  ]);
+
+export const pagesSchema = (name: string, ctx: SchemaContext): CollectionCreateSchema =>
+  base(name, [
+    field("id", "string"),
+    titleField(ctx),
+    field("handle", "string"),
+    field("body_html", "string", stored),
+    field("body_html_safe", "string", optional),
+    field("template_suffix", "string", stored),
+    field("meta.*", "auto", optional),
+    field("created_at", "int64"),
+    field("updated_at", "int64"),
+    field("published_at", "int64", { optional: true, sort: true }),
+  ]);

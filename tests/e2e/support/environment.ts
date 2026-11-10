@@ -7,7 +7,7 @@ import type { ShopifyAdmin } from "@server/shopify/admin";
 import { createCatalog } from "@server/shopify/catalog";
 import { namespaceFor } from "@server/typesense/namespace";
 import { connectHelper, grantedScopes } from "../../../scripts/dev-store/helper";
-import { REQUIRED_SCOPES } from "./store";
+import { CONTENT_SCOPE, REQUIRED_SCOPES } from "./store";
 import { readIndex, type TypesenseIndex } from "./typesense";
 
 export interface E2eEnvironment {
@@ -15,6 +15,10 @@ export interface E2eEnvironment {
   readonly admin: ShopifyAdmin;
   readonly index: TypesenseIndex;
   readonly publicationId: string;
+  // why the content test cannot run, null when it can. a failed content build fails it, not skips it
+  readonly contentSkip: string | null;
+  // how often the app reconciles content, from its config file
+  readonly contentIntervalMs: number;
 }
 
 export type Preflight =
@@ -85,5 +89,23 @@ export const preflight = async (env: Readonly<Record<string, string | undefined>
     return skip(`${index.productsAlias} or ${index.metaCollection} is missing, start the app with pnpm dev first`);
   }
 
-  return { ok: true, env: { shop, admin, index, publicationId: publicationId.value } };
+  const indexing = config.value.settings?.indexing;
+  const contentSkip =
+    indexing?.articles !== true || !indexing.pages
+      ? `the app config at ${configPath} does not turn articles and pages on`
+      : scopes.value.includes(CONTENT_SCOPE)
+        ? null
+        : `the helper app lacks ${CONTENT_SCOPE}, see the README`;
+
+  return {
+    ok: true,
+    env: {
+      shop,
+      admin,
+      index,
+      publicationId: publicationId.value,
+      contentSkip,
+      contentIntervalMs: config.value.shopify.reconcile.content_interval_minutes * 60_000,
+    },
+  };
 };

@@ -1,6 +1,19 @@
 import type { Result } from "better-result";
 import { connectHelper, forEachLimit, HANDLE_PREFIX, type HelperError, MARKER, run } from "./helper";
-import { countStore, deleteCollection, deleteProduct, markedCollections, printCounts, taggedProducts } from "./store";
+import {
+  countStore,
+  deleteArticle,
+  deleteBlog,
+  deleteCollection,
+  deletePage,
+  deleteProduct,
+  markedArticles,
+  markedBlogs,
+  markedCollections,
+  markedPages,
+  printCounts,
+  taggedProducts,
+} from "./store";
 
 const CONCURRENCY = 3;
 
@@ -56,6 +69,30 @@ run(async () => {
     }
   }
 
-  console.log(`\ndeleted ${products.value.length} products and ${collections.value.length} collections`);
+  // deleting a blog also deletes the posts still in it, marked or not
+  let content = 0;
+  for (const [what, list, remove] of [
+    ["article", markedArticles, deleteArticle],
+    ["page", markedPages, deletePage],
+    ["blog", markedBlogs, deleteBlog],
+  ] as const) {
+    const nodes = await list(admin);
+    if (nodes.isErr()) {
+      return nodes;
+    }
+    console.log(`${what}s: deleting ${nodes.value.length}`);
+    for (const node of nodes.value) {
+      marked(what, node.handle);
+      const removed = await remove(admin, node.id);
+      if (removed.isErr()) {
+        return removed;
+      }
+      content += 1;
+    }
+  }
+
+  console.log(
+    `\ndeleted ${products.value.length} products, ${collections.value.length} collections and ${content} blogs, articles and pages`,
+  );
   return (await countStore(admin)).map(printCounts);
 });

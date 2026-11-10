@@ -307,6 +307,8 @@ describe("webhook route", () => {
     expect(waiting).toEqual([
       ["products", 3],
       ["collections", 1],
+      ["articles", 0],
+      ["pages", 0],
     ]);
 
     await vi.waitFor(async () => {
@@ -425,10 +427,13 @@ describe("status route", () => {
       lastError: null,
     });
     expect(data.problems).toEqual([]);
+    expect(data.contentIntervalMinutes).toBe(15);
     const { resources, builds, webhooks } = await overviewOf();
     expect(resources.map((r) => [r.resource, r.enabled, r.collection, r.active])).toEqual([
       ["products", true, { name: `${shop.ns}_products__1`, documents: 0 }, null],
       ["collections", true, { name: `${shop.ns}_collections__1`, documents: 0 }, null],
+      ["articles", false, null, null],
+      ["pages", false, null, null],
     ]);
     expect(builds).toEqual([]);
     expect(webhooks).toEqual([]);
@@ -443,7 +448,7 @@ describe("status route", () => {
     expect(shop.app.clusterStatus.snapshot().lastProbeAt).toBeNull();
     vi.mocked(authenticate.admin).mockRejectedValueOnce(refused);
     await expect(submit({ intent: "reindex", resource: "all" })).rejects.toBe(refused);
-    expect((await overviewOf()).resources.map((r) => r.active)).toEqual([null, null]);
+    expect((await overviewOf()).resources.map((r) => r.active)).toEqual([null, null, null, null]);
     expect(errors()).toEqual([]);
   });
 
@@ -489,7 +494,7 @@ describe("status route", () => {
       notice("Nothing to reconcile."),
     );
     expect(await submit({ intent: "reindex", resource: "all" })).toEqual(
-      notice("Reindex: products started, collections turned off."),
+      notice("Reindex: products started, collections turned off, blog posts turned off, pages turned off."),
     );
 
     await vi.waitFor(async () => {
@@ -497,6 +502,8 @@ describe("status route", () => {
       expect(resources.map((r) => [r.resource, r.active?.reason ?? null])).toEqual([
         ["products", "manual"],
         ["collections", null],
+        ["articles", null],
+        ["pages", null],
       ]);
     }, settledWithin);
     expect(errors()).toEqual([]);
@@ -524,16 +531,17 @@ describe("status route", () => {
     expect(await submit({ intent: "cancel", resource: "products" })).toEqual(notice("No build was running."));
 
     expect(await submit({ intent: "reindex", resource: "all" })).toEqual(
-      notice("Reindex: products started, collections started."),
+      notice("Reindex: products started, collections started, blog posts turned off, pages turned off."),
     );
     const builds = async () =>
       (await overviewOf()).resources.map((r) => [r.resource, r.active?.status ?? null, r.lastFinished?.status ?? null]);
+    const off = [
+      ["articles", null, null],
+      ["pages", null, null],
+    ];
     await vi.waitFor(
       async () =>
-        expect(await builds()).toEqual([
-          ["products", "RUNNING", null],
-          ["collections", "RUNNING", null],
-        ]),
+        expect(await builds()).toEqual([["products", "RUNNING", null], ["collections", "RUNNING", null], ...off]),
       settledWithin,
     );
 
@@ -544,10 +552,7 @@ describe("status route", () => {
     );
     await vi.waitFor(
       async () =>
-        expect(await builds()).toEqual([
-          ["products", null, "CANCELLED"],
-          ["collections", "RUNNING", null],
-        ]),
+        expect(await builds()).toEqual([["products", null, "CANCELLED"], ["collections", "RUNNING", null], ...off]),
       settledWithin,
     );
 
@@ -556,15 +561,14 @@ describe("status route", () => {
     );
     await vi.waitFor(
       async () =>
-        expect(await builds()).toEqual([
-          ["products", null, "CANCELLED"],
-          ["collections", null, "CANCELLED"],
-        ]),
+        expect(await builds()).toEqual([["products", null, "CANCELLED"], ["collections", null, "CANCELLED"], ...off]),
       settledWithin,
     );
     expect((await overviewOf()).resources.map((r) => r.collection?.name)).toEqual([
       `${shop.ns}_products__1`,
       `${shop.ns}_collections__1`,
+      undefined,
+      undefined,
     ]);
     expect(errors()).toEqual([]);
   });

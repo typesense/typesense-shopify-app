@@ -7,7 +7,7 @@ import { decode } from "../lib/decode";
 import type { DecodeFailed } from "../lib/errors";
 import type { Logger } from "../lib/log";
 import type { Bulk, BulkError } from "../shopify/bulk";
-import { type Catalog, updatedSince } from "../shopify/catalog";
+import { type Catalog, inBlog, PUBLISHED, updatedSince } from "../shopify/catalog";
 import { productIdsBulkQuery } from "../shopify/normalize";
 import { stateIds } from "../state/documents";
 import type { StateStore, StateStoreError } from "../state/stateStore";
@@ -52,6 +52,7 @@ export interface ReconcileDeps {
   readonly cluster: TypesenseCluster;
   readonly namespace: ShopNamespace;
   readonly settings: IndexSettings;
+  readonly contentIntervalMinutes: number;
   readonly catalog: Catalog;
   readonly bulk: Bulk;
   // the debouncer's instance. refetch runs one call at a time per instance
@@ -63,15 +64,28 @@ export interface ReconcileDeps {
 
 const MINUTE_MS = 60_000;
 
-// the daily run with an hour to spare
-const FALLBACK_MS = 25 * 60 * MINUTE_MS;
+// how far back a run with none before it looks: two content runs, or the daily run with an hour to spare
+export const firstRunLookbackMs = (resource: SyncResource, contentIntervalMinutes: number): number => {
+  const lookback: { readonly [R in SyncResource]: number } = {
+    products: 25 * 60 * MINUTE_MS,
+    collections: 25 * 60 * MINUTE_MS,
+    articles: 2 * contentIntervalMinutes * MINUTE_MS,
+    pages: 2 * contentIntervalMinutes * MINUTE_MS,
+  };
+  return lookback[resource];
+};
 
-export const reconcileSince = (requested: string | null, lastStartedAt: string | null, now: number): string => {
+export const reconcileSince = (
+  requested: string | null,
+  lastStartedAt: string | null,
+  now: number,
+  lookbackMs: number,
+): string => {
   const from =
     requested !== null
       ? Date.parse(requested)
       : lastStartedAt === null
-        ? now - FALLBACK_MS
+        ? now - lookbackMs
         : Date.parse(lastStartedAt) - MINUTE_MS;
   return `${new Date(from).toISOString().slice(0, 19)}Z`;
 };
@@ -88,6 +102,7 @@ export const createReconcile = ({
   cluster,
   namespace,
   settings,
+  contentIntervalMinutes,
   catalog,
   bulk,
   refetch,
@@ -114,24 +129,65 @@ export const createReconcile = ({
     return Result.ok(report);
   };
 
+  type ListIds = (
+    query: string | null,
+    visit: VisitId,
+    signal: AbortSignal | undefined,
+  ) => Promise<Result<number, ReconcileError>>;
+
+  const listIds: { readonly [R in SyncResource]: ListIds } = {
+    products: (query, visit, signal) => catalog.productIds(query, visit, signal),
+    collections: (query, visit, signal) => catalog.collectionIds(query, visit, signal),
+    articles: (query, visit, signal) => catalog.articleIds(query, visit, signal),
+    pages: (query, visit, signal) => catalog.pageIds(query, visit, signal),
+  };
+
+  // an article document holds its blog's title and handle, so a blog edited since also refetches its articles
+  const articlesChangedSince = async (
+    since: string,
+    visit: VisitId,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<number, ReconcileError>> => {
+    const blogs: Array<string> = [];
+    const listed = await catalog.blogIds(updatedSince(since), (id) => void blogs.push(id), signal);
+    if (listed.isErr()) {
+      return listed;
+    }
+    let count = 0;
+    for (const query of [updatedSince(since), ...blogs.map(inBlog)]) {
+      const articles = await listIds.articles(query, visit, signal);
+      if (articles.isErr()) {
+        return articles;
+      }
+      count += articles.value;
+    }
+    return Result.ok(count);
+  };
+
+  const changedSince: {
+    readonly [R in SyncResource]: (
+      since: string,
+      visit: VisitId,
+      signal: AbortSignal | undefined,
+    ) => Promise<Result<number, ReconcileError>>;
+  } = {
+    products: (since, visit, signal) => listIds.products(updatedSince(since), visit, signal),
+    collections: (since, visit, signal) => listIds.collections(updatedSince(since), visit, signal),
+    articles: articlesChangedSince,
+    pages: (since, visit, signal) => listIds.pages(updatedSince(since), visit, signal),
+  };
+
   const updatedAt = async (
     resource: SyncResource,
     since: string,
     signal: AbortSignal | undefined,
   ): Promise<Result<RefetchReport, ReconcileError>> => {
-    const ids: Array<string> = [];
-    const visit = (id: string) => {
-      ids.push(id);
-    };
-    const query = updatedSince(since);
-    const listed =
-      resource === "products"
-        ? await catalog.productIds(query, visit, signal)
-        : await catalog.collectionIds(query, visit, signal);
+    const ids = new Set<string>();
+    const listed = await changedSince[resource](since, (id) => void ids.add(id), signal);
     if (listed.isErr()) {
       return listed;
     }
-    return refetchAll(resource, ids, signal);
+    return refetchAll(resource, [...ids], signal);
   };
 
   const indexedIds = async (resource: SyncResource, alias: string): Promise<Result<Set<string>, ReconcileError>> => {
@@ -176,12 +232,18 @@ export const createReconcile = ({
     return failed === undefined ? read : Result.err(failed);
   };
 
-  const shopifyIds = (
-    resource: SyncResource,
-    visit: VisitId,
-    signal: AbortSignal | undefined,
-  ): Promise<Result<number, ReconcileError>> =>
-    resource === "products" ? bulkProductIds(visit, signal) : catalog.collectionIds(null, visit, signal);
+  // what can be shown: products through a bulk export, content only once published
+  const shopifyIds: {
+    readonly [R in SyncResource]: (
+      visit: VisitId,
+      signal: AbortSignal | undefined,
+    ) => Promise<Result<number, ReconcileError>>;
+  } = {
+    products: bulkProductIds,
+    collections: (visit, signal) => listIds.collections(null, visit, signal),
+    articles: (visit, signal) => listIds.articles(PUBLISHED, visit, signal),
+    pages: (visit, signal) => listIds.pages(PUBLISHED, visit, signal),
+  };
 
   const idDiff = async (
     resource: SyncResource,
@@ -194,15 +256,11 @@ export const createReconcile = ({
     }
     const unmatched = indexed.value;
     const missing: Array<string> = [];
-    const listed = await shopifyIds(
-      resource,
-      (id) => {
-        if (!unmatched.delete(id)) {
-          missing.push(id);
-        }
-      },
-      signal,
-    );
+    const listed = await shopifyIds[resource]((id) => {
+      if (!unmatched.delete(id)) {
+        missing.push(id);
+      }
+    }, signal);
     if (listed.isErr()) {
       return listed;
     }
@@ -225,7 +283,12 @@ export const createReconcile = ({
       if (previous.isErr()) {
         return previous;
       }
-      since = reconcileSince(requested, previous.value?.lastStartedAt ?? null, startedAt);
+      since = reconcileSince(
+        requested,
+        previous.value?.lastStartedAt ?? null,
+        startedAt,
+        firstRunLookbackMs(resource, contentIntervalMinutes),
+      );
     }
     const report = since === null ? await idDiff(resource, alias, signal) : await updatedAt(resource, since, signal);
     if (report.isErr()) {

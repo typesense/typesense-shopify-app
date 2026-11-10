@@ -36,6 +36,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   ]);
   return {
     nodes: app.config.nodes.map(nodeLabel),
+    contentIntervalMinutes: app.config.reconcile.contentIntervalMinutes,
     cluster: clusterOf(app.clusterStatus.snapshot()),
     problems,
     overview: overview.match<OverviewView>({
@@ -67,11 +68,26 @@ const resourcesOf = (target: Target) => (target === "all" ? SYNC_RESOURCES : [ta
 
 const OUTCOME_TEXT = { started: "started", running: "already running", disabled: "turned off" } as const;
 
+const RESOURCE_LABEL: { readonly [R in SyncResource]: string } = {
+  products: "Products",
+  collections: "Collections",
+  articles: "Blog posts",
+  pages: "Pages",
+};
+
+const named = (resource: SyncResource) => RESOURCE_LABEL[resource].toLowerCase();
+
+// a stored build can name a resource this release does not know
+const buildLabel = (resource: string): string => {
+  const known = SyncResource.safeParse(resource);
+  return known.success ? RESOURCE_LABEL[known.data] : resource;
+};
+
 const answer = async (form: StatusForm): Promise<ActionData> => {
   switch (form.intent) {
     case "reindex": {
       const outcomes = app.actions.reindex(resourcesOf(form.resource));
-      return done(`Reindex: ${outcomes.map((o) => `${o.resource} ${OUTCOME_TEXT[o.outcome]}`).join(", ")}.`);
+      return done(`Reindex: ${outcomes.map((o) => `${named(o.resource)} ${OUTCOME_TEXT[o.outcome]}`).join(", ")}.`);
     }
     case "cancel": {
       // an error is a record write that failed after the builds were signalled. each build records its own cancel
@@ -84,7 +100,7 @@ const answer = async (form: StatusForm): Promise<ActionData> => {
     }
     case "reconcile": {
       const started = app.actions.reconcileNow(resourcesOf(form.resource), form.mode);
-      return done(started.length === 0 ? "Nothing to reconcile." : `Reconciling ${started.join(", ")}.`);
+      return done(started.length === 0 ? "Nothing to reconcile." : `Reconciling ${started.map(named).join(", ")}.`);
     }
     case "lookup": {
       if (form.query === "") {
@@ -107,8 +123,6 @@ export const action = async ({ request }: ActionFunctionArgs): Promise<ActionDat
 };
 
 type Tone = "info" | "success" | "warning" | "critical" | "neutral";
-
-const RESOURCE_LABEL: { readonly [R in SyncResource]: string } = { products: "Products", collections: "Collections" };
 
 const MODE_LABEL: { readonly [M in ReconcileMode]: string } = { updated_at: "Changes", id_diff: "Full" };
 
@@ -133,15 +147,20 @@ const TIME = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "med
 
 const formatTime = (iso: string): string => `${TIME.format(new Date(iso))} UTC`;
 
-const TIP = {
-  reindex: "Builds a new index from a full Shopify export, then switches search to it.",
-  updated_at: "Refetches what changed in Shopify since the last run, to catch missed edits. Runs daily at 03:30 UTC.",
-  id_diff: "Adds items missing from search and removes ones deleted in Shopify. Runs Sundays at 04:00 UTC.",
-  cancel: "Stops the build before it switches search to the new index.",
-} as const;
+const every = (minutes: number): string =>
+  minutes === 1 ? "every minute" : minutes === 60 ? "every hour" : `every ${minutes} minutes`;
+
+const tips = (contentIntervalMinutes: number) =>
+  ({
+    reindex: "Builds a new index from a full Shopify export, then switches search to it.",
+    updated_at: `Refetches what changed in Shopify since the last run, to catch missed edits. Runs daily at 03:30 UTC for products and collections, and ${every(contentIntervalMinutes)} for blog posts and pages.`,
+    id_diff: `Adds items missing from search and removes ones deleted in Shopify. Runs Sundays at 04:00 UTC for products and collections, and ${every(contentIntervalMinutes)} for blog posts and pages.`,
+    cancel: "Stops the build before it switches search to the new index.",
+  }) as const;
 
 export default function StatusPage() {
-  const { nodes, cluster, problems, overview } = useLoaderData<typeof loader>();
+  const { nodes, contentIntervalMinutes, cluster, problems, overview } = useLoaderData<typeof loader>();
+  const tip = tips(contentIntervalMinutes);
   const fetcher = useFetcher<typeof action>();
   const lookupFetcher = useFetcher<typeof action>();
   const { revalidate } = useRevalidator();
@@ -205,7 +224,7 @@ export default function StatusPage() {
         {overview.ok ? (
           <s-stack direction="block" gap="base">
             <s-stack direction="inline" gap="small-200">
-              <s-tooltip id="reindex-all-tip">{TIP.reindex}</s-tooltip>
+              <s-tooltip id="reindex-all-tip">{tip.reindex}</s-tooltip>
               <s-button
                 interestFor="reindex-all-tip"
                 disabled={busy}
@@ -213,7 +232,7 @@ export default function StatusPage() {
               >
                 Reindex all
               </s-button>
-              <s-tooltip id="reconcile-tip">{TIP.updated_at}</s-tooltip>
+              <s-tooltip id="reconcile-tip">{tip.updated_at}</s-tooltip>
               <s-button
                 interestFor="reconcile-tip"
                 disabled={busy}
@@ -221,7 +240,7 @@ export default function StatusPage() {
               >
                 Reconcile now
               </s-button>
-              <s-tooltip id="full-reconcile-tip">{TIP.id_diff}</s-tooltip>
+              <s-tooltip id="full-reconcile-tip">{tip.id_diff}</s-tooltip>
               <s-button
                 interestFor="full-reconcile-tip"
                 disabled={busy}
@@ -287,7 +306,7 @@ export default function StatusPage() {
                     <s-table-cell>
                       {r.active ? (
                         <>
-                          <s-tooltip id={`cancel-${r.resource}-tip`}>{TIP.cancel}</s-tooltip>
+                          <s-tooltip id={`cancel-${r.resource}-tip`}>{tip.cancel}</s-tooltip>
                           <s-button
                             variant="tertiary"
                             interestFor={`cancel-${r.resource}-tip`}
@@ -299,7 +318,7 @@ export default function StatusPage() {
                         </>
                       ) : (
                         <>
-                          <s-tooltip id={`reindex-${r.resource}-tip`}>{TIP.reindex}</s-tooltip>
+                          <s-tooltip id={`reindex-${r.resource}-tip`}>{tip.reindex}</s-tooltip>
                           <s-button
                             variant="tertiary"
                             interestFor={`reindex-${r.resource}-tip`}
@@ -355,7 +374,7 @@ export default function StatusPage() {
                 <s-table-body>
                   {overview.value.builds.map((b) => (
                     <s-table-row key={`${b.resource}:${b.id}`}>
-                      <s-table-cell>{b.resource}</s-table-cell>
+                      <s-table-cell>{buildLabel(b.resource)}</s-table-cell>
                       <s-table-cell>
                         <s-badge tone={BUILD_TONE[b.status]}>{b.status.toLowerCase()}</s-badge>
                       </s-table-cell>

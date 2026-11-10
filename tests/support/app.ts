@@ -18,6 +18,7 @@ export const testConfig = (
   import: { documentsPerRequest: 1000, timeoutSeconds: 60, retrySeconds: 0 },
   bulk: { pollSeconds: 1 },
   refetch: { idsPerRequest: 50, quietSeconds: 0.05, maxWaitSeconds: 1 },
+  reconcile: { contentIntervalMinutes: 15 },
   namespace: undefined,
   seeds: { indexing: {} },
   cleanupOnUninstall: true,

@@ -4,15 +4,22 @@ import type { IndexSettings } from "../domain/indexSettings";
 import { batches } from "../lib/batches";
 import type { Logger } from "../lib/log";
 import type { ShopifyAdminError } from "../shopify/admin";
-import type { Catalog, CollectionMembers } from "../shopify/catalog";
+import type { Catalog, CollectionMembers, Refetched } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
-import { type ProductInput, withCollectionPositions } from "../shopify/normalize";
+import {
+  type ArticleInput,
+  type CollectionInput,
+  type PageInput,
+  type ProductInput,
+  withCollectionPositions,
+} from "../shopify/normalize";
 import type { ShopDetails } from "../shopify/shopDetails";
+import type { SyncResource } from "../tasks/contracts";
 import type { TypesenseCluster } from "../typesense/cluster";
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
-import { buildCollectionDocument } from "./build/content";
+import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
 import { resourceEnabled, searchable } from "./fullReindex";
 import type { Indexer, IndexerError } from "./indexer";
@@ -87,6 +94,8 @@ export interface RefetchOptions {
 export interface Refetch {
   products(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
   collections(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
+  articles(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
+  pages(ids: ReadonlyArray<string>, options?: RefetchOptions): Promise<Result<RefetchReport, RefetchError>>;
   // the products whose variants reference the items
   inventoryItems(
     inventoryItemIds: ReadonlyArray<string>,
@@ -106,11 +115,15 @@ export interface RefetchDeps {
   readonly now: () => number;
 }
 
-interface Run {
+interface Base {
   readonly ns: string;
   readonly ctx: BuildContext;
-  readonly publicationId: string;
   readonly signal: AbortSignal | undefined;
+}
+
+// products and collections are visible through the online store's publication
+interface Run extends Base {
+  readonly publicationId: string;
   readonly members: Map<string, CollectionMembers | null>;
 }
 
@@ -131,22 +144,23 @@ export const createRefetch = ({
   log,
   now,
 }: RefetchDeps): Refetch => {
-  const start = async (ns: string, signal: AbortSignal | undefined): Promise<Result<Run, RefetchError>> => {
-    const shop = await shopDetails.get();
-    if (shop.isErr()) {
-      return shop;
-    }
-    const publicationId = await catalog.onlineStorePublicationId();
-    if (publicationId.isErr()) {
-      return publicationId;
-    }
-    const ctx: BuildContext = {
-      shopCurrency: shop.value.currencyCode,
-      primaryLocale: shop.value.primaryLocale,
-      now: now(),
-    };
-    return Result.ok({ ns, ctx, publicationId: publicationId.value, signal, members: new Map() });
-  };
+  const base = (ns: string, signal: AbortSignal | undefined): Promise<Result<Base, RefetchError>> =>
+    shopDetails.get().then(
+      Result.map((shop): Base => ({
+        ns,
+        ctx: { shopCurrency: shop.currencyCode, primaryLocale: shop.primaryLocale, now: now() },
+        signal,
+      })),
+    );
+
+  const start = (ns: string, signal: AbortSignal | undefined): Promise<Result<Run, RefetchError>> =>
+    base(ns, signal).then(
+      Result.andThenAsync((b: Base) =>
+        catalog
+          .onlineStorePublicationId()
+          .then(Result.map((publicationId: string): Run => ({ ...b, publicationId, members: new Map() }))),
+      ),
+    );
 
   const membersOf = async (
     run: Run,
@@ -200,6 +214,29 @@ export const createRefetch = ({
       }
     }
     return Result.ok(positions);
+  };
+
+  const inBatches = async (
+    resource: SyncResource,
+    ids: ReadonlyArray<string>,
+    batch: (ids: ReadonlyArray<string>) => Promise<Result<RefetchReport, RefetchError>>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    let report = emptyRefetchReport;
+    for (const page of batches(ids, catalog.idsPerRequest)) {
+      const done = await batch(page);
+      if (done.isErr()) {
+        return done;
+      }
+      report = addRefetchReports(report, done.value);
+    }
+    log.info(`${resource} refetched`, {
+      ids: ids.length,
+      written: report.written,
+      failed: report.failed,
+      deleted: report.deleted,
+      stale: report.stale,
+    });
+    return Result.ok(report);
   };
 
   const productBatch = async (
@@ -269,40 +306,19 @@ export const createRefetch = ({
       Result.andThenAsync((found: boolean) => (found ? f() : Promise.resolve(Result.ok(emptyRefetchReport)))),
     );
 
-  const refetchProducts = async (
-    run: Run,
-    alias: string,
-    ids: ReadonlyArray<string>,
-  ): Promise<Result<RefetchReport, RefetchError>> => {
-    let report = emptyRefetchReport;
-    for (const batch of batches(ids, catalog.idsPerRequest)) {
-      const done = await productBatch(run, alias, batch);
-      if (done.isErr()) {
-        return done;
-      }
-      report = addRefetchReports(report, done.value);
-    }
-    log.info("products refetched", {
-      ids: ids.length,
-      written: report.written,
-      failed: report.failed,
-      deleted: report.deleted,
-      stale: report.stale,
-    });
-    return Result.ok(report);
-  };
+  const refetchProducts = (run: Run, alias: string, ids: ReadonlyArray<string>) =>
+    inBatches("products", ids, (page) => productBatch(run, alias, page));
 
-  const collectionBatch = async (
-    run: Run,
+  // collections, articles and pages: one document per id, deleted when shopify no longer shows it
+  const writeFlat = async <A>(
+    run: Base,
     alias: string,
     ids: ReadonlyArray<string>,
+    refetched: ReadonlyArray<Refetched<A>>,
+    build: (input: A) => Versioned | null,
   ): Promise<Result<RefetchReport, RefetchError>> => {
-    const refetched = await catalog.refetchCollections(run.publicationId, ids, run.signal);
-    if (refetched.isErr()) {
-      return refetched;
-    }
-    const docs = refetched.value.flatMap((r) => {
-      const doc = r.input === null ? null : buildCollectionDocument(r.input, settings, run.ctx);
+    const docs = refetched.flatMap((r) => {
+      const doc = r.input === null ? null : build(r.input);
       return doc === null ? [] : [doc];
     });
     const shown = new Set(docs.map((d) => d.id));
@@ -328,6 +344,15 @@ export const createRefetch = ({
       hidden.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, alias, filterIn("id", hidden));
     return deleted.map((count) => ({ ...imported.value, deleted: count, stale: docs.length - fresh.length }));
   };
+
+  const collectionBatch = (run: Run, alias: string, ids: ReadonlyArray<string>) =>
+    catalog
+      .refetchCollections(run.publicationId, ids, run.signal)
+      .then(
+        Result.andThenAsync((refetched: ReadonlyArray<Refetched<CollectionInput>>) =>
+          writeFlat(run, alias, ids, refetched, (input) => buildCollectionDocument(input, settings, run.ctx)),
+        ),
+      );
 
   // the update payload has no member list, shopify and the index are compared instead
   const membershipChanges = async (
@@ -405,10 +430,33 @@ export const createRefetch = ({
     return run;
   };
 
+  const refetchArticles = (run: Base, alias: string, ids: ReadonlyArray<string>) =>
+    inBatches("articles", ids, (page) =>
+      catalog
+        .refetchArticles(page, run.signal)
+        .then(
+          Result.andThenAsync((refetched: ReadonlyArray<Refetched<ArticleInput>>) =>
+            writeFlat(run, alias, page, refetched, (input) => buildArticleDocument(input, settings, run.ctx)),
+          ),
+        ),
+    );
+
+  const refetchPages = (run: Base, alias: string, ids: ReadonlyArray<string>) =>
+    inBatches("pages", ids, (page) =>
+      catalog
+        .refetchPages(page, run.signal)
+        .then(
+          Result.andThenAsync((refetched: ReadonlyArray<Refetched<PageInput>>) =>
+            writeFlat(run, alias, page, refetched, (input) => buildPageDocument(input, settings, run.ctx)),
+          ),
+        ),
+    );
+
   const refetch =
-    (
-      resource: "products" | "collections",
-      f: (run: Run, alias: string, ids: ReadonlyArray<string>) => Promise<Result<RefetchReport, RefetchError>>,
+    <R extends Base>(
+      resource: SyncResource,
+      begin: (ns: string, signal: AbortSignal | undefined) => Promise<Result<R, RefetchError>>,
+      f: (run: R, alias: string, ids: ReadonlyArray<string>) => Promise<Result<RefetchReport, RefetchError>>,
     ) =>
     async (
       ids: ReadonlyArray<string>,
@@ -425,7 +473,7 @@ export const createRefetch = ({
         }
         const alias = resourceName(ns.value, resource);
         return whenLive(alias, () =>
-          start(ns.value, signal).then(Result.andThenAsync((run: Run) => f(run, alias, unique))),
+          begin(ns.value, signal).then(Result.andThenAsync((run: R) => f(run, alias, unique))),
         );
       });
     };
@@ -440,8 +488,10 @@ export const createRefetch = ({
       .then(Result.andThenAsync((productIds: ReadonlyArray<string>) => refetchProducts(run, alias, productIds)));
 
   return {
-    products: refetch("products", refetchProducts),
-    collections: refetch("collections", refetchCollections),
-    inventoryItems: refetch("products", refetchInventoryItems),
+    products: refetch("products", start, refetchProducts),
+    collections: refetch("collections", start, refetchCollections),
+    articles: refetch("articles", base, refetchArticles),
+    pages: refetch("pages", base, refetchPages),
+    inventoryItems: refetch("products", start, refetchInventoryItems),
   };
 };

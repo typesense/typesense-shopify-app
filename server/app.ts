@@ -13,14 +13,14 @@ import { createStateStore } from "./state/stateStore";
 import { createConfigPublisher } from "./storefront/configPublisher";
 import { createSyncActions, type SyncActions } from "./sync/actions";
 import { createDeleteLog } from "./sync/deleteLog";
-import { createFullReindex } from "./sync/fullReindex";
+import { createFullReindex, resourceEnabled } from "./sync/fullReindex";
 import { createIndexer } from "./sync/indexer";
 import { createReconcile } from "./sync/reconcile";
 import { createRefetch } from "./sync/refetch";
 import { createSyncStatus, type SyncStatus } from "./sync/status";
 import { createWebhooks, type Webhooks } from "./sync/webhooks";
 import { createWriter } from "./sync/write";
-import type { RefetchResource } from "./tasks/contracts";
+import { type RefetchResource, SYNC_RESOURCES } from "./tasks/contracts";
 import { createScheduler } from "./tasks/scheduler";
 import { createTasks, type Tasks } from "./tasks/tasks";
 import { createCleanup } from "./typesense/cleanup";
@@ -91,7 +91,18 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
   const indexer = createIndexer({ cluster, namespace, queueRefetch });
   // the windows and reconcile share it, it runs one call at a time
   const refetch = createRefetch({ cluster, namespace, shopDetails, settings, catalog, writer, indexer, log, now });
-  const reconcile = createReconcile({ cluster, namespace, settings, catalog, bulk, refetch, store, log, now });
+  const reconcile = createReconcile({
+    cluster,
+    namespace,
+    settings,
+    contentIntervalMinutes: config.reconcile.contentIntervalMinutes,
+    catalog,
+    bulk,
+    refetch,
+    store,
+    log,
+    now,
+  });
   const fullReindex = createFullReindex({
     cluster,
     namespace,
@@ -132,7 +143,16 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     log,
     now,
   });
-  const scheduler = createScheduler({ tasks, keys, shopDetails, fullReindex, log });
+  const scheduler = createScheduler({
+    tasks,
+    keys,
+    shopDetails,
+    fullReindex,
+    settings,
+    contentIntervalMinutes: config.reconcile.contentIntervalMinutes,
+    reconcile,
+    log,
+  });
 
   return {
     config,
@@ -140,7 +160,12 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     status: createSyncStatus({ cluster, namespace, settings, builds, store, reconcile, catalog, debouncers, now }),
     actions: createSyncActions({ tasks, builds, settings }),
     clusterStatus,
-    configCheck: createConfigCheck({ cluster, config: clusterConfig, namespace }),
+    configCheck: createConfigCheck({
+      cluster,
+      config: clusterConfig,
+      namespace,
+      indexed: SYNC_RESOURCES.filter((resource) => resourceEnabled(settings, resource)),
+    }),
     tasks,
     start: () => scheduler.start(),
     runStartupSteps: () => scheduler.runStartupSteps(),

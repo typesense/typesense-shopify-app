@@ -1,12 +1,28 @@
 import { Result } from "better-result";
 import type { ShopifyAdmin } from "../../server/shopify/admin";
 import { createCatalog } from "../../server/shopify/catalog";
-import { manualCollections, planProduct, productIndex, smartCollections, type PlannedProduct } from "./data";
+import {
+  articles,
+  BLOG,
+  manualCollections,
+  pages,
+  type PlannedContent,
+  planProduct,
+  productIndex,
+  smartCollections,
+  type PlannedProduct,
+} from "./data";
 import { connectHelper, forEachLimit, type HelperError, MARKER, run } from "./helper";
 import {
   countStore,
+  createArticle,
+  createBlog,
   createCollection,
+  createPage,
+  markedArticles,
+  markedBlogs,
   markedCollections,
+  markedPages,
   printCounts,
   publish,
   setProduct,
@@ -111,6 +127,59 @@ const populateCollections = async (
   return Result.ok(created);
 };
 
+const contentInput = (c: PlannedContent) => ({
+  title: c.title,
+  handle: c.handle,
+  body: c.body,
+  isPublished: c.isPublished,
+  ...(c.publishDate === undefined ? {} : { publishDate: c.publishDate }),
+});
+
+// a blog of articles and some pages, with a draft and a scheduled date among them
+const populateContent = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
+  const blogs = await markedBlogs(admin);
+  if (blogs.isErr()) {
+    return blogs;
+  }
+  const blog = blogs.value.find((b) => b.handle === BLOG.handle) ?? null;
+  const blogId =
+    blog === null
+      ? await createBlog(admin, { title: BLOG.title, handle: BLOG.handle }).then(Result.map((b) => b.id))
+      : Result.ok(blog.id);
+  if (blogId.isErr()) {
+    return blogId;
+  }
+  const [existingArticles, existingPages] = await Promise.all([markedArticles(admin), markedPages(admin)]);
+  if (existingArticles.isErr()) {
+    return existingArticles;
+  }
+  if (existingPages.isErr()) {
+    return existingPages;
+  }
+  const have = new Set([...existingArticles.value, ...existingPages.value].map((n) => n.handle));
+  const newArticles = articles().filter((a) => !have.has(a.handle));
+  const newPages = pages().filter((p) => !have.has(p.handle));
+  console.log(`content: creating ${newArticles.length} articles and ${newPages.length} pages`);
+  for (const article of newArticles) {
+    const made = await createArticle(admin, {
+      ...contentInput(article),
+      blogId: blogId.value,
+      author: { name: "Test author" },
+      tags: [...(article.tags ?? [])],
+    });
+    if (made.isErr()) {
+      return made;
+    }
+  }
+  for (const page of newPages) {
+    const made = await createPage(admin, contentInput(page));
+    if (made.isErr()) {
+      return made;
+    }
+  }
+  return Result.ok(newArticles.length + newPages.length);
+};
+
 run(async () => {
   const helper = connectHelper(process.env);
   if (helper.isErr()) {
@@ -130,6 +199,12 @@ run(async () => {
   if (collections.isErr()) {
     return collections;
   }
-  console.log(`\ncreated ${products.value} products and ${collections.value} collections`);
+  const content = await populateContent(admin);
+  if (content.isErr()) {
+    return content;
+  }
+  console.log(
+    `\ncreated ${products.value} products, ${collections.value} collections and ${content.value} articles and pages`,
+  );
   return (await countStore(admin)).map(printCounts);
 });

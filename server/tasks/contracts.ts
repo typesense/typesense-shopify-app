@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { NumericId } from "../domain/ids";
 
-export const SyncResource = z.enum(["products", "collections"]);
+export const SyncResource = z.enum(["products", "collections", "articles", "pages"]);
 export type SyncResource = z.infer<typeof SyncResource>;
 
 export const SYNC_RESOURCES: ReadonlyArray<SyncResource> = SyncResource.options;

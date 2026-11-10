@@ -2,11 +2,11 @@
 
 Syncs one Shopify store's catalog into a Typesense cluster you run (self-hosted or Typesense Cloud) and adds Typesense-powered search to the storefront. You deploy it yourself for your store. It needs no database: Typesense, app-owned metafields and a config file hold all its state.
 
-> Early development. The first release covers products and collections sync, a status page in the Shopify admin, and storefront autocomplete and a results page.
+> Early development. It syncs products, collections, blog posts and pages, and has a status page in the Shopify admin and a storefront autocomplete and results page for products and collections.
 
 ## What it does
 
-- **Sync.** A full reindex reads the catalog through a bulk export into a new collection and swaps an alias to it, so search never sees a half-built index. Webhooks keep it current within seconds, and a daily and weekly reconcile repair anything a lost webhook missed.
+- **Sync.** A full reindex reads the catalog through a bulk export into a new collection and swaps an alias to it, so search never sees a half-built index. Webhooks keep it current within seconds, and a daily and weekly reconcile repair anything a lost webhook missed. Blog posts and pages, which Shopify sends no webhooks for, are reconciled every 15 minutes when the config file turns them on, or at the interval set in `shopify.reconcile.content_interval_minutes`.
 - **Status page.** In the Shopify admin: cluster health, document counts, builds, reconciles, the last webhooks, and a product lookup that says why a product is or is not searchable.
 - **Storefront.** A theme app embed adds autocomplete to the theme's own search inputs, and a "Search results" app block replaces the theme's search page with filters, sorting and pagination. Shoppers' browsers search the cluster directly with a scoped, search-only key.
 
@@ -48,6 +48,8 @@ pnpm config:use <name>
 ```
 
 Don't create it with `shopify app config link`: that pulls the app's config from the Dev Dashboard, which for a new app has no webhooks, and writes it over the file. Changing `name` renames the app but not its handle, the slug in its admin URL, which keeps the name the app was created with.
+
+When you update the tool, bring the template's scopes and webhooks over to your config before `pnpm deploy`. New scopes, such as `read_content` for blog posts and pages, then wait for approval in the store's admin, which asks the next time the app is opened.
 
 ## Development
 
@@ -124,21 +126,21 @@ Shoppers' browsers search the nodes in `typesense.nodes` unless the config file 
 | `pnpm test:e2e`         | sync tests against a dev store                         |
 | `pnpm build:storefront` | build the storefront bundle and check its size         |
 | `pnpm docs:config`      | write `docs/configuration.md` from the config schema   |
-| `pnpm store:populate`   | fill a dev store with test products                    |
+| `pnpm store:populate`   | fill a dev store with test products and content        |
 | `pnpm store:clean`      | delete what `store:populate` created                   |
 
 ## Dev store
 
-`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds 10 smart and 10 manual collections. Running it again only adds what is missing. `pnpm store:clean` deletes exactly what it created: products tagged `ts-populate` and collections whose handle starts with `ts-populate-`.
+`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds 10 smart and 10 manual collections, a blog with 10 posts (a draft and a scheduled one among them) and 6 pages (one unpublished). Running it again only adds what is missing. `pnpm store:clean` deletes what it created: products tagged `ts-populate`, and collections, blogs, posts and pages whose handle starts with `ts-populate-`. Deleting a blog also deletes any post you added to it.
 
 The app only reads the store, so the scripts and the end-to-end tests write through a separate test helper app:
 
 1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper").
-2. Give its version the scopes `read_products,write_products,read_publications,write_publications,read_inventory,write_inventory` and release it. The publications scopes publish what the scripts create to the Online Store, and the inventory scopes let the end-to-end tests change stock.
+2. Give its version the scopes `read_products,write_products,read_publications,write_publications,read_inventory,write_inventory,read_content,write_content` and release it. The publications scopes publish what the scripts create to the Online Store, the inventory scopes let the end-to-end tests change stock, and the content scopes create the blog posts and pages.
 3. Install it on the dev store.
 4. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
 
-`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, a product with 120 variants indexed and edited whole, a variant's stock going to zero and back, and a delete removing every variant document. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e` and deleted afterwards, and leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
+`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, a product with 120 variants indexed and edited whole, a variant's stock going to zero and back, and a delete removing every variant document. When the config file turns blog posts and pages on, it also checks that a scheduled run adds a new page and post, applies an edit, and removes an unpublished page and a deleted one, which takes up to that interval plus four minutes. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e`, blogs, posts and pages it creates have handles starting with `ts-e2e-`, and all of them are deleted afterwards. Leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
 
 ## License
 

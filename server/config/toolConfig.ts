@@ -57,13 +57,22 @@ const IndexingSeed = z.strictObject({
   collections: z.boolean().default(defaultIndexSettings.collections).meta({
     description: "Index collections and each product's collections, for the autocomplete's collection results.",
   }),
+  articles: z.boolean().default(defaultIndexSettings.articles).meta({
+    description:
+      "Index published blog posts. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
+  }),
+  pages: z.boolean().default(defaultIndexSettings.pages).meta({
+    description:
+      "Index published pages. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
+  }),
   namedTags: z.boolean().default(defaultIndexSettings.namedTags).meta({
-    description: "Index tags written `name:value` as filterable `named_tags.<name>` fields.",
+    description:
+      "Index tags written `name:value` as filterable `named_tags.<name>` fields, on products and blog posts.",
   }),
   ignoreTags: z
     .array(z.string())
     .default([...defaultIndexSettings.ignoreTags])
-    .meta({ description: "Products with any of these tags are left out of search." }),
+    .meta({ description: "Products and blog posts with any of these tags are left out of search." }),
 });
 
 const ImportFile = z.strictObject({
@@ -105,6 +114,20 @@ const RefetchFile = z.strictObject({
   }),
 });
 
+// cron steps restart every hour, so only a divisor of 60 runs evenly
+const ReconcileFile = z.strictObject({
+  content_interval_minutes: z
+    .int()
+    .min(1)
+    .max(60)
+    .refine((minutes) => 60 % minutes === 0, { error: "must divide 60" })
+    .default(15)
+    .meta({
+      description:
+        "How often blog posts and pages, which Shopify sends no webhooks for, are read again where they changed and compared with the index, which removes deleted ones. Minutes that divide 60: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60.",
+    }),
+});
+
 export const ToolConfigFile = z
   .strictObject({
     shop: z
@@ -116,6 +139,9 @@ export const ToolConfigFile = z
         bulk: BulkFile.prefault({}).meta({ description: "Bulk exports, which full reindexes read." }),
         refetch: RefetchFile.prefault({}).meta({
           description: "How the products, collections and inventory that webhooks report as changed are read again.",
+        }),
+        reconcile: ReconcileFile.prefault({}).meta({
+          description: "Scheduled comparisons with Shopify, for what no webhook reports.",
         }),
       })
       .prefault({})
@@ -199,6 +225,7 @@ export interface ToolConfig {
   };
   readonly bulk: { readonly pollSeconds: number };
   readonly refetch: { readonly idsPerRequest: number; readonly quietSeconds: number; readonly maxWaitSeconds: number };
+  readonly reconcile: { readonly contentIntervalMinutes: number };
   readonly namespace: Namespace | undefined;
   readonly seeds: { readonly indexing: Partial<z.output<typeof IndexingSeed>> };
   readonly cleanupOnUninstall: boolean;
@@ -247,6 +274,7 @@ const toToolConfig = (vars: z.output<typeof Env>, file: ToolConfigFile): ToolCon
     quietSeconds: file.shopify.refetch.quiet_seconds,
     maxWaitSeconds: file.shopify.refetch.max_wait_seconds,
   },
+  reconcile: { contentIntervalMinutes: file.shopify.reconcile.content_interval_minutes },
   namespace: file.namespace,
   seeds: { indexing: file.settings?.indexing ?? {} },
   cleanupOnUninstall: file.cleanup_on_uninstall,

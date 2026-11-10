@@ -31,6 +31,15 @@ export const collectionFields = (publicationRef: string) => `
   productsCount { count }
   ${publicationArg(publicationRef)}`;
 
+// isPublished is the online store's flag for content, there is no publication to ask
+export const ARTICLE_FIELDS = `
+  id title handle body tags templateSuffix createdAt updatedAt publishedAt isPublished
+  image { url altText }
+  author { name }
+  blog { id title handle commentPolicy createdAt updatedAt }`;
+
+export const PAGE_FIELDS = `id title handle body templateSuffix createdAt updatedAt publishedAt isPublished`;
+
 export const REFETCH_VARIANTS_PAGE = 100;
 
 // refetch pages media, bulk returns all of it, both keep the same number of images
@@ -51,6 +60,14 @@ export const productsBulkQuery = (publicationId: string) => `{
 
 export const collectionsBulkQuery = (publicationId: string) => `{
   collections { edges { node { ${collectionFields(JSON.stringify(publicationId))} } } }
+}`;
+
+export const articlesBulkQuery = `{
+  articles { edges { node { ${ARTICLE_FIELDS} } } }
+}`;
+
+export const pagesBulkQuery = `{
+  pages { edges { node { ${PAGE_FIELDS} } } }
 }`;
 
 export const productIdsBulkQuery = `{
@@ -96,6 +113,20 @@ export const CollectionsRefetchQuery = `#graphql
   query typesenseCollectionsRefetch($ids: [ID!]!, $publicationId: ID!) {
     nodes(ids: $ids) {
       ... on Collection { ${collectionFields("$publicationId")} }
+    }
+  }`;
+
+export const ArticlesRefetchQuery = `#graphql
+  query typesenseArticlesRefetch($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Article { ${ARTICLE_FIELDS} }
+    }
+  }`;
+
+export const PagesRefetchQuery = `#graphql
+  query typesensePagesRefetch($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Page { ${PAGE_FIELDS} }
     }
   }`;
 
@@ -215,6 +246,46 @@ export type CollectionNode = z.infer<typeof CollectionNode>;
 
 export const CollectionsRefetchResult = z.object({ nodes: z.array(z.unknown()) });
 
+// shopify leaves updatedAt null on some articles and blogs
+export const ArticleNode = z.object({
+  id: Gid,
+  title: z.string(),
+  handle: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+  templateSuffix: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string().nullable(),
+  publishedAt: z.string().nullable(),
+  isPublished: z.boolean(),
+  image: Image.nullable(),
+  author: z.object({ name: z.string() }).nullable(),
+  blog: z.object({
+    id: Gid,
+    title: z.string(),
+    handle: z.string(),
+    commentPolicy: z.string(),
+    createdAt: z.string(),
+    updatedAt: z.string().nullable(),
+  }),
+});
+export type ArticleNode = z.infer<typeof ArticleNode>;
+
+export const PageNode = z.object({
+  id: Gid,
+  title: z.string(),
+  handle: z.string(),
+  body: z.string(),
+  templateSuffix: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  publishedAt: z.string().nullable(),
+  isPublished: z.boolean(),
+});
+export type PageNode = z.infer<typeof PageNode>;
+
+export const ContentRefetchResult = z.object({ nodes: z.array(z.unknown()) });
+
 // ---- normalized inputs
 
 export interface MetafieldValue {
@@ -302,6 +373,44 @@ export interface CollectionInput {
   readonly updatedAt: string;
   readonly onlineStorePublished: boolean;
   readonly sortOrder: string;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
+}
+
+export interface ArticleInput {
+  readonly id: string;
+  readonly title: string;
+  readonly handle: string;
+  readonly bodyHtml: string;
+  readonly image: ImageInput | null;
+  readonly tags: ReadonlyArray<string>;
+  readonly author: { readonly name: string } | null;
+  readonly blog: {
+    readonly id: string;
+    readonly title: string;
+    readonly handle: string;
+    readonly commentable: boolean;
+    readonly createdAt: string;
+    readonly updatedAt: string | null;
+  };
+  readonly isPublished: boolean;
+  readonly templateSuffix: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string | null;
+  readonly publishedAt: string | null;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
+}
+
+// the admin api has no page author
+export interface PageInput {
+  readonly id: string;
+  readonly title: string;
+  readonly handle: string;
+  readonly bodyHtml: string;
+  readonly isPublished: boolean;
+  readonly templateSuffix: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly publishedAt: string | null;
   readonly metafields: ReadonlyArray<MetafieldValue>;
 }
 
@@ -436,6 +545,12 @@ export const refetchedProduct = (node: unknown): Result<RefetchProduct | null, D
 export const refetchedCollection = (node: unknown): Result<CollectionNode | null, DecodeFailed> =>
   hasId(node) ? decode(CollectionNode, node, "refetched collection") : Result.ok(null);
 
+export const refetchedArticle = (node: unknown): Result<ArticleNode | null, DecodeFailed> =>
+  hasId(node) ? decode(ArticleNode, node, "refetched article") : Result.ok(null);
+
+export const refetchedPage = (node: unknown): Result<PageNode | null, DecodeFailed> =>
+  hasId(node) ? decode(PageNode, node, "refetched page") : Result.ok(null);
+
 // bulk lines arrive ungrouped, children are matched to their parent through __parentId
 
 export interface BulkLine {
@@ -494,6 +609,51 @@ export const normalizeCollection = (c: CollectionNode): CollectionInput => ({
   updatedAt: c.updatedAt,
   onlineStorePublished: c.onlineStorePublished,
   sortOrder: c.sortOrder,
+  metafields: [],
+});
+
+export const decodeBulkArticle = (line: BulkLine): Result<ArticleNode, DecodeFailed> =>
+  decode(ArticleNode, line.data, "bulk article");
+
+export const decodeBulkPage = (line: BulkLine): Result<PageNode, DecodeFailed> =>
+  decode(PageNode, line.data, "bulk page");
+
+const blankToNull = (value: string | null): string | null => (value === "" ? null : value);
+
+export const normalizeArticle = (a: ArticleNode): ArticleInput => ({
+  id: gidToId(a.id),
+  title: a.title,
+  handle: a.handle,
+  bodyHtml: a.body,
+  image: a.image === null ? null : { url: a.image.url, altText: a.image.altText ?? null },
+  tags: [...a.tags],
+  author: a.author === null ? null : { name: a.author.name },
+  blog: {
+    id: gidToId(a.blog.id),
+    title: a.blog.title,
+    handle: a.blog.handle,
+    commentable: a.blog.commentPolicy !== "CLOSED",
+    createdAt: a.blog.createdAt,
+    updatedAt: a.blog.updatedAt,
+  },
+  isPublished: a.isPublished,
+  templateSuffix: blankToNull(a.templateSuffix),
+  createdAt: a.createdAt,
+  updatedAt: a.updatedAt,
+  publishedAt: a.publishedAt,
+  metafields: [],
+});
+
+export const normalizePage = (p: PageNode): PageInput => ({
+  id: gidToId(p.id),
+  title: p.title,
+  handle: p.handle,
+  bodyHtml: p.body,
+  isPublished: p.isPublished,
+  templateSuffix: blankToNull(p.templateSuffix),
+  createdAt: p.createdAt,
+  updatedAt: p.updatedAt,
+  publishedAt: p.publishedAt,
   metafields: [],
 });
 

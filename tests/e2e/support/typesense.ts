@@ -13,6 +13,11 @@ import { fixedNamespace } from "@server/typesense/namespace";
 import { resourceName } from "@server/typesense/naming";
 import type { DecodeFailed } from "@server/lib/errors";
 
+export const ContentDoc = z.object({ id: z.string(), title: z.string() });
+export type ContentDoc = z.infer<typeof ContentDoc>;
+
+export type ContentResource = "articles" | "pages";
+
 export const ProductDoc = z.object({
   id: z.string(),
   product_id: z.string(),
@@ -31,6 +36,15 @@ export interface TypesenseIndex {
   built(): Promise<Result<boolean, TypesenseRequestError>>;
   productDocs(productId: string): Promise<Result<ReadonlyArray<ProductDoc>, TypesenseRequestError | DecodeFailed>>;
   refetchRecord(): Promise<Result<RefetchState | null, StateStoreError>>;
+  contentDocs(
+    resource: ContentResource,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<ReadonlyArray<ContentDoc>, TypesenseRequestError | DecodeFailed>>;
+  // documents as the app would have written them on an earlier run
+  seedContent(
+    resource: ContentResource,
+    docs: ReadonlyArray<Record<string, unknown>>,
+  ): Promise<Result<void, TypesenseRequestError>>;
 }
 
 // what the app wrote to the cluster, read the way the app reads it
@@ -77,5 +91,26 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
     },
     productDocs,
     refetchRecord: () => store.get("refetch", stateIds.refetch("products")),
+    contentDocs: async (resource, ids) => {
+      const docs: Array<ContentDoc> = [];
+      const read = await exportWhere(
+        cluster,
+        resourceName(namespace, resource),
+        { filterBy: filterIn("id", ids), includeFields: "id,title", schema: ContentDoc },
+        (doc) => {
+          docs.push(doc);
+        },
+      );
+      return read.map(() => docs.toSorted((a, b) => a.id.localeCompare(b.id)));
+    },
+    seedContent: (resource, docs) =>
+      cluster
+        .request("collections.documents.import", (c) =>
+          c
+            .collections(resourceName(namespace, resource))
+            .documents()
+            .import([...docs], { action: "upsert" }),
+        )
+        .then(Result.map(() => undefined)),
   };
 };

@@ -2,6 +2,16 @@ import { Result } from "better-result";
 import type { ShopifyAdmin, ShopifyAdminError } from "../../server/shopify/admin";
 import { accepted, allNodes, HANDLE_PREFIX, type HelperError, MARKER, StoreRefused } from "./helper";
 import {
+  ArticleCreate,
+  ArticleCreateMutation,
+  ArticleDelete,
+  ArticleDeleteMutation,
+  ArticlesQuery,
+  BlogCreate,
+  BlogCreateMutation,
+  BlogDelete,
+  BlogDeleteMutation,
+  BlogsQuery,
   CollectionCreate,
   CollectionCreateMutation,
   CollectionDelete,
@@ -10,10 +20,18 @@ import {
   CollectionsQuery,
   Counts,
   CountsQuery,
+  HandleNode,
   InventorySet,
   InventorySetMutation,
   MarkedProduct,
   MarkedProductsQuery,
+  PageCreate,
+  PageCreateMutation,
+  PageDelete,
+  PageDeleteMutation,
+  PagesQuery,
+  PageUpdate,
+  PageUpdateMutation,
   ProductDelete,
   ProductDeleteMutation,
   ProductSet,
@@ -146,6 +164,82 @@ export const deleteCollection = (admin: ShopifyAdmin, gid: string): Promise<Resu
   admin
     .graphql(CollectionDeleteMutation, { variables: { input: { id: gid } }, schema: CollectionDelete })
     .then(Result.andThen((data) => accepted(`collectionDelete ${gid}`, data.collectionDelete)))
+    .then(Result.map(() => undefined));
+
+const marked =
+  (query: string) =>
+  (
+    admin: ShopifyAdmin,
+    prefix: string = HANDLE_PREFIX,
+  ): Promise<Result<ReadonlyArray<HandleNode>, ShopifyAdminError>> =>
+    allNodes(admin, query, HandleNode).then(Result.map((nodes) => nodes.filter((n) => n.handle.startsWith(prefix))));
+
+export const markedBlogs = marked(BlogsQuery);
+
+export const markedArticles = marked(ArticlesQuery);
+
+export const markedPages = marked(PagesQuery);
+
+const created =
+  (operation: string) =>
+  (node: HandleNode | null): Result<HandleNode, StoreRefused> =>
+    node === null
+      ? Result.err(new StoreRefused({ operation, message: `${operation} returned nothing` }))
+      : Result.ok(node);
+
+export const createBlog = (
+  admin: ShopifyAdmin,
+  blog: Record<string, unknown>,
+): Promise<Result<HandleNode, HelperError>> =>
+  admin
+    .graphql(BlogCreateMutation, { variables: { blog }, schema: BlogCreate })
+    .then(Result.andThen((data) => accepted("blogCreate", data.blogCreate)))
+    .then(Result.andThen(({ blog: made }) => created("blogCreate")(made)));
+
+export const createArticle = (
+  admin: ShopifyAdmin,
+  article: Record<string, unknown>,
+): Promise<Result<HandleNode, HelperError>> =>
+  admin
+    .graphql(ArticleCreateMutation, { variables: { article }, schema: ArticleCreate })
+    .then(Result.andThen((data) => accepted("articleCreate", data.articleCreate)))
+    .then(Result.andThen(({ article: made }) => created("articleCreate")(made)));
+
+export const createPage = (
+  admin: ShopifyAdmin,
+  page: Record<string, unknown>,
+): Promise<Result<HandleNode, HelperError>> =>
+  admin
+    .graphql(PageCreateMutation, { variables: { page }, schema: PageCreate })
+    .then(Result.andThen((data) => accepted("pageCreate", data.pageCreate)))
+    .then(Result.andThen(({ page: made }) => created("pageCreate")(made)));
+
+export const updatePage = (
+  admin: ShopifyAdmin,
+  gid: string,
+  page: Record<string, unknown>,
+): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(PageUpdateMutation, { variables: { id: gid, page }, schema: PageUpdate })
+    .then(Result.andThen((data) => accepted(`pageUpdate ${gid}`, data.pageUpdate)))
+    .then(Result.map(() => undefined));
+
+export const deleteBlog = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(BlogDeleteMutation, { variables: { id: gid }, schema: BlogDelete })
+    .then(Result.andThen((data) => accepted(`blogDelete ${gid}`, data.blogDelete)))
+    .then(Result.map(() => undefined));
+
+export const deleteArticle = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(ArticleDeleteMutation, { variables: { id: gid }, schema: ArticleDelete })
+    .then(Result.andThen((data) => accepted(`articleDelete ${gid}`, data.articleDelete)))
+    .then(Result.map(() => undefined));
+
+export const deletePage = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(PageDeleteMutation, { variables: { id: gid }, schema: PageDelete })
+    .then(Result.andThen((data) => accepted(`pageDelete ${gid}`, data.pageDelete)))
     .then(Result.map(() => undefined));
 
 export interface StoreCounts {

@@ -165,6 +165,21 @@ describe("overview", () => {
           ],
           waiting: 1,
         },
+        ...(["articles", "pages"] as const).map((resource) => ({
+          resource,
+          enabled: false,
+          alias: `${ns}_${resource}`,
+          collection: null,
+          active: null,
+          phase: null,
+          lastFinished: null,
+          reconciles: [
+            { mode: "updated_at", lastStartedAt: null, lastFinishedAt: null, runningSince: null },
+            { mode: "id_diff", lastStartedAt: null, lastFinishedAt: null, runningSince: null },
+          ],
+          // no webhook adds ids for content
+          waiting: 0,
+        })),
       ],
       builds: [],
       webhooks: [],
@@ -172,11 +187,13 @@ describe("overview", () => {
   });
 
   it("says a resource is off", async () => {
-    const { status } = await setup({ settings: { collections: false } });
+    const { status } = await setup({ settings: { collections: false, articles: true } });
     const overview = (await status.overview()).unwrap();
     expect(overview.resources.map((r) => [r.resource, r.enabled])).toEqual([
       ["products", true],
       ["collections", false],
+      ["articles", true],
+      ["pages", false],
     ]);
   });
 

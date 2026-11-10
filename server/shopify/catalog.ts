@@ -6,15 +6,22 @@ import { DecodeFailed } from "../lib/errors";
 import { aborted, type ShopifyAdmin, type ShopifyAdminError } from "./admin";
 import { OnlineStoreNotFound } from "./errors";
 import {
+  type ArticleInput,
+  ArticlesRefetchQuery,
   type CollectionInput,
   type CollectionRef,
   CollectionsRefetchQuery,
   CollectionsRefetchResult,
+  ContentRefetchResult,
+  normalizeArticle,
   normalizeCollection,
+  normalizePage,
   normalizeProduct,
   PageInfo,
   ProductCollectionsPageQuery,
   ProductCollectionsPageResult,
+  type PageInput,
+  PagesRefetchQuery,
   type ProductInput,
   ProductsRefetchQuery,
   ProductsRefetchResult,
@@ -23,7 +30,9 @@ import {
   rawFromRefetch,
   type RefetchProduct,
   type RefetchVariant,
+  refetchedArticle,
   refetchedCollection,
+  refetchedPage,
   refetchedProduct,
 } from "./normalize";
 
@@ -44,6 +53,21 @@ const ProductIdsQuery = `#graphql
 const CollectionIdsQuery = `#graphql
   query typesenseCollectionIds($query: String, $after: String) {
     collections(first: 250, query: $query, after: $after) { pageInfo { hasNextPage endCursor } nodes { id sortOrder } }
+  }`;
+
+const ArticleIdsQuery = `#graphql
+  query typesenseArticleIds($query: String, $after: String) {
+    articles(first: 250, query: $query, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } }
+  }`;
+
+const BlogIdsQuery = `#graphql
+  query typesenseBlogIds($query: String, $after: String) {
+    blogs(first: 250, query: $query, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } }
+  }`;
+
+const PageIdsQuery = `#graphql
+  query typesensePageIds($query: String, $after: String) {
+    pages(first: 250, query: $query, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } }
   }`;
 
 const CollectionProductsQuery = `#graphql
@@ -102,6 +126,12 @@ const ProductIdsResult = z.object({ products: connection(IdNode) });
 
 const CollectionIdsResult = z.object({ collections: connection(SortOrderNode) });
 
+const ArticleIdsResult = z.object({ articles: connection(IdNode) });
+
+const PageIdsResult = z.object({ pages: connection(IdNode) });
+
+const BlogIdsResult = z.object({ blogs: connection(IdNode) });
+
 const CollectionProductsResult = z.object({
   collection: z.object({ sortOrder: z.string(), products: connection(IdNode) }).nullable(),
 });
@@ -151,6 +181,14 @@ export interface Catalog {
     ids: ReadonlyArray<string>,
     signal?: AbortSignal,
   ): Promise<Result<ReadonlyArray<Refetched<CollectionInput>>, ShopifyAdminError>>;
+  refetchArticles(
+    ids: ReadonlyArray<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<Refetched<ArticleInput>>, ShopifyAdminError>>;
+  refetchPages(
+    ids: ReadonlyArray<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<Refetched<PageInput>>, ShopifyAdminError>>;
   // null when the collection is deleted
   collectionMembers(
     collectionId: string,
@@ -171,6 +209,13 @@ export interface Catalog {
     visit: Visit<string>,
     signal?: AbortSignal,
   ): Promise<Result<number, ShopifyAdminError>>;
+  articleIds(
+    query: string | null,
+    visit: Visit<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<number, ShopifyAdminError>>;
+  pageIds(query: string | null, visit: Visit<string>, signal?: AbortSignal): Promise<Result<number, ShopifyAdminError>>;
+  blogIds(query: string | null, visit: Visit<string>, signal?: AbortSignal): Promise<Result<number, ShopifyAdminError>>;
   // the products of every variant that references one of the items. a deleted item has none
   inventoryItemProducts(
     inventoryItemIds: ReadonlyArray<string>,
@@ -182,6 +227,11 @@ export interface Catalog {
 
 // shopify search syntax. the timestamp is quoted, otherwise its colons would read as operators
 export const updatedSince = (iso: string): string => `updated_at:>='${iso}'`;
+
+// what the online store shows now. a scheduled article or page joins on its date, which also moves its updatedAt
+export const PUBLISHED = "published_status:published";
+
+export const inBlog = (blogId: string): string => `blog_id:${blogId}`;
 
 interface Page<A> {
   readonly pageInfo: PageInfo;
@@ -383,6 +433,36 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
     return Result.ok(out);
   };
 
+  // articles and pages need no publication, isPublished is the online store's flag
+  const refetchContent = async <N, A>(
+    kind: "Article" | "Page",
+    query: string,
+    refetched: (node: unknown) => Result<N | null, DecodeFailed>,
+    normalize: (node: N) => A,
+    ids: ReadonlyArray<string>,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<ReadonlyArray<Refetched<A>>, ShopifyAdminError>> => {
+    const out: Array<Refetched<A>> = [];
+    for (const batch of batches(ids, settings.idsPerRequest)) {
+      const result = await admin.graphql(query, {
+        variables: { ids: batch.map((id) => idToGid(kind, id)) },
+        schema: ContentRefetchResult,
+        signal,
+      });
+      if (result.isErr()) {
+        return result;
+      }
+      for (const [i, id] of batch.entries()) {
+        const node = refetched(result.value.nodes[i]).mapError(naming(kind.toLowerCase(), id));
+        if (node.isErr()) {
+          return node;
+        }
+        out.push({ id, input: node.value === null ? null : normalize(node.value) });
+      }
+    }
+    return Result.ok(out);
+  };
+
   const collectionMembers: Catalog["collectionMembers"] = async (collectionId, signal) => {
     let sortOrder = "";
     const productIds: Array<string> = [];
@@ -479,6 +559,39 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
         signal,
       ),
     collectionIds: (query, visit, signal) => each(collectionPage(query, signal), (n) => gidToId(n.id), visit, signal),
+    refetchArticles: (ids, signal) =>
+      refetchContent("Article", ArticlesRefetchQuery, refetchedArticle, normalizeArticle, ids, signal),
+    refetchPages: (ids, signal) => refetchContent("Page", PagesRefetchQuery, refetchedPage, normalizePage, ids, signal),
+    articleIds: (query, visit, signal) =>
+      each(
+        (after) =>
+          admin
+            .graphql(ArticleIdsQuery, { variables: { query, after }, schema: ArticleIdsResult, signal })
+            .then(Result.map((data) => data.articles)),
+        (n) => gidToId(n.id),
+        visit,
+        signal,
+      ),
+    blogIds: (query, visit, signal) =>
+      each(
+        (after) =>
+          admin
+            .graphql(BlogIdsQuery, { variables: { query, after }, schema: BlogIdsResult, signal })
+            .then(Result.map((data) => data.blogs)),
+        (n) => gidToId(n.id),
+        visit,
+        signal,
+      ),
+    pageIds: (query, visit, signal) =>
+      each(
+        (after) =>
+          admin
+            .graphql(PageIdsQuery, { variables: { query, after }, schema: PageIdsResult, signal })
+            .then(Result.map((data) => data.pages)),
+        (n) => gidToId(n.id),
+        visit,
+        signal,
+      ),
     inventoryItemProducts,
     productIdByHandle: (handle) =>
       admin

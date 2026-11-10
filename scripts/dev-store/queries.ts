@@ -128,3 +128,102 @@ export const CollectionDeleteMutation = `#graphql
   }`;
 
 export const CollectionDelete = z.object({ collectionDelete: z.object({ userErrors: UserErrors }) });
+
+export const BlogsQuery = `#graphql
+  query devStoreBlogs($after: String) {
+    page: blogs(first: 250, after: $after) {
+      nodes { id handle }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const ArticlesQuery = `#graphql
+  query devStoreArticles($after: String) {
+    page: articles(first: 250, after: $after) {
+      nodes { id handle }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const PagesQuery = `#graphql
+  query devStorePages($after: String) {
+    page: pages(first: 250, after: $after) {
+      nodes { id handle }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const HandleNode = z.object({ id: z.string(), handle: z.string() });
+export type HandleNode = z.infer<typeof HandleNode>;
+
+export const BlogCreateMutation = `#graphql
+  mutation devStoreBlogCreate($blog: BlogCreateInput!) {
+    blogCreate(blog: $blog) {
+      blog { id handle }
+      userErrors { field message }
+    }
+  }`;
+
+export const BlogCreate = z.object({ blogCreate: z.object({ blog: HandleNode.nullable(), userErrors: UserErrors }) });
+
+export const ArticleCreateMutation = `#graphql
+  mutation devStoreArticleCreate($article: ArticleCreateInput!) {
+    articleCreate(article: $article) {
+      article { id handle }
+      userErrors { field message }
+    }
+  }`;
+
+export const ArticleCreate = z.object({
+  articleCreate: z.object({ article: HandleNode.nullable(), userErrors: UserErrors }),
+});
+
+export const PageCreateMutation = `#graphql
+  mutation devStorePageCreate($page: PageCreateInput!) {
+    pageCreate(page: $page) {
+      page { id handle }
+      userErrors { field message }
+    }
+  }`;
+
+export const PageCreate = z.object({ pageCreate: z.object({ page: HandleNode.nullable(), userErrors: UserErrors }) });
+
+export const PageUpdateMutation = `#graphql
+  mutation devStorePageUpdate($id: ID!, $page: PageUpdateInput!) {
+    pageUpdate(id: $id, page: $page) {
+      page { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const PageUpdate = z.object({ pageUpdate: z.object({ userErrors: UserErrors }) });
+
+export const BlogDeleteMutation = `#graphql
+  mutation devStoreBlogDelete($id: ID!) {
+    blogDelete(id: $id) {
+      deletedBlogId
+      userErrors { field message }
+    }
+  }`;
+
+export const BlogDelete = z.object({ blogDelete: z.object({ userErrors: UserErrors }) });
+
+export const ArticleDeleteMutation = `#graphql
+  mutation devStoreArticleDelete($id: ID!) {
+    articleDelete(id: $id) {
+      deletedArticleId
+      userErrors { field message }
+    }
+  }`;
+
+export const ArticleDelete = z.object({ articleDelete: z.object({ userErrors: UserErrors }) });
+
+export const PageDeleteMutation = `#graphql
+  mutation devStorePageDelete($id: ID!) {
+    pageDelete(id: $id) {
+      deletedPageId
+      userErrors { field message }
+    }
+  }`;
+
+export const PageDelete = z.object({ pageDelete: z.object({ userErrors: UserErrors }) });

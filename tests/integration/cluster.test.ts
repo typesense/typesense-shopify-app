@@ -135,7 +135,12 @@ describe("typesense cluster", () => {
 });
 
 const checkFor = (config: ClusterConfig, ns: string) =>
-  createConfigCheck({ cluster: createCluster(config), config, namespace: fixedNamespace(ns) });
+  createConfigCheck({
+    cluster: createCluster(config),
+    config,
+    namespace: fixedNamespace(ns),
+    indexed: ["products", "collections"],
+  });
 
 const seedShop = async (shop: ReturnType<typeof shopFor>) => {
   expect((await shop.keys.parent()).isOk()).toBe(true);
@@ -411,6 +416,8 @@ describe("uninstall", () => {
           return Result.ok(emptyRefetchReport);
         },
         collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+        articles: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+        pages: () => Promise.resolve(Result.ok(emptyRefetchReport)),
         inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
       },
     });

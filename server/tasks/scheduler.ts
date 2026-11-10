@@ -1,11 +1,13 @@
 import { Panic, Result } from "better-result";
 import { Cron } from "croner";
+import type { IndexSettings } from "../domain/indexSettings";
 import type { Logger } from "../lib/log";
 import type { ShopDetails } from "../shopify/shopDetails";
-import type { FullReindex } from "../sync/fullReindex";
+import { type FullReindex, resourceEnabled } from "../sync/fullReindex";
+import type { Reconcile } from "../sync/reconcile";
 import type { SearchKeys } from "../typesense/keys";
 import { describeError } from "./classify";
-import { type ReconcileMode, SYNC_RESOURCES, type SyncResource } from "./contracts";
+import type { ReconcileMode, SyncResource } from "./contracts";
 import type { Tasks } from "./tasks";
 
 export interface Scheduler {
@@ -22,25 +24,52 @@ export interface SchedulerDeps {
   readonly keys: SearchKeys;
   readonly shopDetails: Pick<ShopDetails, "refresh">;
   readonly fullReindex: Pick<FullReindex, "missingAliases">;
+  readonly settings: IndexSettings;
+  // divides 60, the config file checks it
+  readonly contentIntervalMinutes: number;
+  readonly reconcile: Pick<Reconcile, "running">;
   readonly log: Logger;
 }
 
-export const createScheduler = ({ tasks, keys, shopDetails, fullReindex, log }: SchedulerDeps): Scheduler => {
+export const createScheduler = ({
+  tasks,
+  keys,
+  shopDetails,
+  fullReindex,
+  settings,
+  contentIntervalMinutes,
+  reconcile,
+  log,
+}: SchedulerDeps): Scheduler => {
   let jobs: ReadonlyArray<Cron> = [];
   let stopped = false;
   let steps: Promise<void> = Promise.resolve();
 
-  const reconcileAll = (mode: ReconcileMode) => {
-    for (const resource of SYNC_RESOURCES) {
-      tasks.submit("sync.reconcile", { resource, since: null, mode });
+  // a run still going keeps its slot. the next one starts where it started, so a skipped tick loses nothing, and a
+  // short interval cannot pile runs up behind the one refetch queue
+  const reconcileTick = (resources: ReadonlyArray<SyncResource>, modes: ReadonlyArray<ReconcileMode>) => () => {
+    const going = reconcile.running();
+    for (const resource of resources.filter((r) => resourceEnabled(settings, r))) {
+      for (const mode of modes) {
+        if (going.some((r) => r.resource === resource && r.mode === mode)) {
+          log.info("scheduled reconcile skipped, the last run is still going", { resource, mode });
+          continue;
+        }
+        tasks.submit("sync.reconcile", { resource, since: null, mode });
+      }
     }
   };
 
   // contracts section e. a slot missed while the process was down is not caught up
   const schedules: ReadonlyArray<readonly [pattern: string, fire: () => void]> = [
     ["0 * * * *", () => tasks.submit("connection.probe", {})],
-    ["30 3 * * *", () => reconcileAll("updated_at")],
-    ["0 4 * * 0", () => reconcileAll("id_diff")],
+    ["30 3 * * *", reconcileTick(["products", "collections"], ["updated_at"])],
+    ["0 4 * * 0", reconcileTick(["products", "collections"], ["id_diff"])],
+    // no webhook tells of a change to content. cron's minute field stops at 59, so an hour is minute 0
+    [
+      contentIntervalMinutes === 60 ? "0 * * * *" : `*/${contentIntervalMinutes} * * * *`,
+      reconcileTick(["articles", "pages"], ["updated_at", "id_diff"]),
+    ],
   ];
 
   // each step fails on its own and the next still runs. a run never rejects, the next one waits for it

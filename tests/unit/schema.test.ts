@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultIndexSettings } from "@server/domain/indexSettings";
-import { collectionsSchema } from "@server/sync/schema/content";
+import { articlesSchema, collectionsSchema, pagesSchema } from "@server/sync/schema/content";
 import { schemaHash } from "@server/sync/schema/hash";
 import { productsSchema, titleField } from "@server/sync/schema/products";
 
@@ -77,5 +77,22 @@ describe("products schema", () => {
     const schema = collectionsSchema("c", { primaryLocale: "en" });
     expect(schema.enable_nested_fields).toBe(true);
     expect(schema.fields?.[0]).toEqual({ name: "id", type: "string" });
+  });
+
+  it("declares the article fields the builder writes, nested blog fields included", () => {
+    const schema = articlesSchema("a", { primaryLocale: "de" });
+    expect(schema.enable_nested_fields).toBe(true);
+    const fields = new Map(schema.fields?.map((f) => [f.name, f]));
+    expect(fields.get("title")).toMatchObject({ locale: "de", stem: true });
+    expect(fields.get("blog.id")).toMatchObject({ type: "string", facet: true });
+    expect(fields.get("author.name")).toMatchObject({ optional: true, facet: true });
+    expect(fields.get("updated_at")).toEqual({ name: "updated_at", type: "int64" });
+    expect(fields.get("blog.updated_at")).toMatchObject({ optional: true });
+  });
+
+  it("declares no page author, the admin api has none", () => {
+    const names = pagesSchema("p", { primaryLocale: "en" }).fields?.map((f) => f.name);
+    expect(names).toContain("published_at");
+    expect(names).not.toContain("author");
   });
 });

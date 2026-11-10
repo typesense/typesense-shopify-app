@@ -1,8 +1,16 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
 import { forEachLimit } from "../../scripts/dev-store/helper";
-import { idToGid } from "@server/domain/ids";
-import { deleteProduct, setAvailable } from "../../scripts/dev-store/store";
+import { gidToId, idToGid } from "@server/domain/ids";
+import {
+  createArticle,
+  createBlog,
+  createPage,
+  deletePage,
+  deleteProduct,
+  setAvailable,
+  updatePage,
+} from "../../scripts/dev-store/store";
 import { type E2eEnvironment, preflight } from "./support/environment";
 import { recordTiming, writeResults } from "./support/results";
 import {
@@ -10,6 +18,8 @@ import {
   deleteProductIfExists,
   type ProductShape,
   sweep,
+  sweepContent,
+  TEST_HANDLE_PREFIX,
   TEST_TAG,
   type TestProduct,
   updateTitle,
@@ -24,10 +34,34 @@ const QUIET = 15_000;
 // a window closes 30 s after its first id at the latest, so the burst has to be sent within it
 const BURST_WINDOW_MS = 30_000;
 const BURST_CONCURRENCY = 5;
+// the app reconciles content at its interval, on the clock. a change in the minute before a run may not be in
+// shopify's search yet, so the test waits for the run after that one, and gives a run two minutes
+const SEARCH_LAG_MS = 60_000;
+const RUN_MS = 2 * 60_000;
+
+// what an earlier run would have indexed
+const seeded = (id: string) => ({
+  id,
+  title: "seeded",
+  handle: `seeded-${id}`,
+  body_html: "",
+  body_html_safe: "",
+  created_at: 0,
+  updated_at: 0,
+});
+
+const nextRun = (at: number, intervalMs: number) => Math.ceil(at / intervalMs) * intervalMs;
+
+const contentRunAfter = (at: number, intervalMs: number) => {
+  const next = nextRun(at, intervalMs);
+  return next - at < SEARCH_LAG_MS ? next + intervalMs : next;
+};
 
 const pre = await preflight(process.env);
 if (!pre.ok) {
   process.stderr.write(`[e2e] skipped: ${pre.reason}\n`);
+} else if (pre.env.contentSkip !== null) {
+  process.stderr.write(`[e2e] content test skipped: ${pre.env.contentSkip}\n`);
 }
 
 const env = (): E2eEnvironment => {
@@ -68,6 +102,12 @@ const refetchesSettled = () =>
 describe.skipIf(!pre.ok)("sync against the dev store", () => {
   const products: Array<string> = [];
   const stamp = Date.now();
+
+  const name = (label: string) => ({
+    title: `${TEST_TAG} ${label} ${stamp}`,
+    handle: `${TEST_HANDLE_PREFIX}${label}-${stamp}`,
+    body: `<p>${label}</p>`,
+  });
 
   const newProduct = async (label: string, shape?: ProductShape) => {
     const { admin, publicationId } = env();
@@ -174,6 +214,69 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     recordTiming("outOfStockVisibleMs", outOfStock.elapsedMs);
     expect(outOfStock.value.map((d) => d.inventory_available)).toEqual([false]);
   });
+
+  it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
+    "reconciles blog posts and pages on a scheduled run",
+    async () => {
+      const { admin, index, contentIntervalMs } = env();
+      // leftovers of a run that stopped before its teardown
+      (await sweepContent(admin)).unwrap();
+      const page = async (label: string) =>
+        gidToId((await createPage(admin, { ...name(label), isPublished: true })).unwrap().id);
+      try {
+        const blog = (
+          await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("blog").handle })
+        ).unwrap();
+        const article = async (label: string, extra: Record<string, unknown>) =>
+          gidToId(
+            (
+              await createArticle(admin, { ...name(label), blogId: blog.id, author: { name: TEST_TAG }, ...extra })
+            ).unwrap().id,
+          );
+        const [edited, unpublished, deleted, added] = [
+          await page("edited"),
+          await page("unpublished"),
+          await page("deleted"),
+          await page("added"),
+        ];
+        const posted = await article("posted", { isPublished: true });
+        const draft = await article("draft", { isPublished: false });
+        const scheduled = await article("scheduled", { isPublished: false, publishDate: "2099-01-01T00:00:00Z" });
+
+        (await index.seedContent("pages", [seeded(edited), seeded(unpublished), seeded(deleted)])).unwrap();
+
+        const editedTitle = `${TEST_TAG} edited again ${stamp}`;
+        (await updatePage(admin, idToGid("Page", edited), { title: editedTitle })).unwrap();
+        (await updatePage(admin, idToGid("Page", unpublished), { isPublished: false })).unwrap();
+        (await deletePage(admin, idToGid("Page", deleted))).unwrap();
+
+        const changedAt = Date.now();
+        const runAt = contentRunAfter(changedAt, contentIntervalMs);
+        const expected = {
+          pages: [
+            { id: edited, title: editedTitle },
+            { id: added, title: name("added").title },
+          ].toSorted((a, b) => a.id.localeCompare(b.id)),
+          articles: [{ id: posted, title: name("posted").title }],
+        };
+        // content has no webhook and the test starts no build or reconcile, so only a scheduled run writes it
+        const reconciled = await waitFor(
+          "the content run",
+          async () => ({
+            pages: (await index.contentDocs("pages", [edited, unpublished, deleted, added])).unwrap(),
+            articles: (await index.contentDocs("articles", [posted, draft, scheduled])).unwrap(),
+          }),
+          (docs) => JSON.stringify(docs) === JSON.stringify(expected),
+          { timeoutMs: runAt - changedAt + RUN_MS, intervalMs: 5_000, from: changedAt },
+        );
+        recordTiming("contentVisibleMs", reconciled.elapsedMs);
+        expect(reconciled.value).toEqual(expected);
+      } finally {
+        (await sweepContent(admin)).unwrap();
+      }
+    },
+    (pre.ok ? pre.env.contentIntervalMs : 0) + SEARCH_LAG_MS + RUN_MS + 120_000,
+  );
 
   it("removes every variant document when the product is deleted", async () => {
     const product = await newProduct("delete");

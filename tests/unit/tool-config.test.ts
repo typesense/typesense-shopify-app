@@ -96,6 +96,19 @@ describe("tool config", () => {
     expect(result.value.import).toEqual({ documentsPerRequest: 1000, timeoutSeconds: 3600, retrySeconds: 300 });
     expect(result.value.bulk).toEqual({ pollSeconds: 60 });
     expect(result.value.refetch).toEqual({ idsPerRequest: 50, quietSeconds: 5, maxWaitSeconds: 30 });
+    expect(result.value.reconcile).toEqual({ contentIntervalMinutes: 15 });
+  });
+
+  it("reads the content reconcile interval and rejects one that does not divide the hour", async () => {
+    for (const minutes of [1, 10, 30, 60]) {
+      const result = await load(withShopify({ reconcile: { content_interval_minutes: minutes } }));
+      expect(result.isOk() && result.value.reconcile).toEqual({ contentIntervalMinutes: minutes });
+    }
+    for (const minutes of [0, 7, 25, 90, 2.5]) {
+      expect(await failureMessage(withShopify({ reconcile: { content_interval_minutes: minutes } }))).toContain(
+        "shopify.reconcile.content_interval_minutes",
+      );
+    }
   });
 
   it("reads the bulk poll interval and rejects one that is not positive", async () => {
@@ -228,17 +241,19 @@ describe("tool config", () => {
   });
 
   it("accepts only the indexing settings this release reads", async () => {
-    const read = await load(withIndexing({ collections: false, namedTags: true, ignoreTags: ["hide"] }));
+    const read = await load(withIndexing({ collections: false, pages: true, namedTags: true, ignoreTags: ["hide"] }));
     expect(read.isOk() && read.value.seeds.indexing).toEqual({
       collections: false,
+      articles: false,
+      pages: true,
       namedTags: true,
       ignoreTags: ["hide"],
     });
     const message = await failureMessage(
-      withIndexing({ indexingMode: "VARIANT", orderCountWindowDays: 90, articles: true, markets: {} }),
+      withIndexing({ indexingMode: "VARIANT", orderCountWindowDays: 90, markets: {}, b2b: false }),
     );
     expect(message).toContain("settings.indexing: ");
-    for (const key of ["indexingMode", "orderCountWindowDays", "articles", "markets"]) {
+    for (const key of ["indexingMode", "orderCountWindowDays", "markets", "b2b"]) {
       expect(message).toContain(key);
     }
   });

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createCatalog, updatedSince } from "@server/shopify/catalog";
+import { createCatalog, PUBLISHED, updatedSince } from "@server/shopify/catalog";
 import { fakeShopifyAdmin, type FakeResponses } from "@server/shopify/fakeAdmin";
 import { normalizeProduct, rawFromRefetch, RefetchProduct } from "@server/shopify/normalize";
 
@@ -46,6 +46,41 @@ const collection = (id: number) => ({
   image: null,
   productsCount: { count: 2 },
   onlineStorePublished: true,
+});
+
+const article = (id: number) => ({
+  id: `gid://shopify/Article/${id}`,
+  title: `Article ${id}`,
+  handle: `a${id}`,
+  body: "",
+  tags: [],
+  templateSuffix: null,
+  createdAt: "2026-10-01T00:00:00Z",
+  updatedAt: null,
+  publishedAt: "2026-10-01T00:00:00Z",
+  isPublished: true,
+  image: null,
+  author: null,
+  blog: {
+    id: "gid://shopify/Blog/71",
+    title: "Journal",
+    handle: "journal",
+    commentPolicy: "CLOSED",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: null,
+  },
+});
+
+const contentPage = (id: number) => ({
+  id: `gid://shopify/Page/${id}`,
+  title: `Page ${id}`,
+  handle: `p${id}`,
+  body: "",
+  templateSuffix: null,
+  createdAt: "2026-10-01T00:00:00Z",
+  updatedAt: "2026-10-02T00:00:00Z",
+  publishedAt: null,
+  isPublished: false,
 });
 
 const productGid = (id: number) => ({ id: `gid://shopify/Product/${id}` });
@@ -166,6 +201,61 @@ describe("catalog", () => {
       ["501", "c501"],
       ["502", null],
     ]);
+  });
+
+  it("refetches articles and pages in batches, a deleted one without input", async () => {
+    const known = new Map<string, unknown>([
+      ["gid://shopify/Article/601", article(601)],
+      ["gid://shopify/Article/603", article(603)],
+      ["gid://shopify/Page/801", contentPage(801)],
+    ]);
+    const { catalog, calls } = setup(
+      { typesenseArticlesRefetch: nodesFor(known), typesensePagesRefetch: nodesFor(known) },
+      2,
+    );
+    const articles = await catalog.refetchArticles(["601", "602", "603"]);
+    expect(articles.isOk() && articles.value.map((r) => [r.id, r.input?.blog.commentable ?? null])).toEqual([
+      ["601", false],
+      ["602", null],
+      ["603", false],
+    ]);
+    expect(calls("typesenseArticlesRefetch").map((c) => c.variables.ids)).toEqual([
+      ["gid://shopify/Article/601", "gid://shopify/Article/602"],
+      ["gid://shopify/Article/603"],
+    ]);
+    const pages = await catalog.refetchPages(["801", "802"]);
+    expect(pages.isOk() && pages.value.map((r) => [r.id, r.input?.isPublished ?? null])).toEqual([
+      ["801", false],
+      ["802", null],
+    ]);
+  });
+
+  it("names the article whose node does not decode", async () => {
+    const known = new Map<string, unknown>([["gid://shopify/Article/601", { ...article(601), blog: null }]]);
+    const { catalog } = setup({ typesenseArticlesRefetch: nodesFor(known) });
+    const result = await catalog.refetchArticles(["601"]);
+    expect(result.isErr() && result.error.message).toContain("article 601");
+  });
+
+  it("lists article, page and blog ids across pages with the search query", async () => {
+    const { catalog, calls } = setup({
+      typesenseArticleIds: byCursor({
+        start: { articles: page([{ id: "gid://shopify/Article/601" }], "a") },
+        a: { articles: page([{ id: "gid://shopify/Article/602" }]) },
+      }),
+      typesensePageIds: byCursor({ start: { pages: page([{ id: "gid://shopify/Page/801" }]) } }),
+      typesenseBlogIds: byCursor({ start: { blogs: page([{ id: "gid://shopify/Blog/71" }]) } }),
+    });
+    const seen: Array<string> = [];
+    const visit = (id: string) => {
+      seen.push(id);
+    };
+    expect((await catalog.articleIds(PUBLISHED, visit)).isOk()).toBe(true);
+    expect((await catalog.pageIds(updatedSince("2026-10-01T00:00:00Z"), visit)).isOk()).toBe(true);
+    expect((await catalog.blogIds(updatedSince("2026-10-01T00:00:00Z"), visit)).isOk()).toBe(true);
+    expect(seen).toEqual(["601", "602", "801", "71"]);
+    expect(calls("typesenseArticleIds").map((c) => c.variables.query)).toEqual([PUBLISHED, PUBLISHED]);
+    expect(calls("typesensePageIds")[0]?.variables.query).toBe("updated_at:>='2026-10-01T00:00:00Z'");
   });
 
   it("lists a collection's products across pages in the collection's order", async () => {

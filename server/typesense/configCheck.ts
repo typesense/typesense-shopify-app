@@ -3,7 +3,7 @@ import { createCluster, type ClusterConfig, type TypesenseCluster } from "./clus
 import { probeConfig } from "./clusterStatus";
 import { KEY_PREFIX_LENGTH, listKeys } from "./keys";
 import type { ShopNamespace } from "./namespace";
-import { missingAdminAccess } from "./naming";
+import { type Alias, missingAdminAccess } from "./naming";
 
 export interface ConfigCheck {
   // what a developer has to fix in the config file, the env or the cluster
@@ -14,11 +14,13 @@ export interface ConfigCheckDeps {
   readonly cluster: TypesenseCluster;
   readonly config: ClusterConfig;
   readonly namespace: ShopNamespace;
+  // the aliases the settings turn on, the key needs no others
+  readonly indexed: ReadonlyArray<Alias>;
 }
 
 export const nodeLabel = (node: Node): string => `${node.protocol}://${node.host}:${node.port}${node.path ?? ""}`;
 
-export const createConfigCheck = ({ cluster, config, namespace }: ConfigCheckDeps): ConfigCheck => {
+export const createConfigCheck = ({ cluster, config, namespace, indexed }: ConfigCheckDeps): ConfigCheck => {
   const nodes = [...config.nodes, ...(config.nearestNode === null ? [] : [config.nearestNode])];
   const probes = nodes.map((node) => ({
     node,
@@ -61,7 +63,7 @@ export const createConfigCheck = ({ cluster, config, namespace }: ConfigCheckDep
     if (match === undefined || others.length > 0) {
       return [];
     }
-    const missing = missingAdminAccess(match, ns.value);
+    const missing = missingAdminAccess(match, ns.value, indexed);
     return missing.length === 0 ? [] : [`The admin key is missing ${missing.join(", ")}`];
   };
 

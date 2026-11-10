@@ -134,6 +134,43 @@ export const syntheticProductsJsonl = (options: SyntheticOptions): string => {
   return out.join("");
 };
 
+export const articleLine = (id: string, patch: Readonly<Record<string, unknown>> = {}) => ({
+  id: `gid://shopify/Article/${id}`,
+  title: `Article ${id}`,
+  handle: `article-${id}`,
+  body: `<p>Article ${id}</p>`,
+  tags: ["news"],
+  templateSuffix: null,
+  createdAt: iso,
+  updatedAt: iso,
+  publishedAt: iso,
+  isPublished: true,
+  image: null,
+  author: { name: "Ada" },
+  blog: {
+    id: "gid://shopify/Blog/71",
+    title: "Journal",
+    handle: "journal",
+    commentPolicy: "MODERATED",
+    createdAt: iso,
+    updatedAt: null,
+  },
+  ...patch,
+});
+
+export const pageLine = (id: string, patch: Readonly<Record<string, unknown>> = {}) => ({
+  id: `gid://shopify/Page/${id}`,
+  title: `Page ${id}`,
+  handle: `page-${id}`,
+  body: `<p>Page ${id}</p>`,
+  templateSuffix: null,
+  createdAt: iso,
+  updatedAt: iso,
+  publishedAt: null,
+  isPublished: true,
+  ...patch,
+});
+
 export const collectionLine = (id: string, handle: string, sortOrder: string, productsCount: number) => ({
   id: `gid://shopify/Collection/${id}`,
   handle,

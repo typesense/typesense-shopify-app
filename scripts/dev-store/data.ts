@@ -215,3 +215,45 @@ export const manualCollections = (): Array<PlannedCollection> =>
     "Lookbook",
     "Archive",
   ].map((title, i) => ({ handle: `${HANDLE_PREFIX}manual-${slug(title)}`, title, publish: i % 4 !== 3 }));
+
+export const BLOG = { handle: `${HANDLE_PREFIX}journal`, title: "Journal" } as const;
+
+export interface PlannedContent {
+  readonly handle: string;
+  readonly title: string;
+  readonly body: string;
+  readonly isPublished: boolean;
+  // with isPublished false, a date ahead schedules it. shopify refuses both together
+  readonly publishDate?: string;
+  readonly tags?: ReadonlyArray<string>;
+}
+
+// a draft and a scheduled post, which search leaves out until the online store shows them
+export const articles = (): Array<PlannedContent> =>
+  [
+    "Winter layering",
+    "Choosing a backpack",
+    "Sneaker care",
+    "Packing for a weekend",
+    "Rain gear that lasts",
+    "Dressing for the studio",
+    "Gift guide",
+    "How we test our jackets",
+    "Draft notes",
+    "Spring preview",
+  ].map((title, i) => ({
+    handle: `${HANDLE_PREFIX}article-${slug(title)}`,
+    title,
+    body: `<p>${title}: a test post about ${at(PRODUCT_TYPES, i).toLowerCase()}s from ${at(VENDORS, i)}.</p>`,
+    isPublished: title !== "Draft notes" && title !== "Spring preview",
+    ...(title === "Spring preview" ? { publishDate: "2099-03-01T09:00:00Z" } : {}),
+    tags: [MARKER, at(["guides", "news", "care"], i)],
+  }));
+
+export const pages = (): Array<PlannedContent> =>
+  ["Shipping", "Returns", "Size guide", "Care instructions", "About us", "Old campaign"].map((title) => ({
+    handle: `${HANDLE_PREFIX}page-${slug(title)}`,
+    title,
+    body: `<h2>${title}</h2><p>A test page about ${title.toLowerCase()}.</p>`,
+    isPublished: title !== "Old campaign",
+  }));

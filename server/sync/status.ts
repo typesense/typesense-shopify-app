@@ -114,6 +114,8 @@ export interface SyncStatusDeps {
 const WAITING_IN: { readonly [R in SyncResource]: ReadonlyArray<RefetchResource> } = {
   products: ["products", "inventory_items"],
   collections: ["collections"],
+  articles: [],
+  pages: [],
 };
 
 const WEBHOOK_PREFIX = stateIds.webhook("");

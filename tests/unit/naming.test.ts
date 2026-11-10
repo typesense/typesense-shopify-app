@@ -77,22 +77,44 @@ describe("naming", () => {
 });
 
 describe("admin key access", () => {
+  const both = ["products", "collections"] as const;
+
   it("accepts the recommended key and a wildcard key", () => {
-    expect(naming.missingAdminAccess({ actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_.*"] }, "s1")).toEqual([]);
-    expect(naming.missingAdminAccess({ actions: ["*"], collections: ["*"] }, "s1")).toEqual([]);
+    for (const key of [
+      { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_.*"] },
+      { actions: ["*"], collections: ["*"] },
+    ]) {
+      expect(naming.missingAdminAccess(key, "s1", naming.ALIASES)).toEqual([]);
+    }
   });
 
   it("lists missing actions and collections outside the key's pattern", () => {
     const actions = naming.ADMIN_KEY_ACTIONS.filter((a) => a !== "debug:list" && !a.startsWith("keys:"));
     expect(
-      naming.missingAdminAccess({ actions: [...actions, "keys:*"], collections: ["^s1_(products|meta).*"] }, "s1"),
+      naming.missingAdminAccess(
+        { actions: [...actions, "keys:*"], collections: ["^s1_(products|meta).*"] },
+        "s1",
+        both,
+      ),
     ).toEqual(["debug:list", "collection s1_collections", "collection s1_collections__1767225600000"]);
     // a key that allows one build's collection fails the next build
     expect(
       naming.missingAdminAccess(
         { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta)$", "^s1_.*__1$"] },
         "s1",
+        both,
       ),
     ).toEqual(["collection s1_products__1767225600000", "collection s1_collections__1767225600000"]);
+  });
+
+  it("asks for the collections of what is indexed only", () => {
+    const key = { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta).*"] };
+    expect(naming.missingAdminAccess(key, "s1", [...both, "pages"])).toEqual([
+      "collection s1_pages",
+      "collection s1_pages__1767225600000",
+    ]);
+    expect(naming.missingAdminAccess({ ...key, collections: ["^s1_(products|meta).*"] }, "s1", ["products"])).toEqual(
+      [],
+    );
   });
 });

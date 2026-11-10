@@ -8,6 +8,7 @@ export const isValidNamespace = (ns: string): boolean => NAMESPACE_PATTERN.test(
 
 // every per shop resource is <ns>_<suffix>, grouped by what it is in typesense
 export const ALIASES = ["products", "collections", "articles", "pages"] as const;
+export type Alias = (typeof ALIASES)[number];
 export const COLLECTIONS = ["queries", "nohits", "meta"] as const;
 export const PRESETS = ["search", "autocomplete", "search_a", "search_b"] as const;
 export const SETS = ["synonyms", "stopwords", "curation"] as const;
@@ -95,17 +96,18 @@ const collectionCovered = (patterns: ReadonlyArray<string>, name: string): boole
 // a build id is a time in milliseconds, so the key is checked against a physical collection named like a real one
 const SAMPLE_BUILD_ID = "1767225600000";
 
-// what an api key lacks compared with the admin key the tool needs for this namespace
+// what an api key lacks compared with the admin key the tool needs for this namespace and what it indexes
 export const missingAdminAccess = (
   key: { readonly actions: ReadonlyArray<string>; readonly collections: ReadonlyArray<string> },
   namespace: string,
+  indexed: ReadonlyArray<Alias>,
 ): ReadonlyArray<string> => [
   ...ADMIN_KEY_ACTIONS.filter((a) => !actionCovered(key.actions, a)),
   ...[
-    resourceName(namespace, "products"),
-    physicalName(resourceName(namespace, "products"), SAMPLE_BUILD_ID),
-    resourceName(namespace, "collections"),
-    physicalName(resourceName(namespace, "collections"), SAMPLE_BUILD_ID),
+    ...indexed.flatMap((alias) => [
+      resourceName(namespace, alias),
+      physicalName(resourceName(namespace, alias), SAMPLE_BUILD_ID),
+    ]),
     resourceName(namespace, "meta"),
   ]
     .filter((name) => !collectionCovered(key.collections, name))

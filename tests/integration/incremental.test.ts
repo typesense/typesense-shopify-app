@@ -5,7 +5,7 @@ import { createDebouncer } from "@server/lib/debouncer";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { createBulk } from "@server/shopify/bulk";
-import { createCatalog } from "@server/shopify/catalog";
+import { createCatalog, PUBLISHED } from "@server/shopify/catalog";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
 import { RefetchProduct } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
@@ -20,7 +20,7 @@ import { ReconcileMode, SYNC_RESOURCES } from "@server/tasks/contracts";
 import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { fixedNamespace } from "@server/typesense/namespace";
-import { collectionLine, type JsonlServer, startJsonlServer } from "../support/bulk";
+import { articleLine, collectionLine, type JsonlServer, pageLine, startJsonlServer } from "../support/bulk";
 import Documents from "typesense/lib/Typesense/Documents";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 import { idleTaskDeps } from "../support/tasks";
@@ -29,6 +29,8 @@ const SHOP_ID = "880002";
 const NS = `s${SHOP_ID}`;
 const PRODUCTS = `${NS}_products`;
 const COLLECTIONS = `${NS}_collections`;
+const ARTICLES = `${NS}_articles`;
+const PAGES = `${NS}_pages`;
 const page = { hasNextPage: false, endCursor: null };
 
 const fixture = RefetchProduct.parse(
@@ -54,6 +56,12 @@ const shop = {
   members: new Map<string, { sortOrder: string; ids: ReadonlyArray<string> }>(),
   // the products of the variants that reference each inventory item
   inventoryItems: new Map<string, ReadonlyArray<string>>(),
+  articles: new Map<string, ContentNode>(),
+  pages: new Map<string, ContentNode>(),
+  // what an updated_at query answers
+  changedContent: new Set<string>(),
+  changedBlogs: new Set<string>(),
+  contentQueries: [] as Array<unknown>,
   hold: null as Promise<void> | null,
   listHold: null as Promise<void> | null,
   bulkHold: null as Promise<void> | null,
@@ -79,6 +87,24 @@ const nodesFrom =
     nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => known.get(numeric(gid)) ?? null),
   });
 
+interface ContentNode {
+  readonly isPublished: boolean;
+  readonly blog?: { readonly id: string };
+}
+
+const contentQueryMatches = (id: string, node: ContentNode, query: unknown): boolean => {
+  if (query === PUBLISHED) {
+    return node.isPublished;
+  }
+  const blog = /^blog_id:(\d+)$/.exec(String(query))?.[1];
+  return blog === undefined ? shop.changedContent.has(id) : node.blog?.id === `gid://shopify/Blog/${blog}`;
+};
+
+const listed = (known: ReadonlyMap<string, ContentNode>, kind: string, query: unknown) =>
+  [...known]
+    .filter(([id, node]) => contentQueryMatches(id, node, query))
+    .map(([id]) => ({ id: `gid://shopify/${kind}/${id}` }));
+
 const responses: FakeResponses = {
   ...shopDetailsResponse(SHOP_ID),
   typesensePublications: {
@@ -95,6 +121,23 @@ const responses: FakeResponses = {
     return answer;
   },
   typesenseCollectionsRefetch: nodesFrom(shop.collections),
+  typesenseArticlesRefetch: nodesFrom(shop.articles),
+  typesensePagesRefetch: nodesFrom(shop.pages),
+  // an updated_at query answers every id here, the published one only the published
+  typesenseArticleIds: (variables: Record<string, unknown>) => {
+    shop.contentQueries.push(variables.query);
+    return { articles: { pageInfo: page, nodes: listed(shop.articles, "Article", variables.query) } };
+  },
+  typesenseBlogIds: (variables: Record<string, unknown>) => {
+    shop.contentQueries.push(variables.query);
+    return {
+      blogs: { pageInfo: page, nodes: [...shop.changedBlogs].map((id) => ({ id: `gid://shopify/Blog/${id}` })) },
+    };
+  },
+  typesensePageIds: (variables: Record<string, unknown>) => {
+    shop.contentQueries.push(variables.query);
+    return { pages: { pageInfo: page, nodes: listed(shop.pages, "Page", variables.query) } };
+  },
   typesenseInventoryItemProducts: (variables: Record<string, unknown>) => ({
     nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => {
       const owners = shop.inventoryItems.get(numeric(gid));
@@ -196,6 +239,7 @@ const services = ({ namespace = NS, idsPerRequest = 50, settings: overrides = {}
     cluster,
     namespace: ns,
     settings,
+    contentIntervalMinutes: 15,
     catalog,
     bulk: createBulk({ admin, fetch, log: silentLogger, settings: { pollSeconds: 1 } }),
     refetch,
@@ -247,6 +291,28 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   ...extra,
 });
 
+const storedArticle = (id: string) => ({
+  id,
+  title: "Old",
+  handle: `a-${id}`,
+  body_html: "",
+  body_html_safe: "",
+  tags: [],
+  blog: { id: "71", title: "Journal", handle: "journal" },
+  created_at: 0,
+  updated_at: 0,
+});
+
+const storedPage = (id: string) => ({
+  id,
+  title: "Old",
+  handle: `p-${id}`,
+  body_html: "",
+  body_html_safe: "",
+  created_at: 0,
+  updated_at: 0,
+});
+
 const storedCollection = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   title: "Old",
@@ -262,7 +328,7 @@ const storedCollection = (id: string, extra: Record<string, unknown> = {}) => ({
 beforeAll(async () => {
   [ts, files] = await Promise.all([startTypesense(), startJsonlServer()]);
   cluster = createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(ts.apiKey) });
-  for (const resource of ["products", "collections"] as const) {
+  for (const resource of SYNC_RESOURCES) {
     const physical = `${NS}_${resource}__1`;
     await cluster.client.collections().create(schemaFor(resource, physical, defaultIndexSettings, "en"));
     await cluster.client.aliases().upsert(`${NS}_${resource}`, { collection_name: physical });
@@ -282,13 +348,18 @@ beforeEach(async () => {
   shop.collections.clear();
   shop.members.clear();
   shop.inventoryItems.clear();
+  shop.articles.clear();
+  shop.pages.clear();
+  shop.changedContent.clear();
+  shop.changedBlogs.clear();
+  shop.contentQueries = [];
   shop.hold = null;
   shop.listHold = null;
   shop.bulkHold = null;
   shop.productQueries = [];
   shop.collectionQueries = [];
   files.set("product-ids", "");
-  for (const collection of [PRODUCTS, COLLECTIONS]) {
+  for (const collection of [PRODUCTS, COLLECTIONS, ARTICLES, PAGES]) {
     await cluster.client.collections(collection).documents().delete({ filter_by: "updated_at:>=0" });
   }
   const store = createStateStore({ cluster, namespace: fixedNamespace(NS), now: Date.now, log: silentLogger });
@@ -680,6 +751,54 @@ describe("reconcile", () => {
     const result = await app.reconcile.run("products", null, "id_diff");
     expect(result.isErr() && result.error._tag).toBe("DecodeFailed");
     expect(app.calls("typesenseProductsRefetch")).toEqual([]);
+  });
+
+  it("writes the blog posts updated since a time and deletes one that is no longer published", async () => {
+    await seed(ARTICLES, [storedArticle("601"), storedArticle("602")]);
+    shop.articles.set("601", articleLine("601", { title: "Edited" }));
+    shop.articles.set("602", articleLine("602", { isPublished: false }));
+    shop.changedContent = new Set(["601", "602"]);
+    const app = services({ settings: { articles: true } });
+
+    const report = (await app.reconcile.run("articles", "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+    expect(report).toMatchObject({ resource: "articles", written: 1, deleted: 1 });
+    expect(shop.contentQueries).toEqual(["updated_at:>='2026-09-01T00:00:00Z'", "updated_at:>='2026-09-01T00:00:00Z'"]);
+    expect((await docsIn(ARTICLES)).map((d) => [d.id, d.title])).toEqual([["601", "Edited"]]);
+  });
+
+  it("refetches every article of a blog edited since a time, which the articles' own times miss", async () => {
+    await seed(ARTICLES, [storedArticle("601"), storedArticle("603")]);
+    const renamed = { ...articleLine("601").blog, title: "Notes", handle: "notes" };
+    shop.articles.set("601", articleLine("601", { blog: renamed }));
+    shop.articles.set("603", articleLine("603", { blog: { ...renamed, id: "gid://shopify/Blog/72" } }));
+    shop.changedBlogs = new Set(["71"]);
+    const app = services({ settings: { articles: true } });
+
+    const report = (await app.reconcile.run("articles", "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+    expect(report).toMatchObject({ written: 1, deleted: 0 });
+    expect(shop.contentQueries).toEqual([
+      "updated_at:>='2026-09-01T00:00:00Z'",
+      "updated_at:>='2026-09-01T00:00:00Z'",
+      "blog_id:71",
+    ]);
+    expect(await docsIn(ARTICLES)).toEqual([
+      expect.objectContaining({ id: "601", blog: expect.objectContaining({ title: "Notes", handle: "notes" }) }),
+      expect.objectContaining({ id: "603", blog: expect.objectContaining({ title: "Journal" }) }),
+    ]);
+  });
+
+  it("compares published pages with the index: deletes the gone and the unpublished, adds the missing", async () => {
+    await seed(PAGES, [storedPage("801"), storedPage("802"), storedPage("804")]);
+    shop.pages.set("802", pageLine("802", { isPublished: false }));
+    shop.pages.set("803", pageLine("803"));
+    shop.pages.set("804", pageLine("804"));
+    const app = services({ settings: { pages: true } });
+
+    const report = (await app.reconcile.run("pages", null, "id_diff")).unwrap();
+    expect(report).toMatchObject({ resource: "pages", since: null, written: 1, deleted: 2 });
+    expect(shop.contentQueries).toEqual([PUBLISHED]);
+    expect(refetchedIds(app.calls("typesensePagesRefetch"))).toEqual([["803", "801", "802"]]);
+    expect((await docsIn(PAGES)).map((d) => d.id)).toEqual(["803", "804"]);
   });
 
   it("skips a resource that is not indexed", async () => {

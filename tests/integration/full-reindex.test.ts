@@ -25,8 +25,10 @@ import Alias from "typesense/lib/Typesense/Alias";
 import Aliases from "typesense/lib/Typesense/Aliases";
 import Documents from "typesense/lib/Typesense/Documents";
 import {
+  articleLine,
   collectionLine,
   type JsonlServer,
+  pageLine,
   productLine,
   startJsonlServer,
   syntheticProductsJsonl,
@@ -114,7 +116,9 @@ const responses: FakeResponses = {
   }),
   typesenseBulkRunning: { bulkOperations: { nodes: [] } },
   typesenseBulkRun: async (variables: Record<string, unknown>) => {
-    const kind = String(variables.query).includes("products {") ? "products" : "collections";
+    const query = String(variables.query);
+    // the products query names collections too, so it is matched first
+    const kind = ["products", "collections", "articles", "pages"].find((k) => query.includes(`${k} {`)) ?? "?";
     const gid = `gid://shopify/BulkOperation/${operations.size + 1}`;
     operations.set(gid, kind);
     await onBulkRun(kind);
@@ -134,7 +138,7 @@ const responses: FakeResponses = {
         status,
         errorCode: status === "FAILED" ? "INTERNAL_SERVER_ERROR" : null,
         objectCount: "0",
-        url: status === "COMPLETED" ? files.url(kind === "products" ? productsFile : "collections") : null,
+        url: status === "COMPLETED" ? files.url(kind === "products" ? productsFile : (kind ?? "?")) : null,
       },
     };
   },
@@ -200,6 +204,7 @@ const services = (options: Options = {}) => {
     cluster,
     namespace,
     settings,
+    contentIntervalMinutes: 15,
     catalog,
     bulk,
     refetch,
@@ -290,6 +295,17 @@ beforeAll(async () => {
     "collections",
     lines([collectionLine("501", "winter", "MANUAL", 3), collectionLine("502", "best", "BEST_SELLING", 0)]),
   );
+  files.set(
+    "articles",
+    lines([
+      articleLine("601"),
+      articleLine("602", { isPublished: false }),
+      articleLine("603", { isPublished: false, publishedAt: "2099-01-01T00:00:00Z" }),
+      articleLine("604", { tags: ["typesense-ignore"] }),
+      { ...articleLine("605"), blog: null },
+    ]),
+  );
+  files.set("pages", lines([pageLine("801"), pageLine("802", { title: "Draft [hidden]" })]));
   app = services();
 });
 
@@ -458,6 +474,23 @@ describe("full reindex", () => {
       ["products", listed.toSorted()],
       ["products", listed.toSorted()],
     ]);
+  });
+
+  it("builds the articles and pages the online store shows and counts a record that does not decode", async () => {
+    const content = services({ settings: { articles: true, pages: true } });
+    expect((await content.reindex.missingAliases()).unwrap()).toEqual(expect.arrayContaining(["articles", "pages"]));
+    const articles = (await content.reindex.run("articles", "manual")).unwrap();
+    expect(articles?.report).toMatchObject({ written: 1, failed: 1 });
+    expect(articles?.report.failures[0]).toContain("gid://shopify/Article/605");
+    expect(await docsIn(`${NS}_articles`)).toEqual([
+      expect.objectContaining({ id: "601", blog: expect.objectContaining({ id: "71", handle: "journal" }) }),
+    ]);
+    (await content.reindex.run("pages", "manual")).unwrap();
+    expect((await docsIn(`${NS}_pages`)).map((d) => d.id)).toEqual(["801"]);
+    const missing = (await content.reindex.missingAliases()).unwrap();
+    expect(missing).not.toContain("articles");
+    expect(missing).not.toContain("pages");
+    expect((await content.reindex.schemaDrift()).unwrap()).toEqual([]);
   });
 
   it("skips a resource that is not indexed", async () => {

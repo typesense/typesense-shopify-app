@@ -64,6 +64,8 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
   refetch: {
     products: () => Promise.resolve(Result.ok(emptyRefetchReport)),
     collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+    articles: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+    pages: () => Promise.resolve(Result.ok(emptyRefetchReport)),
     inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
   },
   reconcile: { run: () => Promise.resolve(Result.ok(null)), running: () => [] },

@@ -88,6 +88,8 @@ describe("app", () => {
         expect(resources.map((r) => [r.resource, r.lastFinished?.status, r.collection?.documents])).toEqual([
           ["products", "DONE", 4],
           ["collections", "DONE", 1],
+          ["articles", undefined, undefined],
+          ["pages", undefined, undefined],
         ]);
       },
       { timeout: 20_000, interval: 100 },
@@ -153,6 +155,8 @@ describe("app", () => {
           expect(resources.map((r) => [r.resource, r.collection?.documents])).toEqual([
             ["products", 4],
             ["collections", 1],
+            ["articles", undefined],
+            ["pages", undefined],
           ]);
         },
         { timeout: 20_000, interval: 100 },
@@ -212,7 +216,7 @@ describe("app", () => {
 
   it("reads the indexing settings from the config file", async () => {
     const app = createApp({
-      config: testConfig(SHOP, ts, { seeds: { indexing: { collections: false } } }),
+      config: testConfig(SHOP, ts, { seeds: { indexing: { collections: false, pages: true } } }),
       admin: fakeShopifyAdmin(responses),
       fetch,
       log: capturedLogger().log,
@@ -222,6 +226,8 @@ describe("app", () => {
     expect(resources.map((r) => [r.resource, r.enabled])).toEqual([
       ["products", true],
       ["collections", false],
+      ["articles", false],
+      ["pages", true],
     ]);
     expect(app.actions.reindex(["collections"])).toEqual([{ resource: "collections", outcome: "disabled" }]);
     await app.stop();
