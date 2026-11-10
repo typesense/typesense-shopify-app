@@ -39,6 +39,8 @@ export interface ProductShape {
   readonly sizes?: ReadonlyArray<string>;
   // tracked variants start with nothing available and are not sold without stock
   readonly tracked?: boolean;
+  // besides the test tag
+  readonly tags?: ReadonlyArray<string>;
 }
 
 // active, published to the online store, a variant per size
@@ -46,12 +48,12 @@ export const createProduct = (
   admin: ShopifyAdmin,
   publicationId: string,
   title: string,
-  { sizes = ["S", "M", "L"], tracked = false }: ProductShape = {},
+  { sizes = ["S", "M", "L"], tracked = false, tags = [] }: ProductShape = {},
 ): Promise<Result<TestProduct, HelperError>> =>
   setProduct(admin, {
     title,
     status: "ACTIVE",
-    tags: [TEST_TAG],
+    tags: [TEST_TAG, ...tags],
     productOptions: [{ name: "Size", values: sizes.map((name) => ({ name })) }],
     variants: sizes.map((name) => ({
       optionValues: [{ optionName: "Size", name }],

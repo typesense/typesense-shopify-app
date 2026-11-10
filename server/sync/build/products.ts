@@ -1,9 +1,10 @@
 import { optionKey, type StorefrontProduct } from "@typesense-shopify/storefront-config";
-import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
+import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
 import { stripHtml } from "./html";
 import { namedTagsFor, parseTags, type NamedTagValue } from "./namedTags";
+import type { ProductSettings } from "./settings";
 
 export interface BuildContext {
   readonly shopCurrency: string;
@@ -74,7 +75,7 @@ export const hasIgnoredTag = (tags: ReadonlyArray<string>, ignore: ReadonlyArray
 };
 
 // every rule that keeps the product out of the index, empty when it is indexed
-export const visibilityProblems = (input: ProductInput, settings: IndexSettings, now: number): ReadonlyArray<string> => [
+export const visibilityProblems = (input: ProductInput, settings: ProductSettings, now: number): ReadonlyArray<string> => [
   ...(input.status === "ACTIVE" ? [] : [`status is ${input.status.toLowerCase()}`]),
   ...(input.onlineStorePublished ? [] : ["not published to the Online Store"]),
   ...(input.isGiftCard ? ["gift cards are never indexed"] : []),
@@ -84,7 +85,7 @@ export const visibilityProblems = (input: ProductInput, settings: IndexSettings,
   ...(input.variants.every((v) => v.title.includes(HIDDEN_MARKER)) ? [`every variant title contains ${HIDDEN_MARKER}`] : []),
 ];
 
-export const isProductVisible = (input: ProductInput, settings: IndexSettings, now: number): boolean =>
+export const isProductVisible = (input: ProductInput, settings: ProductSettings, now: number): boolean =>
   visibilityProblems(input, settings, now).length === 0;
 
 const gramsPer: Record<WeightUnit, number> = {
@@ -135,7 +136,7 @@ const round = (value: number, digits: number): number => {
 
 export const buildProductDocuments = (
   input: ProductInput,
-  settings: IndexSettings,
+  settings: ProductSettings,
   ctx: BuildContext,
 ): ReadonlyArray<ProductDocument> => {
   // unreachable, the settings store never hands out a mode that is not available

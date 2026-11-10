@@ -10,14 +10,14 @@ import { REFETCH_IDS_KEPT, type RefetchState, stateIds } from "../state/document
 import type { StateStore, StateStoreError } from "../state/stateStore";
 import type { ConfigPublisher } from "../storefront/configPublisher";
 import { BuildFinishFailed } from "../sync/errors";
-import type { BuildOutcome, FullReindex, FullReindexError } from "../sync/fullReindex";
+import type { BuildOutcome, Drift, FullReindex, FullReindexError } from "../sync/fullReindex";
 import type { Reconcile } from "../sync/reconcile";
 import type { Refetch, RefetchError, RefetchReport } from "../sync/refetch";
 import type { Cleanup } from "../typesense/cleanup";
 import type { ClusterStatus } from "../typesense/clusterStatus";
 import type { TypesenseRequestError } from "../typesense/errors";
 import { classify, describeError } from "./classify";
-import { type RefetchResource, type SyncResource, type TaskName, type TaskPayload, TaskPayloads } from "./contracts";
+import { type RefetchResource, type TaskName, type TaskPayload, TaskPayloads } from "./contracts";
 import { NotStarted, TaskFailed } from "./errors";
 
 const RETRIES = 3;
@@ -214,10 +214,10 @@ export const createTasks = ({
   };
 
   const reindexOnDrift = () =>
-    fullReindex.schemaDrift().then(
-      Result.map((drifted: ReadonlyArray<SyncResource>) => {
-        for (const resource of drifted) {
-          submit("sync.full-reindex", { resource, reason: "schema_change" });
+    fullReindex.drift().then(
+      Result.map((drifted: ReadonlyArray<Drift>) => {
+        for (const { resource, reason } of drifted) {
+          submit("sync.full-reindex", { resource, reason });
         }
       }),
     );

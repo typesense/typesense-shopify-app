@@ -37,6 +37,7 @@ import type { ShopNamespace } from "../typesense/namespace";
 import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
+import { changedSettings, documentSettings } from "./build/settings";
 import type { DeleteLog, DeleteTracking } from "./deleteLog";
 import { BuildCancelled, BuildFinishFailed, type FinishCause } from "./errors";
 import type { Indexer, IndexerError } from "./indexer";
@@ -78,7 +79,13 @@ export interface FullReindex {
   // at boot, before any build can start
   recoverAbandoned(): Promise<Result<number, TypesenseRequestError | StateStoreError>>;
   missingAliases(): Promise<Result<ReadonlyArray<SyncResource>, TypesenseRequestError | ShopifyAdminError>>;
-  schemaDrift(): Promise<Result<ReadonlyArray<SyncResource>, TypesenseRequestError | StateStoreError>>;
+  drift(): Promise<Result<ReadonlyArray<Drift>, TypesenseRequestError | StateStoreError>>;
+}
+
+// a built resource whose schema or documents the current settings would change
+export interface Drift {
+  readonly resource: SyncResource;
+  readonly reason: Extract<BuildReason, "schema_change" | "settings_change">;
 }
 
 export interface FullReindexDeps {
@@ -356,9 +363,7 @@ export const createFullReindex = ({
 
   const populateCollections = (b: Building, publicationId: string): Promise<Result<WriteReport, PopulateError>> =>
     exported(b, collectionsBulkQuery(publicationId), 0, (groups) =>
-      flatDocuments(groups, decodeBulkCollection, (node) =>
-        buildCollectionDocument(normalizeCollection(node), settings, b.ctx),
-      ),
+      flatDocuments(groups, decodeBulkCollection, (node) => buildCollectionDocument(normalizeCollection(node), b.ctx)),
     );
 
   const published =
@@ -377,7 +382,7 @@ export const createFullReindex = ({
       ),
     pages: (b) =>
       exported(b, pagesBulkQuery, 0, (groups) =>
-        flatDocuments(groups, decodeBulkPage, (node) => buildPageDocument(normalizePage(node), settings, b.ctx)),
+        flatDocuments(groups, decodeBulkPage, (node) => buildPageDocument(normalizePage(node), b.ctx)),
       ),
   };
 
@@ -503,7 +508,10 @@ export const createFullReindex = ({
     check("stale collection sweep", await dropStale(b.alias, (name) => name === b.physical));
     check(
       "schema hash write",
-      await store.put("schema", stateIds.schema(b.resource), { schemaHash: schemaHash(b.schema) }),
+      await store.put("schema", stateIds.schema(b.resource), {
+        schemaHash: schemaHash(b.schema),
+        settings: documentSettings(b.resource, settings),
+      }),
     );
     const errors = [...report.failures, ...problems.map((p) => `${p.step} failed: ${p.cause.message}`)];
     check(
@@ -647,7 +655,7 @@ export const createFullReindex = ({
     return Result.ok(missing);
   };
 
-  const schemaDrift: FullReindex["schemaDrift"] = async () => {
+  const drift: FullReindex["drift"] = async () => {
     const shop = await shopDetails.get();
     if (shop.isErr()) {
       return shop;
@@ -656,27 +664,39 @@ export const createFullReindex = ({
     if (ns.isErr()) {
       return ns;
     }
-    const drifted: Array<SyncResource> = [];
+    const drifted: Array<Drift> = [];
     for (const resource of indexed()) {
       const alias = resourceName(ns.value, resource);
       const found = await searchable(cluster, alias);
       if (found.isErr()) {
         return found;
       }
-      if (!found.value) {
+      // a running build records the current schema and settings before it lets go of the lock, and a record read
+      // while it runs could start a second build once it has finished
+      if (!found.value || builds.active().some((build) => build.resource === resource)) {
         continue;
       }
       const stored = await store.get("schema", stateIds.schema(resource));
       if (stored.isErr()) {
         return stored;
       }
-      const current = schemaHash(schemaFor(resource, alias, settings, shop.value.primaryLocale));
-      if (stored.value !== null && stored.value.schemaHash !== current) {
-        drifted.push(resource);
+      // a missing record is not a difference
+      if (stored.value === null) {
+        continue;
+      }
+      if (stored.value.schemaHash !== schemaHash(schemaFor(resource, alias, settings, shop.value.primaryLocale))) {
+        drifted.push({ resource, reason: "schema_change" });
+        continue;
+      }
+      // an index built before settings were recorded counts as built with none
+      const changed = changedSettings(stored.value.settings ?? {}, documentSettings(resource, settings));
+      if (changed.length > 0) {
+        log.info("settings changed since the last build", { resource, changed });
+        drifted.push({ resource, reason: "settings_change" });
       }
     }
     return Result.ok(drifted);
   };
 
-  return { run, recoverAbandoned, missingAliases, schemaDrift };
+  return { run, recoverAbandoned, missingAliases, drift };
 };

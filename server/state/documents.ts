@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IndexSettings } from "../domain/indexSettings";
 import { BuildReason } from "../tasks/contracts";
 
 export const BuildStatus = z.enum(["PENDING", "RUNNING", "SWAPPING", "DONE", "FAILED", "CANCELLED"]);
@@ -28,7 +29,8 @@ export const ReconcileState = z.object({
 });
 export type ReconcileState = z.infer<typeof ReconcileState>;
 
-export const SchemaState = z.object({ schemaHash: z.string() });
+// settings are the ones the documents were built from, absent on an index built before they were recorded
+export const SchemaState = z.object({ schemaHash: z.string(), settings: IndexSettings.partial().optional() });
 export type SchemaState = z.infer<typeof SchemaState>;
 
 export const SearchKeyState = z.object({ id: z.number(), value: z.string() });

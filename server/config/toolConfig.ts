@@ -179,7 +179,12 @@ export const ToolConfigFile = z
         "Prefix of the collections and aliases the tool creates, which also bounds what its search key can read: a lowercase letter, then up to 23 lowercase letters or digits. Defaults to `s` and the shop's numeric id.",
     }),
     settings: z
-      .strictObject({ indexing: IndexingSeed.optional().meta({ description: "What is indexed." }) })
+      .strictObject({
+        indexing: IndexingSeed.optional().meta({
+          description:
+            "What is indexed. When the tool starts with a `collections`, `namedTags` or `ignoreTags` that changes the products or blog posts from their last build, it rebuilds them.",
+        }),
+      })
       .optional()
       .meta({ description: "The settings the tool runs with." }),
     cleanup_on_uninstall: z.boolean().default(true).meta({

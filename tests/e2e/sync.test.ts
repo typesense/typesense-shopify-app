@@ -11,6 +11,7 @@ import {
   setAvailable,
   updatePage,
 } from "../../scripts/dev-store/store";
+import { ignoreMoreTags } from "./support/config";
 import { type E2eEnvironment, preflight } from "./support/environment";
 import { recordTiming, writeResults } from "./support/results";
 import {
@@ -38,6 +39,8 @@ const BURST_CONCURRENCY = 5;
 // shopify's search yet, so the test waits for the run after that one, and gives a run two minutes
 const SEARCH_LAG_MS = 60_000;
 const RUN_MS = 2 * 60_000;
+// a reload, the startup steps and the builds of the dev store's catalog take well under a minute
+const REBUILD_TIMEOUT = 3 * 60_000;
 
 // what an earlier run would have indexed
 const seeded = (id: string) => ({
@@ -98,6 +101,19 @@ const titled = (product: TestProduct, title: string, from: number, timeoutMs = V
 
 const refetchesSettled = () =>
   waitForQuiet("refetch record", async () => (await env().index.refetchRecord()).unwrap(), { quietMs: QUIET });
+
+// the builds the startup steps start when the settings their documents depend on differ from the last build's
+const rebuiltForSettings = (from: number) =>
+  waitFor(
+    "products and articles rebuilt for the settings",
+    () =>
+      Promise.all(["products", "articles"].map(async (resource) => (await env().index.latestBuild(resource)).unwrap())),
+    (builds) =>
+      builds.every(
+        (b) => b?.reason === "settings_change" && b.status === "DONE" && Date.parse(b.startedAt ?? "") >= from,
+      ),
+    { timeoutMs: REBUILD_TIMEOUT, intervalMs: 1_000, from },
+  );
 
 describe.skipIf(!pre.ok)("sync against the dev store", () => {
   const products: Array<string> = [];
@@ -276,6 +292,59 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       }
     },
     (pre.ok ? pre.env.contentIntervalMs : 0) + SEARCH_LAG_MS + RUN_MS + 120_000,
+  );
+
+  it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
+    "rebuilds products and posts when the ignore tags change, and again when they change back",
+    async () => {
+      const { admin, index, configPath } = env();
+      // a run that stopped before restoring the config file leaves its own tag ignored, never the next run's
+      const ignoredTag = `${TEST_TAG}-ignored-${stamp}`;
+      (await sweepContent(admin)).unwrap();
+      try {
+        const createdAt = Date.now();
+        const product = await newProduct("ignored", { sizes: ["One"], tags: [ignoredTag] });
+        const blog = (
+          await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("ignored-blog").handle })
+        ).unwrap();
+        const post = gidToId(
+          (
+            await createArticle(admin, {
+              ...name("ignored-post"),
+              blogId: blog.id,
+              author: { name: TEST_TAG },
+              isPublished: true,
+              tags: [ignoredTag],
+            })
+          ).unwrap().id,
+        );
+        await indexed(product, createdAt);
+        // the post would wait for the next content run, so it starts as an earlier run would have indexed it
+        const blogFields = { tags: [ignoredTag], blog: { id: "0", title: "seeded", handle: "seeded" } };
+        (await index.seedContent("articles", [{ ...seeded(post), ...blogFields }])).unwrap();
+        const posts = async () => (await index.contentDocs("articles", [post])).unwrap();
+        expect(await posts()).toEqual([{ id: post, title: "seeded" }]);
+
+        const changedAt = Date.now();
+        const config = ignoreMoreTags(configPath, [ignoredTag]);
+        try {
+          recordTiming("settingsRebuildMs", (await rebuiltForSettings(changedAt)).elapsedMs);
+          expect(await docsOf(product)()).toEqual([]);
+          expect(await posts()).toEqual([]);
+
+          const restoredAt = Date.now();
+          config.restore();
+          await rebuiltForSettings(restoredAt);
+          expect((await docsOf(product)()).map((d) => d.id)).toEqual(product.variantIds);
+          expect(await posts()).toEqual([{ id: post, title: name("ignored-post").title }]);
+        } finally {
+          config.restore();
+        }
+      } finally {
+        (await sweepContent(admin)).unwrap();
+      }
+    },
+    VISIBLE_TIMEOUT + 2 * REBUILD_TIMEOUT + 60_000,
   );
 
   it("removes every variant document when the product is deleted", async () => {

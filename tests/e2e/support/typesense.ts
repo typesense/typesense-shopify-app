@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Node } from "@server/domain/connection";
 import { createLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
-import { type RefetchState, stateIds } from "@server/state/documents";
+import { type BuildState, type RefetchState, stateIds } from "@server/state/documents";
 import { createStateStore, type StateStoreError } from "@server/state/stateStore";
 import { searchable } from "@server/sync/fullReindex";
 import { exportWhere, filterIn } from "@server/sync/write";
@@ -27,6 +27,10 @@ export const ProductDoc = z.object({
 });
 export type ProductDoc = z.infer<typeof ProductDoc>;
 
+export interface LatestBuild extends BuildState {
+  readonly buildId: string;
+}
+
 export interface TypesenseIndex {
   readonly namespace: string;
   readonly productsAlias: string;
@@ -36,6 +40,7 @@ export interface TypesenseIndex {
   built(): Promise<Result<boolean, TypesenseRequestError>>;
   productDocs(productId: string): Promise<Result<ReadonlyArray<ProductDoc>, TypesenseRequestError | DecodeFailed>>;
   refetchRecord(): Promise<Result<RefetchState | null, StateStoreError>>;
+  latestBuild(resource: string): Promise<Result<LatestBuild | null, StateStoreError>>;
   contentDocs(
     resource: ContentResource,
     ids: ReadonlyArray<string>,
@@ -91,6 +96,19 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
     },
     productDocs,
     refetchRecord: () => store.get("refetch", stateIds.refetch("products")),
+    // build ids are start times in milliseconds
+    latestBuild: (resource) =>
+      store.list("build").then(
+        Result.map((entries) =>
+          entries
+            .filter(({ id }) => id.startsWith(`build:${resource}:`))
+            .map(({ id, data }): LatestBuild => ({ ...data, buildId: id.slice(id.lastIndexOf(":") + 1) }))
+            .reduce<LatestBuild | null>(
+              (newest, build) => (newest === null || Number(build.buildId) > Number(newest.buildId) ? build : newest),
+              null,
+            ),
+        ),
+      ),
     contentDocs: async (resource, ids) => {
       const docs: Array<ContentDoc> = [];
       const read = await exportWhere(

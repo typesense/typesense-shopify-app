@@ -114,6 +114,9 @@ const responses: FakeResponses = {
   typesenseProductsRefetch: (variables: Record<string, unknown>) => ({
     nodes: (Array.isArray(variables.ids) ? variables.ids : []).map((gid: unknown) => edited.get(numeric(gid)) ?? null),
   }),
+  // the reconcile after an articles build finds nothing new
+  typesenseArticleIds: { articles: { pageInfo: page, nodes: [] } },
+  typesenseBlogIds: { blogs: { pageInfo: page, nodes: [] } },
   typesenseBulkRunning: { bulkOperations: { nodes: [] } },
   typesenseBulkRun: async (variables: Record<string, unknown>) => {
     const query = String(variables.query);
@@ -306,6 +309,10 @@ beforeAll(async () => {
     ]),
   );
   files.set("pages", lines([pageLine("801"), pageLine("802", { title: "Draft [hidden]" })]));
+  files.set(
+    "products-sale",
+    lines([productLine(1), variantLine(1, 1), { ...productLine(2), tags: ["synthetic", "Sale"] }, variantLine(2, 1)]),
+  );
   app = services();
 });
 
@@ -399,13 +406,94 @@ describe("full reindex", () => {
   });
 
   it("reports a built resource whose stored schema hash no longer matches", async () => {
-    expect((await app.reindex.schemaDrift()).unwrap()).toEqual([]);
+    expect((await app.reindex.drift()).unwrap()).toEqual([]);
     const stored = (await app.store.get("schema", stateIds.schema("products"))).unwrap();
     await app.store.put("schema", stateIds.schema("products"), { schemaHash: "outdated" });
-    expect((await app.reindex.schemaDrift()).unwrap()).toEqual(["products"]);
+    expect((await app.reindex.drift()).unwrap()).toEqual([{ resource: "products", reason: "schema_change" }]);
     if (stored !== null) {
       await app.store.put("schema", stateIds.schema("products"), stored);
     }
+  });
+
+  it("reports products and articles built with settings their documents depend on that have changed since", async () => {
+    const namespace = "drifted";
+    const built = services({ namespace, settings: { articles: true } });
+    (await built.reindex.run("products", "manual")).unwrap();
+    (await built.reindex.run("articles", "manual")).unwrap();
+    expect((await built.reindex.drift()).unwrap()).toEqual([]);
+
+    const unchanged = services({
+      namespace,
+      settings: { articles: true, ignoreTags: ["Algolia-Ignore ", "typesense-ignore", "algolia-ignore"], b2b: true },
+    });
+    expect((await unchanged.reindex.drift()).unwrap()).toEqual([]);
+
+    const changed = services({ namespace, settings: { articles: true, ignoreTags: ["typesense-ignore", "news"] } });
+    expect((await changed.reindex.drift()).unwrap()).toEqual([
+      { resource: "products", reason: "settings_change" },
+      { resource: "articles", reason: "settings_change" },
+    ]);
+  });
+
+  it("rebuilds after a probe finds changed settings and leaves out what they now ignore", async () => {
+    const namespace = "resettled";
+    productsFile = "products-sale";
+    const built = services({ namespace, settings: { articles: true } });
+    (await built.reindex.run("products", "manual")).unwrap();
+    (await built.reindex.run("articles", "manual")).unwrap();
+    expect(
+      (await docsIn(`${namespace}_products`)).map((d) => String(d.id)).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["101", "201"]);
+    expect((await docsIn(`${namespace}_articles`)).map((d) => d.id)).toEqual(["601"]);
+
+    const changed = services({
+      namespace,
+      settings: { articles: true, ignoreTags: ["typesense-ignore", "sale", "news"] },
+    });
+    (await changed.tasks.run("connection.probe", {})).unwrap();
+    await vi.waitFor(
+      async () => {
+        for (const resource of ["products", "articles"]) {
+          expect((await changed.builds.recent(resource)).unwrap()[0]).toMatchObject({
+            reason: "settings_change",
+            status: "DONE",
+          });
+        }
+        expect(changed.reconcile.running()).toEqual([]);
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    expect((await docsIn(`${namespace}_products`)).map((d) => d.id)).toEqual(["101"]);
+    expect(await docsIn(`${namespace}_articles`)).toEqual([]);
+    expect((await changed.reindex.drift()).unwrap()).toEqual([]);
+  });
+
+  it("leaves a resource out while its build runs, since that build records the current settings", async () => {
+    const namespace = "rebuilding";
+    (await services({ namespace }).reindex.run("products", "manual")).unwrap();
+    const changed = services({ namespace, settings: { ignoreTags: ["typesense-ignore", "sale"] } });
+    let during: unknown;
+    onBulkRun = async (kind) => {
+      if (kind === "products") {
+        during = (await changed.reindex.drift()).unwrap();
+      }
+    };
+    (await changed.reindex.run("products", "manual")).unwrap();
+    expect(during).toEqual([]);
+    expect((await changed.reindex.drift()).unwrap()).toEqual([]);
+  });
+
+  it("reads an index built before settings were recorded as built with none", async () => {
+    const built = services({ namespace: "unrecorded", settings: { articles: true } });
+    for (const resource of ["products", "collections", "articles"] as const) {
+      (await built.reindex.run(resource, "manual")).unwrap();
+      const stored = (await built.store.get("schema", stateIds.schema(resource))).unwrap();
+      await built.store.put("schema", stateIds.schema(resource), { schemaHash: stored?.schemaHash ?? "" });
+    }
+    expect((await built.reindex.drift()).unwrap()).toEqual([
+      { resource: "products", reason: "settings_change" },
+      { resource: "articles", reason: "settings_change" },
+    ]);
   });
 
   it("swaps the alias on the next build and drops the previous collection", async () => {
@@ -490,7 +578,7 @@ describe("full reindex", () => {
     const missing = (await content.reindex.missingAliases()).unwrap();
     expect(missing).not.toContain("articles");
     expect(missing).not.toContain("pages");
-    expect((await content.reindex.schemaDrift()).unwrap()).toEqual([]);
+    expect((await content.reindex.drift()).unwrap()).toEqual([]);
   });
 
   it("skips a resource that is not indexed", async () => {

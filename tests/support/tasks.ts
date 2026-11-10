@@ -59,7 +59,7 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
     run: () => Promise.resolve(Result.ok(null)),
     recoverAbandoned: () => Promise.resolve(Result.ok(0)),
     missingAliases: () => Promise.resolve(Result.ok([])),
-    schemaDrift: () => Promise.resolve(Result.ok([])),
+    drift: () => Promise.resolve(Result.ok([])),
   },
   refetch: {
     products: () => Promise.resolve(Result.ok(emptyRefetchReport)),

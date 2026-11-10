@@ -350,7 +350,7 @@ export const createRefetch = ({
       .refetchCollections(run.publicationId, ids, run.signal)
       .then(
         Result.andThenAsync((refetched: ReadonlyArray<Refetched<CollectionInput>>) =>
-          writeFlat(run, alias, ids, refetched, (input) => buildCollectionDocument(input, settings, run.ctx)),
+          writeFlat(run, alias, ids, refetched, (input) => buildCollectionDocument(input, run.ctx)),
         ),
       );
 
@@ -447,7 +447,7 @@ export const createRefetch = ({
         .refetchPages(page, run.signal)
         .then(
           Result.andThenAsync((refetched: ReadonlyArray<Refetched<PageInput>>) =>
-            writeFlat(run, alias, page, refetched, (input) => buildPageDocument(input, settings, run.ctx)),
+            writeFlat(run, alias, page, refetched, (input) => buildPageDocument(input, run.ctx)),
           ),
         ),
     );

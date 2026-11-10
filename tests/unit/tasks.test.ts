@@ -294,9 +294,14 @@ describe("tasks", () => {
     expect(logged("sync.refetch").at(-1)).toBe("task finished");
   });
 
-  it("rebuilds each resource whose schema drifted after a probe or a shop update", async () => {
+  it("rebuilds each resource whose schema or settings drifted after a probe or a shop update", async () => {
     const { deps, tasks } = setup();
-    vi.spyOn(deps.fullReindex, "schemaDrift").mockResolvedValue(Result.ok(["collections"]));
+    vi.spyOn(deps.fullReindex, "drift").mockResolvedValue(
+      Result.ok([
+        { resource: "collections", reason: "schema_change" },
+        { resource: "products", reason: "settings_change" },
+      ]),
+    );
     const build = vi.spyOn(deps.fullReindex, "run");
     const refresh = vi.spyOn(deps.shopDetails, "refresh");
     await tasks.run("connection.probe", {});
@@ -305,13 +310,15 @@ describe("tasks", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(build.mock.calls.map((call) => call.slice(0, 2))).toEqual([
       ["collections", "schema_change"],
+      ["products", "settings_change"],
       ["collections", "schema_change"],
+      ["products", "settings_change"],
     ]);
 
     vi.spyOn(deps.clusterStatus, "probe").mockResolvedValueOnce(Result.err(lagging()));
     await tasks.run("connection.probe", {}, { retry: false });
     await vi.advanceTimersByTimeAsync(0);
-    expect(build).toHaveBeenCalledTimes(2);
+    expect(build).toHaveBeenCalledTimes(4);
   });
 });
 

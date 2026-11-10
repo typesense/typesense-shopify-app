@@ -120,7 +120,7 @@ describe("article documents", () => {
 
 describe("page documents", () => {
   it("builds the document without an author", () => {
-    expect(buildPageDocument(page(), settings(), ctx)).toEqual({
+    expect(buildPageDocument(page(), ctx)).toEqual({
       id: "801",
       title: "Shipping",
       handle: "shipping",
@@ -137,11 +137,7 @@ describe("page documents", () => {
       page({ isPublished: false, publishedAt: "2026-11-07T00:00:00Z" }),
       page({ title: "Old [hidden]" }),
     ]) {
-      expect(buildPageDocument(input, settings(), ctx)).toBeNull();
+      expect(buildPageDocument(input, ctx)).toBeNull();
     }
-  });
-
-  it("ignores tags settings, pages have no tags", () => {
-    expect(buildPageDocument(page(), settings({ namedTags: true, ignoreTags: ["shipping"] }), ctx)).not.toBeNull();
   });
 });
