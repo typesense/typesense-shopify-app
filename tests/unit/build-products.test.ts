@@ -13,8 +13,8 @@ import {
   withCollectionPositions,
   type BulkLine,
 } from "@server/shopify/normalize";
-import { parseNamedTag } from "@server/sync/build/namedTags";
-import { buildProductDocuments, visibilityProblems } from "@server/sync/build/products";
+import { namedTagFields, parseNamedTag } from "@server/sync/build/namedTags";
+import { buildProductDocuments, type ProductDocument, visibilityProblems } from "@server/sync/build/products";
 
 const BulkLineIds = z.looseObject({ id: z.string().optional(), __parentId: z.string().optional() });
 
@@ -61,28 +61,75 @@ describe("product documents", () => {
     expect(bySize["Black / S"]?.tags).toEqual(["outdoor", "broken:number:abc"]);
     expect(bySize["Black / S"]?.named_tags).toEqual({
       author: "Isaac Asimov",
-      suitable_for_children: true,
-      age: 34,
-      alternative_price: 199.9,
       alternative_name: "Me, Myself and I",
       long_name: "Small",
       family: "dark-ish",
     });
-    expect(bySize["Blue / S"]?.named_tags).toMatchObject({
-      original_price: 19.9,
-      long_name: "Small",
-      family: "dark-ish",
-    });
+    expect(bySize["Black / S"]?.named_numbers).toEqual({ age: 34, alternative_price: 199.9 });
+    expect(bySize["Black / S"]?.named_booleans).toEqual({ suitable_for_children: true });
+    expect(bySize["Black / S"]?.named_tags_names).toEqual([
+      "author",
+      "suitable_for_children",
+      "age",
+      "alternative_price",
+      "alternative_name",
+      "long_name",
+      "family",
+    ]);
+    expect(bySize["Blue / S"]?.named_tags).toMatchObject({ long_name: "Small", family: "dark-ish" });
+    expect(bySize["Blue / S"]?.named_numbers).toEqual({ age: 34, alternative_price: 199.9, original_price: 19.9 });
     expect(bySize["Blue / M"]?.named_tags).not.toHaveProperty("long_name");
     expect(bySize["Blue / M"]?.named_tags_names).toContain("family");
     expect(docs).toMatchSnapshot();
   });
 
+  it("gives a key tagged with two kinds only the last matching tag's value", () => {
+    const product = { ...fixture("named-tags"), tags: ["weight:heavy", "[size:S]weight:number:2.5"] };
+    const docs = buildProductDocuments(product, settings({ namedTags: true }), ctx);
+    const pick = ({ named_tags, named_numbers, named_booleans, named_tags_names }: (typeof docs)[number]) => ({
+      named_tags,
+      named_numbers,
+      named_booleans,
+      named_tags_names,
+    });
+    const bySize = Object.fromEntries(docs.map((d) => [d.variant_title, pick(d)]));
+    expect(bySize["Black / S"]).toEqual({
+      named_tags: {},
+      named_numbers: { weight: 2.5 },
+      named_booleans: {},
+      named_tags_names: ["weight"],
+    });
+    expect(bySize["Black / M"]).toEqual({
+      named_tags: { weight: "heavy" },
+      named_numbers: {},
+      named_booleans: {},
+      named_tags_names: ["weight"],
+    });
+  });
+
+  it("indexes a named tag key that is an object prototype name like any other key", () => {
+    const product = { ...fixture("named-tags"), tags: ["__proto__:x", "constructor:number:2"] };
+    const [doc] = buildProductDocuments(product, settings({ namedTags: true }), ctx);
+    expect(Object.entries(doc?.named_tags ?? {})).toEqual([["__proto__", "x"]]);
+    expect(Object.entries(doc?.named_numbers ?? {})).toEqual([["constructor", 2]]);
+    expect(doc?.named_tags_names).toEqual(["__proto__", "constructor"]);
+  });
+
+  it("types a document as carrying every named tag field or none", () => {
+    const [doc] = buildProductDocuments(fixture("multi-variant"), settings(), ctx);
+    assert(doc !== undefined);
+    const all: ProductDocument = { ...doc, ...namedTagFields([], []) };
+    // @ts-expect-error named numbers without the other named tag fields
+    const some: ProductDocument = { ...doc, named_numbers: { weight: 1 } };
+    expect([all, some]).toHaveLength(2);
+  });
+
   it("keeps named tags as plain tags when disabled", () => {
     const docs = buildProductDocuments(fixture("named-tags"), settings(), ctx);
     expect(docs[0]?.tags).toContain("author:Isaac Asimov");
-    expect(docs[0]).not.toHaveProperty("named_tags");
-    expect(docs[0]).not.toHaveProperty("named_tags_names");
+    for (const field of ["named_tags", "named_numbers", "named_booleans", "named_tags_names"]) {
+      expect(docs[0]).not.toHaveProperty(field);
+    }
   });
 
   it.each(["ignore-tag", "draft", "unpublished", "future-publish", "hidden-product", "gift-card"])(

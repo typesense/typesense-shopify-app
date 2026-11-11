@@ -331,14 +331,18 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "inventory_available": true,
     "inventory_policy": "deny",
     "inventory_quantity": 3,
-    "named_tags": {
+    "named_booleans": {
+      "suitable_for_children": true,
+    },
+    "named_numbers": {
       "age": 34,
-      "alternative_name": "Me, Myself and I",
       "alternative_price": 199.9,
+    },
+    "named_tags": {
+      "alternative_name": "Me, Myself and I",
       "author": "Isaac Asimov",
       "family": "dark-ish",
       "long_name": "Small",
-      "suitable_for_children": true,
     },
     "named_tags_names": [
       "author",
@@ -412,13 +416,17 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "inventory_available": false,
     "inventory_policy": "deny",
     "inventory_quantity": 0,
-    "named_tags": {
+    "named_booleans": {
+      "suitable_for_children": true,
+    },
+    "named_numbers": {
       "age": 34,
-      "alternative_name": "Me, Myself and I",
       "alternative_price": 199.9,
+    },
+    "named_tags": {
+      "alternative_name": "Me, Myself and I",
       "author": "Isaac Asimov",
       "family": "dark-ish",
-      "suitable_for_children": true,
     },
     "named_tags_names": [
       "author",
@@ -491,15 +499,19 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "inventory_available": true,
     "inventory_policy": "continue",
     "inventory_quantity": 0,
-    "named_tags": {
+    "named_booleans": {
+      "suitable_for_children": true,
+    },
+    "named_numbers": {
       "age": 34,
-      "alternative_name": "Me, Myself and I",
       "alternative_price": 199.9,
+      "original_price": 19.9,
+    },
+    "named_tags": {
+      "alternative_name": "Me, Myself and I",
       "author": "Isaac Asimov",
       "family": "dark-ish",
       "long_name": "Small",
-      "original_price": 19.9,
-      "suitable_for_children": true,
     },
     "named_tags_names": [
       "author",
@@ -574,13 +586,17 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "inventory_available": true,
     "inventory_policy": "deny",
     "inventory_quantity": -2,
-    "named_tags": {
+    "named_booleans": {
+      "suitable_for_children": true,
+    },
+    "named_numbers": {
       "age": 34,
-      "alternative_name": "Me, Myself and I",
       "alternative_price": 199.9,
+    },
+    "named_tags": {
+      "alternative_name": "Me, Myself and I",
       "author": "Isaac Asimov",
       "family": "dark-ish",
-      "suitable_for_children": true,
     },
     "named_tags_names": [
       "author",

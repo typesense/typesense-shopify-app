@@ -91,12 +91,18 @@ describe("article documents", () => {
     });
   });
 
-  it("parses named tags only when they are on", () => {
-    const doc = buildArticleDocument(article(), settings({ namedTags: true }), ctx);
+  it("parses named tags only when they are on, each kind in its own field", () => {
+    const tags = ["guides", "season:winter", "minutes:number:7", "featured:boolean:true"];
+    const doc = buildArticleDocument(article({ tags }), settings({ namedTags: true }), ctx);
     expect(doc?.tags).toEqual(["guides"]);
     expect(doc?.named_tags).toEqual({ season: "winter" });
-    expect(doc?.named_tags_names).toEqual(["season"]);
-    expect(buildArticleDocument(article(), settings(), ctx)).not.toHaveProperty("named_tags");
+    expect(doc?.named_numbers).toEqual({ minutes: 7 });
+    expect(doc?.named_booleans).toEqual({ featured: true });
+    expect(doc?.named_tags_names).toEqual(["season", "minutes", "featured"]);
+    const off = buildArticleDocument(article({ tags }), settings(), ctx);
+    for (const field of ["named_tags", "named_numbers", "named_booleans", "named_tags_names"]) {
+      expect(off).not.toHaveProperty(field);
+    }
   });
 
   it("leaves out an article the online store does not show", () => {

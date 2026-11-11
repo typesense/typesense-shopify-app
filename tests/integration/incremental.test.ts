@@ -291,6 +291,14 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   ...extra,
 });
 
+const productsWhere = async (filterBy: string) => {
+  const found = await cluster.client
+    .collections<{ id: string; product_id: string }>(PRODUCTS)
+    .documents()
+    .search({ q: "*", filter_by: filterBy });
+  return [...new Set(found.hits?.map((h) => h.document.product_id))].toSorted();
+};
+
 const storedArticle = (id: string) => ({
   id,
   title: "Old",
@@ -451,6 +459,22 @@ describe("product refetch", () => {
     expect((await newer).unwrap()).toMatchObject({ written: 4 });
     expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10012", "10013", "10014"]);
   });
+
+  // json carries a whole number as an integer, which an auto field would have typed int64
+  it("filters a decimal named number refetched after a whole one by its decimals", async () => {
+    const { refetch } = services({ settings: { namedTags: true } });
+    shop.products.set("1001", productNode("1001", { tags: ["price:number:200", "gift:boolean:true", "fit:slim"] }));
+    shop.products.set(
+      "1002",
+      productNode("1002", { tags: ["price:number:199.90", "gift:boolean:false", "fit:regular"] }),
+    );
+    (await refetch.products(["1001"])).unwrap();
+    (await refetch.products(["1002"])).unwrap();
+    expect(await productsWhere("named_numbers.price:>199.5")).toEqual(["1001", "1002"]);
+    expect(await productsWhere("named_numbers.price:<200")).toEqual(["1002"]);
+    expect(await productsWhere("named_booleans.gift:false")).toEqual(["1002"]);
+    expect(await productsWhere("named_tags.fit:=regular")).toEqual(["1002"]);
+  });
 });
 
 describe("collection refetch", () => {
@@ -524,25 +548,21 @@ describe("collection refetch", () => {
 });
 
 describe("import", () => {
-  it("keeps a document whose named tag does not fit the inferred type and drops the field", async () => {
+  it("keeps a document whose named tag does not fit its type and drops the field", async () => {
     const { writer } = services();
     const first = await writer.importDocuments(PRODUCTS, [
-      storedVariant("10011", "1001", { named_tags: { weight: 2.5, family: "dark" } }),
+      storedVariant("10011", "1001", { named_numbers: { weight: 2.5 }, named_tags: { family: "dark" } }),
     ]);
     const second = await writer.importDocuments(PRODUCTS, [
-      storedVariant("10021", "1002", { named_tags: { weight: "heavy", family: "light" } }),
+      storedVariant("10021", "1002", { named_numbers: { weight: "heavy" }, named_tags: { family: "light" } }),
     ]);
     expect([first.unwrap(), second.unwrap()]).toEqual([
       { written: 1, failed: 0, failures: [] },
       { written: 1, failed: 0, failures: [] },
     ]);
     expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10021"]);
-    const ids = async (filterBy: string) =>
-      (
-        await cluster.client.collections<{ id: string }>(PRODUCTS).documents().search({ q: "*", filter_by: filterBy })
-      ).hits?.map((h) => h.document.id);
-    expect(await ids("named_tags.weight:>0")).toEqual(["10011"]);
-    expect(await ids("named_tags.family:=light")).toEqual(["10021"]);
+    expect(await productsWhere("named_numbers.weight:>0")).toEqual(["1001"]);
+    expect(await productsWhere("named_tags.family:=light")).toEqual(["1002"]);
   });
 });
 

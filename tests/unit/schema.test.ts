@@ -34,6 +34,34 @@ describe("products schema", () => {
     expect(byName.title).toMatchObject({ sort: true, stem: true, locale: "en" });
   });
 
+  it("gives each kind of named tag a fixed type on products and articles", () => {
+    for (const schema of [
+      productsSchema("p", settings, { primaryLocale: "en" }),
+      articlesSchema("a", { primaryLocale: "en" }),
+    ]) {
+      const fields = new Map(schema.fields?.map((f) => [f.name, f]));
+      const named = { facet: true, optional: true };
+      expect(fields.get("named_tags.*")).toEqual({ name: "named_tags.*", type: "string", ...named });
+      expect(fields.get("named_numbers.*")).toEqual({ name: "named_numbers.*", type: "float", ...named });
+      expect(fields.get("named_booleans.*")).toEqual({ name: "named_booleans.*", type: "bool", ...named });
+    }
+  });
+
+  // typesense tests a key against every pattern with std::regex_match and keeps the first match in hash order
+  it("declares no pattern that also matches another pattern's keys", () => {
+    for (const schema of [
+      productsSchema("p", settings, { primaryLocale: "en" }),
+      articlesSchema("a", { primaryLocale: "en" }),
+    ]) {
+      const patterns = (schema.fields ?? []).map((f) => f.name).filter((name) => name.includes(".*"));
+      for (const pattern of patterns) {
+        for (const key of [pattern.replace(".*", ""), pattern.replace(".*", ".key")]) {
+          expect(patterns.filter((p) => new RegExp(`^(?:${p})$`).test(key))).toEqual([pattern]);
+        }
+      }
+    }
+  });
+
   it("stems only languages typesense has a stemmer for", () => {
     expect(titleField({ primaryLocale: "pt-BR" })).toMatchObject({ locale: "pt", stem: true });
     expect(titleField({ primaryLocale: "ja" })).toEqual({ name: "title", type: "string", sort: true, locale: "ja" });

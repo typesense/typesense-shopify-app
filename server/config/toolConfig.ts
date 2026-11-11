@@ -67,7 +67,7 @@ const IndexingSeed = z.strictObject({
   }),
   namedTags: z.boolean().default(defaultIndexSettings.namedTags).meta({
     description:
-      "Index tags written `name:value` as filterable `named_tags.<name>` fields, on products and blog posts.",
+      "Index `name:value` tags as filterable fields on products and blog posts: text in `named_tags.<name>`, `name:number:<n>` in `named_numbers.<name>` as 32-bit floats (about seven significant digits), `name:boolean:true` or `false` in `named_booleans.<name>`.",
   }),
   ignoreTags: z
     .array(z.string())

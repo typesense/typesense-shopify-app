@@ -104,16 +104,45 @@ const scopeMatches = (
   return wanted.endsWith("*") ? actual.startsWith(wanted.slice(0, -1)) : actual === wanted;
 };
 
-// scoped tags apply only to variants whose options match every scope, the last matching tag wins
-export const namedTagsFor = (
+// one fixed type per kind, an auto field would take its type from the first document
+export interface NamedTagFields {
+  readonly named_tags: Readonly<Record<string, string>>;
+  readonly named_numbers: Readonly<Record<string, number>>;
+  readonly named_booleans: Readonly<Record<string, boolean>>;
+  readonly named_tags_names: ReadonlyArray<string>;
+}
+
+// a document carries every named tag field or none of them
+export type NamedTagFieldsOrNone = NamedTagFields | { readonly [K in keyof NamedTagFields]?: never };
+
+// scoped tags apply only to variants whose options match every scope, the last matching tag wins whatever its kind
+export const namedTagFields = (
   named: ReadonlyArray<NamedTag>,
   options: ReadonlyArray<{ readonly name: string; readonly value: string }>,
-): Record<string, NamedTagValue> => {
-  const result: Record<string, NamedTagValue> = {};
+): NamedTagFields => {
+  const latest = new Map<string, NamedTagValue>();
   for (const tag of named) {
     if (tag.scopes.every((s) => scopeMatches(s, options))) {
-      result[tag.key] = tag.value;
+      latest.set(tag.key, tag.value);
     }
   }
-  return result;
+  const text: Array<[string, string]> = [];
+  const numbers: Array<[string, number]> = [];
+  const booleans: Array<[string, boolean]> = [];
+  for (const [key, value] of latest) {
+    if (typeof value === "string") {
+      text.push([key, value]);
+    } else if (typeof value === "number") {
+      numbers.push([key, value]);
+    } else {
+      booleans.push([key, value]);
+    }
+  }
+  // fromEntries defines own properties, an assignment to __proto__ would set the prototype
+  return {
+    named_tags: Object.fromEntries(text),
+    named_numbers: Object.fromEntries(numbers),
+    named_booleans: Object.fromEntries(booleans),
+    named_tags_names: [...latest.keys()],
+  };
 };

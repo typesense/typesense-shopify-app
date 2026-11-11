@@ -3,7 +3,7 @@ import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
 import { stripHtml } from "./html";
-import { namedTagsFor, parseTags, type NamedTagValue } from "./namedTags";
+import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
 import type { ProductSettings } from "./settings";
 
 export interface BuildContext {
@@ -16,7 +16,7 @@ export const HIDDEN_MARKER = "[hidden]";
 
 const DEFAULT_VARIANT_TITLE = "Default Title";
 
-export interface ProductDocument extends StorefrontProduct {
+interface ProductDocumentFields extends StorefrontProduct {
   readonly id: string;
   readonly product_id: string;
   readonly title: string;
@@ -25,8 +25,6 @@ export interface ProductDocument extends StorefrontProduct {
   readonly product_type: string;
   readonly vendor: string;
   readonly tags: ReadonlyArray<string>;
-  readonly named_tags?: Readonly<Record<string, NamedTagValue>>;
-  readonly named_tags_names?: ReadonlyArray<string>;
   readonly sku?: string;
   readonly barcode?: string;
   readonly body_html_safe: string;
@@ -66,6 +64,8 @@ export interface ProductDocument extends StorefrontProduct {
   readonly recently_ordered_count: number;
   readonly popularity: number;
 }
+
+export type ProductDocument = ProductDocumentFields & NamedTagFieldsOrNone;
 
 export const epochSeconds = (iso: string): number => Math.floor(Date.parse(iso) / 1000);
 
@@ -203,7 +203,7 @@ export const buildProductDocuments = (
     const selected = isDefault ? [] : variant.selectedOptions;
     const options = Object.fromEntries(selected.map((o) => [optionKey(o.name), o.value]));
     const positional = Object.fromEntries(selected.slice(0, 3).map((o, i) => [`option${i + 1}`, o.value]));
-    const named = settings.namedTags ? namedTagsFor(tags.named, variant.selectedOptions) : {};
+    const named: NamedTagFieldsOrNone = settings.namedTags ? namedTagFields(tags.named, variant.selectedOptions) : {};
     const weight = variant.inventoryItem.measurement?.weight ?? null;
     const compareAt = variant.compareAtPrice;
     const image = variant.image?.url ?? productImage;
@@ -211,9 +211,7 @@ export const buildProductDocuments = (
       id: variant.id,
       ...shared,
       variant_title: isDefault ? null : variant.title,
-      ...(settings.namedTags
-        ? { named_tags: named, named_tags_names: Object.keys(named) }
-        : {}),
+      ...named,
       ...(variant.sku !== null ? { sku: variant.sku } : {}),
       ...(variant.barcode !== null ? { barcode: variant.barcode } : {}),
       price: variant.price,

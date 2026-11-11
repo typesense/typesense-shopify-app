@@ -1,7 +1,7 @@
 import type { StorefrontCollection } from "@typesense-shopify/storefront-config";
 import type { ArticleInput, CollectionInput, PageInput } from "../../shopify/normalize";
 import { stripHtml, truncate } from "./html";
-import { namedTagsFor, parseTags, type NamedTagValue } from "./namedTags";
+import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
 import { HIDDEN_MARKER, epochSeconds, hasIgnoredTag, type BuildContext } from "./products";
 import type { ArticleSettings } from "./settings";
 
@@ -18,7 +18,7 @@ export interface CollectionDocument extends StorefrontCollection {
   readonly updated_at: number;
 }
 
-export interface ArticleDocument {
+interface ArticleDocumentFields {
   readonly id: string;
   readonly title: string;
   readonly handle: string;
@@ -26,8 +26,6 @@ export interface ArticleDocument {
   readonly body_html_safe: string;
   readonly image?: string;
   readonly tags: ReadonlyArray<string>;
-  readonly named_tags?: Readonly<Record<string, NamedTagValue>>;
-  readonly named_tags_names?: ReadonlyArray<string>;
   readonly author?: { readonly name: string };
   readonly blog: {
     readonly id: string;
@@ -42,6 +40,8 @@ export interface ArticleDocument {
   readonly updated_at: number;
   readonly published_at?: number;
 }
+
+export type ArticleDocument = ArticleDocumentFields & NamedTagFieldsOrNone;
 
 export interface PageDocument {
   readonly id: string;
@@ -91,7 +91,7 @@ export const buildArticleDocument = (
     return null;
   }
   const tags = settings.namedTags ? parseTags(input.tags) : { plain: input.tags, named: [] };
-  const named = settings.namedTags ? namedTagsFor(tags.named, []) : {};
+  const named: NamedTagFieldsOrNone = settings.namedTags ? namedTagFields(tags.named, []) : {};
   return {
     id: input.id,
     title: input.title,
@@ -100,7 +100,7 @@ export const buildArticleDocument = (
     body_html_safe: stripHtml(input.bodyHtml),
     ...(input.image !== null ? { image: input.image.url } : {}),
     tags: [...tags.plain],
-    ...(settings.namedTags ? { named_tags: named, named_tags_names: Object.keys(named) } : {}),
+    ...named,
     ...(input.author !== null ? { author: { name: input.author.name } } : {}),
     blog: {
       id: input.blog.id,
