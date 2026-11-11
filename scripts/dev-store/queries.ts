@@ -227,3 +227,266 @@ export const PageDeleteMutation = `#graphql
   }`;
 
 export const PageDelete = z.object({ pageDelete: z.object({ userErrors: UserErrors }) });
+
+export const ProductsByQuery = `#graphql
+  query devStoreProductsByQuery($query: String!, $after: String) {
+    page: products(first: 250, after: $after, query: $query) {
+      nodes { id handle variants(first: 1) { nodes { id } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const ProductWithVariant = z.object({
+  id: z.string(),
+  handle: z.string(),
+  variants: z.object({ nodes: z.array(z.object({ id: z.string() })) }),
+});
+export type ProductWithVariant = z.infer<typeof ProductWithVariant>;
+
+export const OrdersQuery = `#graphql
+  query devStoreOrders($query: String!, $after: String) {
+    page: orders(first: 250, after: $after, query: $query) {
+      nodes { id tags closed }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const OrderNode = z.object({ id: z.string(), tags: z.array(z.string()), closed: z.boolean() });
+export type OrderNode = z.infer<typeof OrderNode>;
+
+export const OrderCreateMutation = `#graphql
+  mutation devStoreOrderCreate($order: OrderCreateOrderInput!, $options: OrderCreateOptionsInput) {
+    orderCreate(order: $order, options: $options) {
+      order { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const OrderCreate = z.object({
+  orderCreate: z.object({ order: z.object({ id: z.string() }).nullable(), userErrors: UserErrors }),
+});
+
+// shopify deletes only an archived or canceled order
+export const OrderCloseMutation = `#graphql
+  mutation devStoreOrderClose($input: OrderCloseInput!) {
+    orderClose(input: $input) {
+      order { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const OrderClose = z.object({ orderClose: z.object({ userErrors: UserErrors }) });
+
+export const OrderDeleteMutation = `#graphql
+  mutation devStoreOrderDelete($orderId: ID!) {
+    orderDelete(orderId: $orderId) {
+      deletedId
+      userErrors { field message }
+    }
+  }`;
+
+export const OrderDelete = z.object({ orderDelete: z.object({ userErrors: UserErrors }) });
+
+export const MetafieldDefinitionsQuery = `#graphql
+  query devStoreMetafieldDefinitions($namespace: String!, $after: String) {
+    page: metafieldDefinitions(ownerType: PRODUCT, namespace: $namespace, first: 50, after: $after) {
+      nodes { id namespace key }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const MetafieldDefinitionNode = z.object({ id: z.string(), namespace: z.string(), key: z.string() });
+export type MetafieldDefinitionNode = z.infer<typeof MetafieldDefinitionNode>;
+
+export const MetafieldDefinitionCreateMutation = `#graphql
+  mutation devStoreMetafieldDefinitionCreate($definition: MetafieldDefinitionInput!) {
+    metafieldDefinitionCreate(definition: $definition) {
+      createdDefinition { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const MetafieldDefinitionCreate = z.object({
+  metafieldDefinitionCreate: z.object({ userErrors: UserErrors }),
+});
+
+// the values stay on the products, which clean deletes anyway
+export const MetafieldDefinitionDeleteMutation = `#graphql
+  mutation devStoreMetafieldDefinitionDelete($id: ID!) {
+    metafieldDefinitionDelete(id: $id, deleteAllAssociatedMetafields: false) {
+      deletedDefinitionId
+      userErrors { field message }
+    }
+  }`;
+
+export const MetafieldDefinitionDelete = z.object({
+  metafieldDefinitionDelete: z.object({ userErrors: UserErrors }),
+});
+
+export const MetaobjectDefinitionQuery = `#graphql
+  query devStoreMetaobjectDefinition($type: String!) {
+    metaobjectDefinitionByType(type: $type) { id }
+  }`;
+
+export const MetaobjectDefinition = z.object({
+  metaobjectDefinitionByType: z.object({ id: z.string() }).nullable(),
+});
+
+export const StandardMetaobjectEnableMutation = `#graphql
+  mutation devStoreStandardMetaobjectEnable($type: String!) {
+    standardMetaobjectDefinitionEnable(type: $type) {
+      metaobjectDefinition { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const StandardMetaobjectEnable = z.object({
+  standardMetaobjectDefinitionEnable: z.object({ userErrors: UserErrors }),
+});
+
+export const MetaobjectsQuery = `#graphql
+  query devStoreMetaobjects($type: String!, $after: String) {
+    page: metaobjects(type: $type, first: 250, after: $after) {
+      nodes { id handle }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const MetaobjectUpsertMutation = `#graphql
+  mutation devStoreMetaobjectUpsert($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
+    metaobjectUpsert(handle: $handle, metaobject: $metaobject) {
+      metaobject { id handle }
+      userErrors { field message }
+    }
+  }`;
+
+export const MetaobjectUpsert = z.object({
+  metaobjectUpsert: z.object({ metaobject: HandleNode.nullable(), userErrors: UserErrors }),
+});
+
+export const MetaobjectDeleteMutation = `#graphql
+  mutation devStoreMetaobjectDelete($id: ID!) {
+    metaobjectDelete(id: $id) {
+      deletedId
+      userErrors { field message }
+    }
+  }`;
+
+export const MetaobjectDelete = z.object({ metaobjectDelete: z.object({ userErrors: UserErrors }) });
+
+export const MarketsQuery = `#graphql
+  query devStoreMarkets($after: String) {
+    page: markets(first: 50, after: $after) {
+      nodes { id handle catalogs(first: 5) { nodes { id priceList { id } } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export const MarketNode = z.object({
+  id: z.string(),
+  handle: z.string(),
+  catalogs: z.object({
+    nodes: z.array(z.object({ id: z.string(), priceList: z.object({ id: z.string() }).nullable() })),
+  }),
+});
+export type MarketNode = z.infer<typeof MarketNode>;
+
+const Created = z.object({ id: z.string() }).nullable();
+
+export const MarketCreateMutation = `#graphql
+  mutation devStoreMarketCreate($input: MarketCreateInput!) {
+    marketCreate(input: $input) {
+      market { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const MarketCreate = z.object({ marketCreate: z.object({ market: Created, userErrors: UserErrors }) });
+
+export const MarketDeleteMutation = `#graphql
+  mutation devStoreMarketDelete($id: ID!) {
+    marketDelete(id: $id) {
+      deletedId
+      userErrors { field message }
+    }
+  }`;
+
+export const MarketDelete = z.object({ marketDelete: z.object({ userErrors: UserErrors }) });
+
+export const CatalogCreateMutation = `#graphql
+  mutation devStoreCatalogCreate($input: CatalogCreateInput!) {
+    catalogCreate(input: $input) {
+      catalog { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const CatalogCreate = z.object({ catalogCreate: z.object({ catalog: Created, userErrors: UserErrors }) });
+
+// with its price list
+export const CatalogDeleteMutation = `#graphql
+  mutation devStoreCatalogDelete($id: ID!) {
+    catalogDelete(id: $id, deleteDependentResources: true) {
+      deletedId
+      userErrors { field message }
+    }
+  }`;
+
+export const CatalogDelete = z.object({ catalogDelete: z.object({ userErrors: UserErrors }) });
+
+export const PriceListCreateMutation = `#graphql
+  mutation devStorePriceListCreate($input: PriceListCreateInput!) {
+    priceListCreate(input: $input) {
+      priceList { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const PriceListCreate = z.object({ priceListCreate: z.object({ priceList: Created, userErrors: UserErrors }) });
+
+export const PriceListFixedPricesAddMutation = `#graphql
+  mutation devStorePriceListFixedPricesAdd($priceListId: ID!, $prices: [PriceListPriceInput!]!) {
+    priceListFixedPricesAdd(priceListId: $priceListId, prices: $prices) {
+      prices { variant { id } }
+      userErrors { field message }
+    }
+  }`;
+
+export const PriceListFixedPricesAdd = z.object({ priceListFixedPricesAdd: z.object({ userErrors: UserErrors }) });
+
+export const LocalesQuery = `#graphql
+  query devStoreLocales {
+    shopLocales { locale published marketWebPresences { id } }
+    webPresences(first: 10) { nodes { id subfolderSuffix } }
+  }`;
+
+export const Locales = z.object({
+  shopLocales: z.array(
+    z.object({
+      locale: z.string(),
+      published: z.boolean(),
+      marketWebPresences: z.array(z.object({ id: z.string() })),
+    }),
+  ),
+  webPresences: z.object({ nodes: z.array(z.object({ id: z.string(), subfolderSuffix: z.string().nullable() })) }),
+});
+
+export const ShopLocaleEnableMutation = `#graphql
+  mutation devStoreShopLocaleEnable($locale: String!, $marketWebPresenceIds: [ID!]) {
+    shopLocaleEnable(locale: $locale, marketWebPresenceIds: $marketWebPresenceIds) {
+      shopLocale { locale }
+      userErrors { field message }
+    }
+  }`;
+
+export const ShopLocaleEnable = z.object({ shopLocaleEnable: z.object({ userErrors: UserErrors }) });
+
+export const ShopLocaleUpdateMutation = `#graphql
+  mutation devStoreShopLocaleUpdate($locale: String!, $shopLocale: ShopLocaleInput!) {
+    shopLocaleUpdate(locale: $locale, shopLocale: $shopLocale) {
+      shopLocale { locale published }
+      userErrors { field message }
+    }
+  }`;
+
+export const ShopLocaleUpdate = z.object({ shopLocaleUpdate: z.object({ userErrors: UserErrors }) });

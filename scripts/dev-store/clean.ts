@@ -1,17 +1,28 @@
-import type { Result } from "better-result";
+import { Result } from "better-result";
+import { COLOR_PATTERN, METAFIELD_NAMESPACE, metafieldDefinitions as plannedDefinitions } from "./data";
 import { connectHelper, forEachLimit, HANDLE_PREFIX, type HelperError, MARKER, run } from "./helper";
 import {
+  closeOrder,
   countStore,
   deleteArticle,
   deleteBlog,
+  deleteCatalog,
   deleteCollection,
+  deleteMarket,
+  deleteMetafieldDefinition,
+  deleteMetaobject,
+  deleteOrder,
   deletePage,
   deleteProduct,
   markedArticles,
   markedBlogs,
   markedCollections,
+  markedMarkets,
+  markedMetaobjects,
   markedPages,
+  metafieldDefinitions,
   printCounts,
+  taggedOrders,
   taggedProducts,
 } from "./store";
 
@@ -32,6 +43,25 @@ run(async () => {
   }
   const { admin, shop } = helper.value;
   console.log(`connected to ${shop}`);
+
+  const orders = await taggedOrders(admin, MARKER);
+  if (orders.isErr()) {
+    return orders;
+  }
+  console.log(`orders: deleting ${orders.value.length}`);
+  for (const order of orders.value) {
+    if (!order.tags.includes(MARKER)) {
+      throw new Error(`refusing to delete unmarked order ${order.id}`);
+    }
+    const archived = order.closed ? Result.ok(undefined) : await closeOrder(admin, order.id);
+    if (archived.isErr()) {
+      return archived;
+    }
+    const removed = await deleteOrder(admin, order.id);
+    if (removed.isErr()) {
+      return removed;
+    }
+  }
 
   const products = await taggedProducts(admin, MARKER);
   if (products.isErr()) {
@@ -54,6 +84,54 @@ run(async () => {
   );
   if (deleted.isErr()) {
     return deleted;
+  }
+
+  // after the products that link to them
+  const entries = await markedMetaobjects(admin, COLOR_PATTERN);
+  if (entries.isErr()) {
+    return entries;
+  }
+  console.log(`color entries: deleting ${entries.value.length}`);
+  for (const entry of entries.value) {
+    marked("color entry", entry.handle);
+    const removed = await deleteMetaobject(admin, entry.id);
+    if (removed.isErr()) {
+      return removed;
+    }
+  }
+
+  const planned = new Set(plannedDefinitions().map((d) => d.key));
+  const definitions = await metafieldDefinitions(admin, METAFIELD_NAMESPACE).then(
+    Result.map((all) => all.filter((d) => planned.has(d.key))),
+  );
+  if (definitions.isErr()) {
+    return definitions;
+  }
+  console.log(`metafield definitions: deleting ${definitions.value.length}`);
+  for (const definition of definitions.value) {
+    const removed = await deleteMetafieldDefinition(admin, definition.id);
+    if (removed.isErr()) {
+      return removed;
+    }
+  }
+
+  const markets = await markedMarkets(admin);
+  if (markets.isErr()) {
+    return markets;
+  }
+  console.log(`markets: deleting ${markets.value.length}`);
+  for (const market of markets.value) {
+    marked("market", market.handle);
+    for (const catalog of market.catalogs.nodes) {
+      const removed = await deleteCatalog(admin, catalog.id);
+      if (removed.isErr()) {
+        return removed;
+      }
+    }
+    const removed = await deleteMarket(admin, market.id);
+    if (removed.isErr()) {
+      return removed;
+    }
   }
 
   const collections = await markedCollections(admin);
@@ -92,7 +170,7 @@ run(async () => {
   }
 
   console.log(
-    `\ndeleted ${products.value.length} products, ${collections.value.length} collections and ${content} blogs, articles and pages`,
+    `\ndeleted ${orders.value.length} orders, ${products.value.length} products, ${entries.value.length} color entries, ${definitions.value.length} metafield definitions, ${markets.value.length} markets, ${collections.value.length} collections and ${content} blogs, articles and pages`,
   );
   return (await countStore(admin)).map(printCounts);
 });

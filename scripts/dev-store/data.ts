@@ -108,6 +108,16 @@ const combinations = (options: ReadonlyArray<OptionPlan>): Array<Array<OptionVal
     [[]],
   );
 
+// every fifth product carries these, the definitions let search & discovery filter on them
+export const METAFIELD_NAMESPACE = "ts_populate";
+
+export const metafieldDefinitions = () =>
+  [
+    { key: "care", name: "Care", type: "single_line_text_field" },
+    { key: "weight_grams", name: "Weight in grams", type: "number_integer" },
+    { key: "featured", name: "Featured", type: "boolean" },
+  ].map((definition) => ({ ...definition, namespace: METAFIELD_NAMESPACE, ownerType: "PRODUCT" }));
+
 export interface PlannedProduct {
   readonly handle: string;
   readonly publish: boolean;
@@ -150,14 +160,19 @@ export const planProduct = (index: number): PlannedProduct => {
   const metafields =
     index % 5 === 0
       ? [
-          { namespace: "ts_populate", key: "care", type: "single_line_text_field", value: `${material}, wash cold` },
           {
-            namespace: "ts_populate",
+            namespace: METAFIELD_NAMESPACE,
+            key: "care",
+            type: "single_line_text_field",
+            value: `${material}, wash cold`,
+          },
+          {
+            namespace: METAFIELD_NAMESPACE,
             key: "weight_grams",
             type: "number_integer",
             value: String(150 + Math.round(random() * 1200)),
           },
-          { namespace: "ts_populate", key: "featured", type: "boolean", value: String(random() < 0.5) },
+          { namespace: METAFIELD_NAMESPACE, key: "featured", type: "boolean", value: String(random() < 0.5) },
         ]
       : [];
 
@@ -257,3 +272,130 @@ export const pages = (): Array<PlannedContent> =>
     body: `<h2>${title}</h2><p>A test page about ${title.toLowerCase()}.</p>`,
     isPublished: title !== "Old campaign",
   }));
+
+// units each ranked product sells, in product order, so best-selling differs from both creation orders and the titles
+export const RANKED_SALES: ReadonlyArray<number> = [3, 7, 1, 5, 0, 8, 2, 4];
+
+// the first products planProduct publishes, which the orders buy and the ranked collections hold
+export const rankedProductHandles = (): Array<string> => {
+  const handles: Array<string> = [];
+  for (let index = 1; handles.length < RANKED_SALES.length; index++) {
+    if (planProduct(index).publish) {
+      handles.push(productHandle(index));
+    }
+  }
+  return handles;
+};
+
+export interface PlannedOrder {
+  // tells an order already created apart from a missing one
+  readonly tag: string;
+  readonly handles: ReadonlyArray<string>;
+}
+
+// order n buys one of every ranked product that sells more than n - 1, so units and order counts rank alike
+export const plannedOrders = (): Array<PlannedOrder> => {
+  const handles = rankedProductHandles();
+  return Array.from({ length: Math.max(...RANKED_SALES) }, (_, n) => ({
+    tag: `${HANDLE_PREFIX}order-${n + 1}`,
+    handles: handles.filter((_handle, i) => (RANKED_SALES[i] ?? 0) > n),
+  }));
+};
+
+export interface RankedCollection {
+  readonly handle: string;
+  readonly title: string;
+  readonly sortOrder: "BEST_SELLING" | "MOST_RELEVANT";
+}
+
+// both orders shopify computes from sales, which collection pages have to follow
+export const rankedCollections = (): Array<RankedCollection> => [
+  { handle: `${HANDLE_PREFIX}ranked-best-selling`, title: "Best sellers", sortOrder: "BEST_SELLING" },
+  { handle: `${HANDLE_PREFIX}ranked-most-relevant`, title: "Most relevant", sortOrder: "MOST_RELEVANT" },
+];
+
+export const COLOR_PATTERN = "shopify--color-pattern";
+
+export interface PlannedSwatch {
+  readonly handle: string;
+  readonly fields: ReadonlyArray<{ readonly key: string; readonly value: string }>;
+}
+
+const taxonomyValue = (id: number) => `gid://shopify/TaxonomyValue/${id}`;
+const SOLID = 2874;
+
+// color-pattern entries with a swatch. sage files under the taxonomy's green, so a label and its base colour differ
+export const swatches = (): Array<PlannedSwatch> =>
+  [
+    { label: "Red", color: "#b03a2e", base: 13 },
+    { label: "Navy", color: "#1f2a44", base: 15 },
+    { label: "Sage", color: "#9caf88", base: 9 },
+    { label: "Sand", color: "#d8c3a5", base: 6 },
+  ].map(({ label, color, base }) => ({
+    handle: `${HANDLE_PREFIX}color-${slug(label)}`,
+    fields: [
+      { key: "label", value: label },
+      { key: "color", value: color },
+      { key: "color_taxonomy_reference", value: JSON.stringify([taxonomyValue(base)]) },
+      { key: "pattern_taxonomy_reference", value: taxonomyValue(SOLID) },
+    ],
+  }));
+
+export const LINKED_PRODUCT_HANDLE = `${HANDLE_PREFIX}linked-color-tee`;
+const T_SHIRTS = "gid://shopify/TaxonomyCategory/aa-1-13-8";
+
+// a t-shirt whose color option is linked to its category's shopify.color-pattern metafield, one variant per swatch and size
+export const linkedColorProduct = (swatchGids: ReadonlyArray<string>): Record<string, unknown> => {
+  const sizes = ["S", "M", "L"];
+  return {
+    title: "Linked Colour Tee",
+    handle: LINKED_PRODUCT_HANDLE,
+    vendor: at(VENDORS, 0),
+    productType: "T-Shirt",
+    status: "ACTIVE",
+    category: T_SHIRTS,
+    tags: [MARKER],
+    descriptionHtml: "<p>A t-shirt whose colours come from the store's colour entries.</p>",
+    productOptions: [
+      { name: "Color", linkedMetafield: { namespace: "shopify", key: "color-pattern", values: swatchGids } },
+      { name: "Size", values: sizes.map((name) => ({ name })) },
+    ],
+    variants: swatchGids.flatMap((gid, c) =>
+      sizes.map((size, s) => ({
+        optionValues: [
+          { optionName: "Color", linkedMetafieldValue: gid },
+          { optionName: "Size", name: size },
+        ],
+        price: "24.00",
+        inventoryPolicy: "CONTINUE",
+        inventoryItem: { sku: `TSP-LINKED-${c + 1}-${s + 1}`, tracked: false },
+      })),
+    ),
+  };
+};
+
+// a market in its own currency with rounding on: the ranked products get fixed prices, the rest are converted
+export const MARKET = {
+  handle: `${HANDLE_PREFIX}germany`,
+  name: "Germany (test)",
+  country: "DE",
+  currency: "EUR",
+} as const;
+
+export const marketInput = () => ({
+  name: MARKET.name,
+  handle: MARKET.handle,
+  status: "ACTIVE",
+  conditions: { regionsCondition: { regions: [{ countryCode: MARKET.country }] } },
+  currencySettings: { baseCurrency: MARKET.currency, localCurrencies: false, roundingEnabled: true },
+});
+
+// euro prices ending in .50, which rounding a converted price would not give
+export const fixedPrices = (variantGids: ReadonlyArray<string>) =>
+  variantGids.map((variantId, i) => ({
+    variantId,
+    price: { amount: `${19 + i * 10}.50`, currencyCode: MARKET.currency },
+  }));
+
+// a left to right and a right to left language, each at its /<locale> subfolder
+export const LANGUAGES = ["fr", "ar"] as const;

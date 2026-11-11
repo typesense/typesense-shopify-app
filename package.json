@@ -13,6 +13,7 @@
     "test": "vitest run --project unit --project storefront",
     "test:integration": "vitest run --project integration",
     "test:e2e": "vitest run --project e2e",
+    "test:browser": "playwright test",
     "typecheck": "react-router typegen && tsc --noEmit",
     "lint": "oxlint --type-aware --deny-warnings",
     "format": "oxfmt",
@@ -21,7 +22,9 @@
     "deploy": "pnpm build:storefront && shopify app deploy",
     "shopify": "shopify",
     "store:populate": "tsx scripts/dev-store/populate.ts",
-    "store:clean": "tsx scripts/dev-store/clean.ts"
+    "store:clean": "tsx scripts/dev-store/clean.ts",
+    "store:helper": "tsx scripts/dev-store/release-helper.ts",
+    "store:themes": "tsx scripts/dev-store/themes.ts"
   },
   "dependencies": {
     "@react-router/fs-routes": "7.18.2",
@@ -43,6 +46,7 @@
     "zod": "~4.6.5"
   },
   "devDependencies": {
+    "@playwright/test": "1.64.1",
     "@react-router/dev": "7.18.2",
     "@shopify/polaris-types": "^1.1.0",
     "@types/node": "^24.0.0",

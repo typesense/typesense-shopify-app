@@ -124,23 +124,44 @@ Shoppers' browsers search the nodes in `typesense.nodes` unless the config file 
 | `pnpm test`             | unit and storefront tests                              |
 | `pnpm test:integration` | tests against a Typesense container                    |
 | `pnpm test:e2e`         | sync tests against a dev store                         |
+| `pnpm test:browser`     | storefront tests on a dev store's themes               |
 | `pnpm build:storefront` | build the storefront bundle and check its size         |
 | `pnpm docs:config`      | write `docs/configuration.md` from the config schema   |
-| `pnpm store:populate`   | fill a dev store with test products and content        |
+| `pnpm store:helper`     | release the test helper app's scopes                   |
+| `pnpm store:populate`   | fill a dev store with test data                        |
 | `pnpm store:clean`      | delete what `store:populate` created                   |
+| `pnpm store:themes`     | set up the dev store's test themes                     |
 
 ## Dev store
 
-`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds 10 smart and 10 manual collections, a blog with 10 posts (a draft and a scheduled one among them) and 6 pages (one unpublished). Running it again only adds what is missing. `pnpm store:clean` deletes what it created: products tagged `ts-populate`, and collections, blogs, posts and pages whose handle starts with `ts-populate-`. Deleting a blog also deletes any post you added to it.
+`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds:
 
-The app only reads the store, so the scripts and the end-to-end tests write through a separate test helper app:
+- 10 smart and 10 manual collections, and a "Best sellers" and a "Most relevant" collection over eight products, seven of which eight paid orders buy in different amounts,
+- definitions for the three `ts_populate` product metafields, so Search & Discovery can filter on them,
+- four color entries with swatches, and a T-shirt whose Color option is linked to them through its category metafield,
+- a "Germany (test)" market in euros with rounding on, where one variant of each of those eight products has a fixed price,
+- French and Arabic, published at `/fr` and `/ar`,
+- a blog with 10 posts (a draft and a scheduled one among them) and 6 pages (one unpublished).
 
-1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper").
-2. Give its version the scopes `read_products,write_products,read_publications,write_publications,read_inventory,write_inventory,read_content,write_content` and release it. The publications scopes publish what the scripts create to the Online Store, the inventory scopes let the end-to-end tests change stock, and the content scopes create the blog posts and pages.
-3. Install it on the dev store.
-4. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
+Running it again only adds what is missing. A dev store takes five new orders a minute, so the orders take about two minutes. The helper sees only the last 60 days of orders, so after that a run adds the eight orders again, in the same proportions, and `pnpm store:clean` leaves the older ones. `pnpm store:clean` deletes what it created: orders and products tagged `ts-populate`, the `ts_populate` metafield definitions, and color entries, markets, collections, blogs, posts and pages whose handle starts with `ts-populate-`. It leaves the languages on. Deleting a blog also deletes any post you added to it.
+
+Search & Discovery has no API for its filters, so add these in the app by hand: a Color filter on the product option, with Forest and Olive grouped as Green, and a Care filter on the product metafield.
+
+The app only reads the store, so the scripts and the tests write through a separate test helper app:
+
+1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper") and install it on the dev store.
+2. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
+3. Run `pnpm store:helper`. It releases a version of the helper with the scopes in `scripts/dev-store/helper.ts` through the Shopify CLI, then prints the scopes the store has not granted yet and the admin page where you accept them.
+4. In the Partner Dashboard, on the helper's "Protected customer data access" page, select "Protected customer data" in step 1. The orders need it, and a dev store needs no review.
 
 `pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, a product with 120 variants indexed and edited whole, a variant's stock going to zero and back, and a delete removing every variant document. When the config file turns blog posts and pages on, it also checks that a scheduled run adds a new page and post, applies an edit, and removes an unpublished page and a deleted one, which takes up to that interval plus four minutes. It needs `pnpm dev` running against the cluster in the config file, and the test helper app. Products it creates are tagged `ts-e2e`, blogs, posts and pages it creates have handles starting with `ts-e2e-`, and all of them are deleted afterwards. Leftovers of an earlier run are deleted first. It skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
+
+`pnpm test:browser` runs Playwright in Firefox and WebKit against the dev store's themes: on each one, the header search suggests products from Typesense, and on each one with the Search results block, the search page shows Typesense's results in place of the theme's. It needs `pnpm dev` running against the cluster in the config file, the test helper app and `SHOPIFY_STOREFRONT_PASSWORD` in `.env`. The browsers come from the nix shell, so run it inside `nix develop`. It skips itself with the reason when something is missing.
+
+The themes it runs on:
+
+- `pnpm store:themes` uploads unpublished copies of Dawn and Horizon from Shopify's repositories at pinned commits, and duplicates the store's Debut, each named `ts-test <theme> <version>`. On each copy it turns the app's embed on and every other app's embed off, and it adds the Search results block to the search template of Dawn and Horizon. It runs the Shopify CLI, signed in to the store. An embed's id differs per app and has no API, so the first run stops with a theme editor link that turns the embed on: save there and run it again.
+- Prestige and Impulse are Theme Store trials, which the API and the CLI cannot copy. Start a trial of each, and in the theme editor turn the app's embed on and other search apps' embeds off, add the Search results block to the search template, and save. Then list them in `.env` as `SHOPIFY_TEST_TRIAL_THEMES=Prestige=<theme id>,Impulse=<theme id>`.
 
 ## License
 

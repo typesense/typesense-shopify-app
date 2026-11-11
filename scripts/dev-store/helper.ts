@@ -10,6 +10,9 @@ import { createShopifyAdmin, type ShopifyAdmin, type ShopifyAdminError } from ".
 export const MARKER = "ts-populate";
 export const HANDLE_PREFIX = `${MARKER}-`;
 
+// store:themes names its test copies with this prefix, the browser tests find them by it
+export const THEME_PREFIX = "ts-test";
+
 export const DEFAULT_TEST_STORE = "typesense-testing.myshopify.com";
 
 const setUp = "create the test helper app first, see the README";
@@ -29,7 +32,29 @@ export interface Helper {
   readonly admin: ShopifyAdmin;
 }
 
-// the test helper app has the write scopes the app under test never gets
+// what `pnpm store:helper` releases. the app under test never gets these write scopes
+export const HELPER_SCOPES = [
+  "read_products",
+  "write_products",
+  "read_publications",
+  "write_publications",
+  "read_inventory",
+  "write_inventory",
+  "read_content",
+  "write_content",
+  "read_orders",
+  "write_orders",
+  "read_themes",
+  "read_metaobject_definitions",
+  "write_metaobject_definitions",
+  "read_metaobjects",
+  "write_metaobjects",
+  "read_locales",
+  "write_locales",
+  "read_markets",
+  "write_markets",
+] as const;
+
 export const connectHelper = (env: Readonly<Record<string, string | undefined>>): Result<Helper, DecodeFailed> =>
   decode(HelperEnv, env, "test helper environment").map((vars) => ({
     shop: vars.SHOPIFY_TEST_STORE,
@@ -45,18 +70,30 @@ export const connectHelper = (env: Readonly<Record<string, string | undefined>>)
     }),
   }));
 
-const Scopes = z.object({
-  currentAppInstallation: z.object({ accessScopes: z.array(z.object({ handle: z.string() })) }),
+const Installation = z.object({
+  currentAppInstallation: z.object({
+    app: z.object({ handle: z.string() }),
+    accessScopes: z.array(z.object({ handle: z.string() })),
+  }),
 });
 
-const ScopesQuery = `#graphql
-  query devStoreScopes { currentAppInstallation { accessScopes { handle } } }`;
+const InstallationQuery = `#graphql
+  query devStoreInstallation { currentAppInstallation { app { handle } accessScopes { handle } } }`;
 
-// what the installation was granted, the token response can name none
-export const grantedScopes = (admin: ShopifyAdmin): Promise<Result<ReadonlyArray<string>, ShopifyAdminError>> =>
-  admin
-    .graphql(ScopesQuery, { schema: Scopes })
-    .then(Result.map((data) => data.currentAppInstallation.accessScopes.map((scope) => scope.handle)));
+export interface HelperInstallation {
+  // where the store's admin shows the helper, and asks for the scopes it lacks
+  readonly handle: string;
+  // what the store granted, the token response can name none
+  readonly scopes: ReadonlyArray<string>;
+}
+
+export const helperInstallation = (admin: ShopifyAdmin): Promise<Result<HelperInstallation, ShopifyAdminError>> =>
+  admin.graphql(InstallationQuery, { schema: Installation }).then(
+    Result.map(({ currentAppInstallation: installed }) => ({
+      handle: installed.app.handle,
+      scopes: installed.accessScopes.map((scope) => scope.handle),
+    })),
+  );
 
 // shopify answered, but refused the mutation
 export class StoreRefused extends TaggedError("StoreRefused")<{

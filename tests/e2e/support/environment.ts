@@ -6,7 +6,7 @@ import { Gid, gidToId } from "@server/domain/ids";
 import type { ShopifyAdmin } from "@server/shopify/admin";
 import { createCatalog } from "@server/shopify/catalog";
 import { namespaceFor } from "@server/typesense/namespace";
-import { connectHelper, grantedScopes } from "../../../scripts/dev-store/helper";
+import { connectHelper, helperInstallation } from "../../../scripts/dev-store/helper";
 import { CONTENT_SCOPE, REQUIRED_SCOPES } from "./store";
 import { readIndex, type TypesenseIndex } from "./typesense";
 
@@ -64,13 +64,13 @@ export const preflight = async (env: Readonly<Record<string, string | undefined>
     return skip(`the app config is for ${config.value.shop}, the helper app writes to ${shop}`);
   }
 
-  const scopes = await grantedScopes(admin);
-  if (scopes.isErr()) {
-    return skip(`the helper app cannot read ${shop}: ${scopes.error.message}`);
+  const installed = await helperInstallation(admin);
+  if (installed.isErr()) {
+    return skip(`the helper app cannot read ${shop}: ${installed.error.message}`);
   }
-  const lacking = REQUIRED_SCOPES.filter((scope) => !scopes.value.includes(scope));
+  const lacking = REQUIRED_SCOPES.filter((scope) => !installed.value.scopes.includes(scope));
   if (lacking.length > 0) {
-    return skip(`the helper app lacks ${lacking.join(", ")}, see the README`);
+    return skip(`the helper app lacks ${lacking.join(", ")}, run pnpm store:helper`);
   }
   const shopId = await admin.graphql(ShopQuery, { schema: ShopId }).then(Result.map((data) => gidToId(data.shop.id)));
   if (shopId.isErr()) {
@@ -95,9 +95,9 @@ export const preflight = async (env: Readonly<Record<string, string | undefined>
   const contentSkip =
     indexing?.articles !== true || !indexing.pages
       ? `the app config at ${configPath} does not turn articles and pages on`
-      : scopes.value.includes(CONTENT_SCOPE)
+      : installed.value.scopes.includes(CONTENT_SCOPE)
         ? null
-        : `the helper app lacks ${CONTENT_SCOPE}, see the README`;
+        : `the helper app lacks ${CONTENT_SCOPE}, run pnpm store:helper`;
 
   return {
     ok: true,
