@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import { z } from "zod";
 import type { IndexSettings } from "../domain/indexSettings";
 import { batches } from "../lib/batches";
+import type { DecodeFailed } from "../lib/errors";
 import type { Logger } from "../lib/log";
 import type { ShopifyAdminError } from "../shopify/admin";
 import type { Catalog, CollectionMembers, Refetched } from "../shopify/catalog";
@@ -10,7 +11,8 @@ import {
   type ArticleInput,
   type CollectionInput,
   type PageInput,
-  type ProductInput,
+  type ShopifyProductInput,
+  withBestSellingRank,
   withCollectionPositions,
 } from "../shopify/normalize";
 import type { ShopDetails } from "../shopify/shopDetails";
@@ -21,6 +23,7 @@ import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
+import { readBestSellingRanks } from "./bestSelling";
 import { resourceEnabled, searchable } from "./fullReindex";
 import type { Indexer, IndexerError } from "./indexer";
 import {
@@ -35,6 +38,8 @@ import {
 } from "./write";
 
 export type RefetchError = ShopifyAdminError | OnlineStoreNotFound | ImportError | IndexerError | TypesenseRequestError;
+
+export type RankRefreshError = ShopifyAdminError | ImportError | DecodeFailed;
 
 export interface RefetchReport extends WriteReport {
   readonly deleted: number;
@@ -55,7 +60,18 @@ type Versioned = z.infer<typeof Versioned>;
 const StoredVariant = Versioned.extend({ product_id: z.string() });
 type StoredVariant = z.infer<typeof StoredVariant>;
 
+// the rank is read on its own, not with shopify's product, and a refetch carries it over
+const RankedVariant = StoredVariant.extend({ best_selling_rank: z.number().optional() });
+type RankedVariant = z.infer<typeof RankedVariant>;
+
 const IdOnly = z.object({ id: z.string() });
+
+const StoredRank = z.object({ product_id: z.string(), best_selling_rank: z.number().optional() });
+
+const VariantOf = z.object({ id: z.string(), product_id: z.string() });
+
+// the refresh reads the variants of this many products for each write
+const RANKED_PRODUCTS_PER_WRITE = 100;
 
 // a late refetch must not overwrite a newer document
 export const freshDocuments = <D extends Versioned>(
@@ -87,6 +103,13 @@ export const planProductWrite = <D extends StoredVariant>(
   return { write, stale: built.length - write.length, removed };
 };
 
+export interface RankReport extends WriteReport {
+  // products the best-selling order lists
+  readonly ranked: number;
+}
+
+export const emptyRankReport: RankReport = { ...emptyReport, ranked: 0 };
+
 export interface RefetchOptions {
   readonly signal?: AbortSignal;
 }
@@ -101,6 +124,8 @@ export interface Refetch {
     inventoryItemIds: ReadonlyArray<string>,
     options?: RefetchOptions,
   ): Promise<Result<RefetchReport, RefetchError>>;
+  // reads the best-selling order again and updates the variants whose rank changed
+  bestSellingRanks(options?: RefetchOptions): Promise<Result<RankReport, RankRefreshError>>;
 }
 
 export interface RefetchDeps {
@@ -178,7 +203,7 @@ export const createRefetch = ({
 
   const manualPositions = async (
     run: Run,
-    inputs: ReadonlyArray<ProductInput>,
+    inputs: ReadonlyArray<ShopifyProductInput>,
   ): Promise<Result<Positions, RefetchError>> => {
     const positions = new Map<string, Map<string, number>>();
     const collectionIds = [...new Set(inputs.flatMap((input) => input.collections.map((c) => c.id)))];
@@ -249,27 +274,18 @@ export const createRefetch = ({
       return refetched;
     }
     const inputs = refetched.value.flatMap((r) => (r.input === null ? [] : [r.input]));
-    const positions = await manualPositions(run, inputs);
-    if (positions.isErr()) {
-      return positions;
-    }
-    const built = inputs.flatMap((input) =>
-      buildProductDocuments(
-        withCollectionPositions(input, positions.value.get(input.id) ?? NO_POSITIONS),
-        settings,
-        run.ctx,
-      ),
-    );
-    const visible = new Set(built.map((d) => d.product_id));
-    const stored: Array<StoredVariant> = [];
-    if (visible.size > 0) {
+    const stored: Array<RankedVariant> = [];
+    if (inputs.length > 0) {
       const read = await exportWhere(
         cluster,
         alias,
         {
-          filterBy: filterIn("product_id", [...visible]),
-          includeFields: "id,product_id,updated_at",
-          schema: StoredVariant,
+          filterBy: filterIn(
+            "product_id",
+            inputs.map((input) => input.id),
+          ),
+          includeFields: "id,product_id,updated_at,best_selling_rank",
+          schema: RankedVariant,
         },
         (doc) => stored.push(doc),
       );
@@ -277,7 +293,28 @@ export const createRefetch = ({
         return read;
       }
     }
-    const plan = planProductWrite(built, stored);
+    const ranks = new Map(
+      stored.flatMap((d) => (d.best_selling_rank === undefined ? [] : [[d.product_id, d.best_selling_rank] as const])),
+    );
+    const positions = await manualPositions(run, inputs);
+    if (positions.isErr()) {
+      return positions;
+    }
+    const built = inputs.flatMap((input) =>
+      buildProductDocuments(
+        withBestSellingRank(
+          withCollectionPositions(input, positions.value.get(input.id) ?? NO_POSITIONS),
+          ranks.get(input.id) ?? null,
+        ),
+        settings,
+        run.ctx,
+      ),
+    );
+    const visible = new Set(built.map((d) => d.product_id));
+    const plan = planProductWrite(
+      built,
+      stored.filter((d) => visible.has(d.product_id)),
+    );
     const imported = await writer.importDocuments(alias, plan.write, { signal: run.signal });
     if (imported.isErr()) {
       return imported;
@@ -487,7 +524,73 @@ export const createRefetch = ({
       .inventoryItemProducts(inventoryItemIds, run.signal)
       .then(Result.andThenAsync((productIds: ReadonlyArray<string>) => refetchProducts(run, alias, productIds)));
 
+  const refreshRanks = async (
+    alias: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<RankReport, RankRefreshError>> => {
+    const ranks = await readBestSellingRanks(catalog, signal);
+    if (ranks.isErr()) {
+      return ranks;
+    }
+    // null removes the field, which a sort then puts last. held per product, a product can have many variants
+    const changed = new Map<string, number | null>();
+    const read = await exportWhere(
+      cluster,
+      alias,
+      { includeFields: "product_id,best_selling_rank", schema: StoredRank, signal },
+      (doc) => {
+        const rank = ranks.value.get(doc.product_id) ?? null;
+        if (rank !== (doc.best_selling_rank ?? null)) {
+          changed.set(doc.product_id, rank);
+        }
+      },
+    );
+    if (read.isErr()) {
+      return read;
+    }
+    let written = emptyReport;
+    for (const products of batches([...changed.keys()], RANKED_PRODUCTS_PER_WRITE)) {
+      const variants: Array<{ readonly id: string; readonly best_selling_rank: number | null }> = [];
+      const listed = await exportWhere(
+        cluster,
+        alias,
+        { filterBy: filterIn("product_id", products), includeFields: "id,product_id", schema: VariantOf, signal },
+        (doc) => variants.push({ id: doc.id, best_selling_rank: changed.get(doc.product_id) ?? null }),
+      );
+      if (listed.isErr()) {
+        return listed;
+      }
+      const imported = await writer.importDocuments(alias, variants, { action: "update", signal });
+      if (imported.isErr()) {
+        return imported;
+      }
+      written = addReports(written, imported.value);
+    }
+    const report = { ...written, ranked: ranks.value.size };
+    log.info("best-selling order refreshed", {
+      ranked: report.ranked,
+      written: report.written,
+      failed: report.failed,
+    });
+    return Result.ok(report);
+  };
+
+  const bestSellingRanks = ({ signal }: RefetchOptions = {}): Promise<Result<RankReport, RankRefreshError>> =>
+    oneAtATime(async () => {
+      const ns = await namespace.get();
+      if (ns.isErr()) {
+        return ns;
+      }
+      const alias = resourceName(ns.value, "products");
+      return searchable(cluster, alias).then(
+        Result.andThenAsync((found: boolean) =>
+          found ? refreshRanks(alias, signal) : Promise.resolve(Result.ok(emptyRankReport)),
+        ),
+      );
+    });
+
   return {
+    bestSellingRanks,
     products: refetch("products", start, refetchProducts),
     collections: refetch("collections", start, refetchCollections),
     articles: refetch("articles", base, refetchArticles),

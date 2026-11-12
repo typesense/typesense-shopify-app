@@ -10,6 +10,7 @@ import {
   rawFromBulk,
   rawFromRefetch,
   refetchedProduct,
+  withBestSellingRank,
   withCollectionPositions,
   type BulkLine,
 } from "@server/shopify/normalize";
@@ -21,11 +22,16 @@ const BulkLineIds = z.looseObject({ id: z.string().optional(), __parentId: z.str
 const raw = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`../fixtures/products/${name}.json`, import.meta.url), "utf8"));
 
-const fixture = (name: string) => normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw(name))));
+const normalized = (name: string) => normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw(name))));
+
+const fixture = (name: string) => withBestSellingRank(normalized(name), null);
 
 const withSeoHidden = (value: string) =>
-  normalizeProduct(
-    rawFromRefetch(RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { seoHidden: { value } }))),
+  withBestSellingRank(
+    normalizeProduct(
+      rawFromRefetch(RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { seoHidden: { value } }))),
+    ),
+    null,
   );
 
 const settings = (overrides: Partial<IndexSettings> = {}): IndexSettings => ({
@@ -161,6 +167,13 @@ describe("product documents", () => {
     expect(doc?.collection_positions).toEqual({ "501": 3 });
   });
 
+  it("gives every variant the product's best-selling rank, and none to a product the ranking does not list", () => {
+    const ranked = buildProductDocuments(withBestSellingRank(fixture("multi-variant"), 7), settings(), ctx);
+    expect(ranked.map((d) => d.best_selling_rank)).toEqual([7, 7, 7, 7]);
+    const unranked = buildProductDocuments(fixture("multi-variant"), settings(), ctx);
+    expect(unranked.every((d) => !("best_selling_rank" in d))).toBe(true);
+  });
+
   it("leaves collection fields out when collections are off", () => {
     const [doc] = buildProductDocuments(fixture("multi-variant"), settings({ collections: false }), ctx);
     expect(doc).not.toHaveProperty("collections");
@@ -209,7 +222,7 @@ describe("producers", () => {
         lines.filter((l) => l !== parent),
       ).unwrap(),
     );
-    expect(fromBulk).toEqual(fixture("multi-variant"));
+    expect(fromBulk).toEqual(normalized("multi-variant"));
   });
 
   it("keeps the same number of images whatever the producer returns", () => {

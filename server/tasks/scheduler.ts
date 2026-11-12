@@ -60,9 +60,13 @@ export const createScheduler = ({
     }
   };
 
+  // sales move it and no webhook reports that
+  const refreshBestSelling = () => tasks.submit("sync.best-selling", {});
+
   // contracts section e. a slot missed while the process was down is not caught up
   const schedules: ReadonlyArray<readonly [pattern: string, fire: () => void]> = [
     ["0 * * * *", () => tasks.submit("connection.probe", {})],
+    ["0 3 * * *", refreshBestSelling],
     ["30 3 * * *", reconcileTick(["products", "collections"], ["updated_at"])],
     ["0 4 * * 0", reconcileTick(["products", "collections"], ["id_diff"])],
     // no webhook tells of a change to content. cron's minute field stops at 59, so an hour is minute 0
@@ -107,6 +111,9 @@ export const createScheduler = ({
     // builds wait for it anyway, the probe's drift check among them
     await step("abandoned builds", () => tasks.recover());
     await step("probe", () => tasks.run("connection.probe", {}));
+    if (!stopped) {
+      refreshBestSelling();
+    }
     await step("missing aliases", buildMissing);
   };
 

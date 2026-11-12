@@ -68,6 +68,8 @@ const shop = {
   bulkHold: null as Promise<void> | null,
   productQueries: [] as Array<unknown>,
   collectionQueries: [] as Array<unknown>,
+  // the storefront api's best-selling order, null answers with no data
+  bestSelling: [] as Array<string> | null,
 };
 
 const unset = () => undefined;
@@ -204,6 +206,13 @@ const responses: FakeResponses = {
   },
 };
 
+const storefrontResponses: FakeResponses = {
+  typesenseBestSelling: () =>
+    shop.bestSelling === null
+      ? null
+      : { products: { pageInfo: page, nodes: shop.bestSelling.map((id) => ({ id: `gid://shopify/Product/${id}` })) } },
+};
+
 let ts: TypesenseHandle;
 let files: JsonlServer;
 let cluster: TypesenseCluster;
@@ -215,7 +224,7 @@ interface Options {
 }
 
 const services = ({ namespace = NS, idsPerRequest = 50, settings: overrides = {} }: Options = {}) => {
-  const admin = fakeShopifyAdmin(responses);
+  const admin = fakeShopifyAdmin(responses, storefrontResponses);
   const ns = fixedNamespace(namespace);
   const settings = { ...defaultIndexSettings, ...overrides };
   const catalog = createCatalog({ admin, settings: { idsPerRequest } });
@@ -368,6 +377,7 @@ beforeEach(async () => {
   shop.bulkHold = null;
   shop.productQueries = [];
   shop.collectionQueries = [];
+  shop.bestSelling = [];
   files.set("product-ids", "");
   for (const collection of [PRODUCTS, COLLECTIONS, ARTICLES, PAGES]) {
     await cluster.client.collections(collection).documents().delete({ filter_by: "updated_at:>=0" });
@@ -440,6 +450,25 @@ describe("product refetch", () => {
     expect(await productsWhere(SEARCHABLE_FILTER)).toEqual(["1001"]);
   });
 
+  it("keeps a product's best-selling rank on every variant, and gives a product new to the index none", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001", { best_selling_rank: 4 })]);
+    shop.products.set("1001", productNode("1001"));
+    shop.products.set("2001", productNode("2001"));
+
+    expect((await services().refetch.products(["1001", "2001"])).unwrap()).toMatchObject({ written: 8, deleted: 0 });
+    const ranks = (await docsIn(PRODUCTS)).map((d) => [d.id, d.best_selling_rank]);
+    expect(ranks).toEqual([
+      ["10011", 4],
+      ["10012", 4],
+      ["10013", 4],
+      ["10014", 4],
+      ["20011", undefined],
+      ["20012", undefined],
+      ["20013", undefined],
+      ["20014", undefined],
+    ]);
+  });
+
   it("does nothing before the products are built", async () => {
     shop.products.set("1001", productNode("1001"));
     shop.inventoryItems.set("71", ["1001"]);
@@ -500,6 +529,90 @@ describe("product refetch", () => {
     expect(await productsWhere("named_numbers.price:<200")).toEqual(["1002"]);
     expect(await productsWhere("named_booleans.gift:false")).toEqual(["1002"]);
     expect(await productsWhere("named_tags.fit:=regular")).toEqual(["1002"]);
+  });
+});
+
+const ranks = async () => (await docsIn(PRODUCTS)).map((d) => [d.id, d.best_selling_rank, d.title]);
+
+describe("best-selling refresh", () => {
+  it("writes each product's new place in the order and drops the rank of a product the order no longer lists", async () => {
+    await seed(PRODUCTS, [
+      storedVariant("10011", "1001", { best_selling_rank: 1 }),
+      storedVariant("10012", "1001", { best_selling_rank: 1 }),
+      storedVariant("20011", "2001", { best_selling_rank: 2 }),
+      storedVariant("30011", "3001", { best_selling_rank: 3 }),
+      storedVariant("40011", "4001"),
+      storedVariant("50011", "5001", { best_selling_rank: 4 }),
+    ]);
+    shop.bestSelling = ["2001", "1001", "4001", "5001"];
+
+    const report = (await services().refetch.bestSellingRanks()).unwrap();
+    expect(report).toMatchObject({ ranked: 4, written: 5, failed: 0 });
+    expect(await ranks()).toEqual([
+      ["10011", 2, "Old"],
+      ["10012", 2, "Old"],
+      ["20011", 1, "Old"],
+      ["30011", undefined, "Old"],
+      ["40011", 3, "Old"],
+      ["50011", 4, "Old"],
+    ]);
+  });
+
+  it("writes the ranks of more products than one write takes", async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => String(3001 + i));
+    await seed(
+      PRODUCTS,
+      ids.flatMap((id) => [storedVariant(`${id}1`, id), storedVariant(`${id}2`, id)]),
+    );
+    shop.bestSelling = ids.toReversed();
+
+    const report = (await services().refetch.bestSellingRanks()).unwrap();
+    expect(report).toMatchObject({ ranked: 250, written: 500, failed: 0 });
+    const stored = new Map((await docsIn(PRODUCTS)).map((d) => [d.id, d.best_selling_rank]));
+    expect([stored.get("32501"), stored.get("32502"), stored.get("30011"), stored.get("30012")]).toEqual([
+      1, 1, 250, 250,
+    ]);
+  });
+
+  it("returns the error and writes nothing when the order cannot be read", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001", { best_selling_rank: 1 })]);
+    shop.bestSelling = null;
+    const refreshed = await services().refetch.bestSellingRanks();
+    expect(refreshed.isErr() && refreshed.error._tag).toBe("DecodeFailed");
+    expect(await ranks()).toEqual([["10011", 1, "Old"]]);
+  });
+
+  it("does nothing before the products are built", async () => {
+    shop.bestSelling = ["1001"];
+    const app = services({ namespace: "s990002" });
+    expect((await app.refetch.bestSellingRanks()).unwrap()).toMatchObject({ ranked: 0, written: 0 });
+    expect(app.calls("typesenseBestSelling")).toEqual([]);
+  });
+
+  // a refetch writes back the rank it read, and a refresh in between would be undone
+  it("reads the order only after a running refetch has written", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001", { best_selling_rank: 2 })]);
+    const [hold, release] = held();
+    shop.hold = hold;
+    shop.products.set("1001", productNode("1001"));
+    shop.bestSelling = ["1001"];
+    const app = services();
+    const refetched = app.refetch.products(["1001"]);
+    await vi.waitFor(() => expect(app.calls("typesenseProductsRefetch")).toHaveLength(1));
+
+    const refreshed = app.refetch.bestSellingRanks();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(app.calls("typesenseBestSelling")).toEqual([]);
+
+    release();
+    expect((await refetched).unwrap()).toMatchObject({ written: 4 });
+    expect((await refreshed).unwrap()).toMatchObject({ ranked: 1, written: 4 });
+    expect((await ranks()).map(([id, rank]) => [id, rank])).toEqual([
+      ["10011", 1],
+      ["10012", 1],
+      ["10013", 1],
+      ["10014", 1],
+    ]);
   });
 });
 

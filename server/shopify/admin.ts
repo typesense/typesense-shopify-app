@@ -1,4 +1,5 @@
 import { type AdminApiClient, createAdminApiClient } from "@shopify/admin-api-client";
+import { createStorefrontApiClient, type StorefrontApiClient } from "@shopify/storefront-api-client";
 import { Result } from "better-result";
 import { z } from "zod";
 import type { ToolConfig } from "../config/toolConfig";
@@ -44,6 +45,11 @@ export interface ShopifyAdmin {
     query: string,
     options: GraphqlOptions<S>,
   ): Promise<Result<z.output<S>, ShopifyAdminError>>;
+  // the storefront api, with the admin token sent as a private storefront token
+  storefront<S extends z.ZodType>(
+    query: string,
+    options: GraphqlOptions<S>,
+  ): Promise<Result<z.output<S>, ShopifyAdminError>>;
 }
 
 export interface ShopifyAdminDeps {
@@ -53,11 +59,14 @@ export interface ShopifyAdminDeps {
   readonly log: Logger;
 }
 
-// an admin api client bound to one access token
+// the api clients bound to one access token
 interface Session {
-  readonly client: AdminApiClient;
+  readonly admin: AdminApiClient;
+  readonly storefront: StorefrontApiClient;
   readonly refreshAt: number;
 }
+
+type Api = (session: Session) => AdminApiClient | StorefrontApiClient;
 
 const describe = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
@@ -73,7 +82,7 @@ const authError = (status: number | null) => (cause: unknown) =>
 const isRetryable = (error: ShopifyAdminError): boolean => error._tag !== "DecodeFailed" && error.retryable;
 
 export const aborted = () =>
-  Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", throttled: false }));
+  Result.err(new ShopifyGraphqlError({ status: null, message: "aborted", transient: false }));
 
 // an aborted caller stops waiting. the shared token request runs on and serves the next caller
 const unlessAborted = <A>(
@@ -107,7 +116,9 @@ const toError = (reported: unknown): ShopifyAdminError =>
       return new ShopifyGraphqlError({
         status: errors.networkStatusCode ?? null,
         message: graphql.length > 0 ? graphql.map((e) => e.message).join("; ") : (errors.message ?? "request failed"),
-        throttled: errors.networkStatusCode === 429 || graphql.some((e) => e.extensions?.code === "THROTTLED"),
+        transient:
+          errors.networkStatusCode === 429 ||
+          graphql.some((e) => e.extensions?.code === "THROTTLED" || e.extensions?.code === "INTERNAL_SERVER_ERROR"),
       });
     },
     err: (error): ShopifyAdminError => error,
@@ -137,19 +148,19 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
 
   const startSession = (body: z.output<typeof TokenResponse>): Session => {
     log.info("shopify access token issued", { expiresIn: body.expires_in });
+    // retries are ours and an abort stops them
+    const shared = { storeDomain: config.shop, apiVersion: ADMIN_API_VERSION, retries: 0, customFetchApi: fetch };
+    const versionWarning = (api: string) => (entry: { readonly type: string }) => {
+      if (entry.type === "Unsupported_Api_Version") {
+        log.warn(`shopify ${api} api version not supported`, { apiVersion: ADMIN_API_VERSION });
+      }
+    };
     session = {
-      client: createAdminApiClient({
-        storeDomain: config.shop,
-        apiVersion: ADMIN_API_VERSION,
-        accessToken: body.access_token,
-        // retries are ours, so an abort stops them
-        retries: 0,
-        customFetchApi: fetch,
-        logger: (entry) => {
-          if (entry.type === "Unsupported_Api_Version") {
-            log.warn("shopify admin api version not supported", { apiVersion: ADMIN_API_VERSION });
-          }
-        },
+      admin: createAdminApiClient({ ...shared, accessToken: body.access_token, logger: versionWarning("admin") }),
+      storefront: createStorefrontApiClient({
+        ...shared,
+        privateAccessToken: body.access_token,
+        logger: versionWarning("storefront"),
       }),
       refreshAt: now() + Math.max(0, body.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS),
     };
@@ -191,6 +202,7 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
         }));
 
   const once = <S extends z.ZodType>(
+    api: Api,
     query: string,
     options: GraphqlOptions<S>,
     signal: AbortSignal | undefined,
@@ -200,7 +212,7 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
       ? Promise.resolve(aborted())
       : unlessAborted(currentSession(), signal).then(
           Result.andThenAsync(async (used: Session): Promise<Result<z.output<S>, ShopifyAdminError>> => {
-            const response = await used.client.request(query, { variables: options.variables ?? {}, signal });
+            const response = await api(used).request(query, { variables: options.variables ?? {}, signal });
             if (response.errors === undefined) {
               return decode(options.schema, response.data ?? null, "shopify graphql data");
             }
@@ -214,7 +226,13 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
         );
   };
 
+  const send =
+    (api: Api) =>
+    <S extends z.ZodType>(query: string, options: GraphqlOptions<S>) =>
+      retrying((signal) => once(api, query, options, signal), policy(), options.signal);
+
   return {
-    graphql: (query, options) => retrying((signal) => once(query, options, signal), policy(), options.signal),
+    graphql: send((used) => used.admin),
+    storefront: send((used) => used.storefront),
   };
 };

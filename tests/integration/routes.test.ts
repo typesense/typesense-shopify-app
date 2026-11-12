@@ -187,7 +187,9 @@ const setup = async (overrides: Partial<ToolConfig> = {}) => {
   const { log, entries } = capturedLogger();
   const app = createApp({
     config: testConfig(SHOP, ts, overrides),
-    admin: fakeShopifyAdmin(responsesFor(id)),
+    admin: fakeShopifyAdmin(responsesFor(id), {
+      typesenseBestSelling: { products: { pageInfo: page, nodes: [] } },
+    }),
     fetch,
     log,
     now: Date.now,

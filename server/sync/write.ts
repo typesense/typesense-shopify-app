@@ -189,6 +189,7 @@ export interface ExportQuery<S extends z.ZodType> {
   readonly filterBy?: string;
   readonly includeFields: string;
   readonly schema: S;
+  readonly signal?: AbortSignal;
 }
 
 const exportFailed = (cause: unknown) =>
@@ -232,6 +233,11 @@ export const exportWhere = async <S extends z.ZodType>(
     () => input.destroy(new Error(`export of ${collection} sent nothing for ${idleSeconds} s`)),
     idleSeconds * 1000,
   );
+  const stop = () => input.destroy(new Error(`export of ${collection} aborted`));
+  query.signal?.addEventListener("abort", stop, { once: true });
+  if (query.signal?.aborted === true) {
+    stop();
+  }
   let count = 0;
   try {
     for (;;) {
@@ -254,6 +260,7 @@ export const exportWhere = async <S extends z.ZodType>(
     }
   } finally {
     clearTimeout(idle);
+    query.signal?.removeEventListener("abort", stop);
     lines.close();
     input.destroy();
   }

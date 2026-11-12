@@ -88,7 +88,7 @@ describe("removing products", () => {
       namespace: {
         get: () =>
           Promise.resolve(
-            Result.err(new ShopifyGraphqlError({ status: 503, message: "unavailable", throttled: false })),
+            Result.err(new ShopifyGraphqlError({ status: 503, message: "unavailable", transient: false })),
           ),
       },
       queueRefetch: () => undefined,

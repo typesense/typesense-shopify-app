@@ -23,6 +23,10 @@ const unset = () => undefined;
 
 const lines = (records: ReadonlyArray<unknown>) => records.map((r) => JSON.stringify(r) + "\n").join("");
 
+const storefrontResponses: FakeResponses = {
+  typesenseBestSelling: { products: { pageInfo: page, nodes: [] } },
+};
+
 const responses: FakeResponses = {
   ...shopDetailsResponse(SHOP_ID),
   typesensePublications: {
@@ -66,7 +70,7 @@ afterAll(async () => {
 describe("app", () => {
   it("mints the search key, publishes the storefront config and builds each missing alias at start, and starts nothing once stopped", async () => {
     const { log, entries } = capturedLogger();
-    const admin = fakeShopifyAdmin(responses);
+    const admin = fakeShopifyAdmin(responses, storefrontResponses);
     const app = createApp({
       config: testConfig(SHOP, ts),
       admin,
@@ -109,15 +113,18 @@ describe("app", () => {
     });
     let answered = false;
     const { log, entries } = capturedLogger();
-    const admin = fakeShopifyAdmin({
-      ...responses,
-      // the first step reads the shop
-      typesenseShopDetails: async () => {
-        await held;
-        answered = true;
-        return shopDetailsResponse(shopifyShopId).typesenseShopDetails;
+    const admin = fakeShopifyAdmin(
+      {
+        ...responses,
+        // the first step reads the shop
+        typesenseShopDetails: async () => {
+          await held;
+          answered = true;
+          return shopDetailsResponse(shopifyShopId).typesenseShopDetails;
+        },
       },
-    });
+      storefrontResponses,
+    );
     const app = createApp({ config: testConfig(SHOP, ts), admin, fetch, log, now: Date.now });
 
     const started = app.start();
@@ -136,13 +143,16 @@ describe("app", () => {
     const shopifyShopId = "880007003";
     let installation = "gid://shopify/AppInstallation/1";
     const { log, entries } = capturedLogger();
-    const admin = fakeShopifyAdmin({
-      ...responses,
-      typesenseShopDetails: () => ({
-        ...shopDetailsResponse(shopifyShopId).typesenseShopDetails,
-        currentAppInstallation: { id: installation },
-      }),
-    });
+    const admin = fakeShopifyAdmin(
+      {
+        ...responses,
+        typesenseShopDetails: () => ({
+          ...shopDetailsResponse(shopifyShopId).typesenseShopDetails,
+          currentAppInstallation: { id: installation },
+        }),
+      },
+      storefrontResponses,
+    );
     const app = createApp({ config: testConfig(SHOP, ts), admin, fetch, log, now: Date.now });
     const owners = () =>
       admin.calls
@@ -189,13 +199,16 @@ describe("app", () => {
       release = resolve;
     });
     const { log, entries } = capturedLogger();
-    const admin = fakeShopifyAdmin({
-      ...responses,
-      typesenseShopDetails: async () => {
-        await held;
-        return shopDetailsResponse(shopifyShopId).typesenseShopDetails;
+    const admin = fakeShopifyAdmin(
+      {
+        ...responses,
+        typesenseShopDetails: async () => {
+          await held;
+          return shopDetailsResponse(shopifyShopId).typesenseShopDetails;
+        },
       },
-    });
+      storefrontResponses,
+    );
     const app = createApp({ config: testConfig(SHOP, ts), admin, fetch, log, now: Date.now });
 
     const started = app.start();
@@ -217,7 +230,7 @@ describe("app", () => {
   it("reads the indexing settings from the config file", async () => {
     const app = createApp({
       config: testConfig(SHOP, ts, { seeds: { indexing: { collections: false, pages: true } } }),
-      admin: fakeShopifyAdmin(responses),
+      admin: fakeShopifyAdmin(responses, storefrontResponses),
       fetch,
       log: capturedLogger().log,
       now: Date.now,

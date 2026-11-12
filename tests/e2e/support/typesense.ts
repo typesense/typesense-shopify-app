@@ -28,6 +28,8 @@ export const ProductDoc = z.object({
 });
 export type ProductDoc = z.infer<typeof ProductDoc>;
 
+const RankedDoc = z.object({ product_id: z.string(), best_selling_rank: z.number().optional() });
+
 export interface LatestBuild extends BuildState {
   readonly buildId: string;
 }
@@ -40,6 +42,11 @@ export interface TypesenseIndex {
   // the products alias and the meta collection, both made by the app's first start
   built(): Promise<Result<boolean, TypesenseRequestError>>;
   productDocs(productId: string): Promise<Result<ReadonlyArray<ProductDoc>, TypesenseRequestError | DecodeFailed>>;
+  // each product's rank as its variants carry it, null when they carry none
+  bestSellingRanks(
+    productIds: ReadonlyArray<string>,
+  ): Promise<Result<ReadonlyMap<string, number | null>, TypesenseRequestError | DecodeFailed>>;
+  setBestSellingRanks(ranks: ReadonlyMap<string, number>): Promise<Result<void, TypesenseRequestError>>;
   refetchRecord(): Promise<Result<RefetchState | null, StateStoreError>>;
   latestBuild(resource: string): Promise<Result<LatestBuild | null, StateStoreError>>;
   contentDocs(
@@ -96,6 +103,36 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
       return absentOnNotFound(meta).map((found) => found !== null);
     },
     productDocs,
+    bestSellingRanks: async (productIds) => {
+      const ranks = new Map<string, number | null>();
+      const read = await exportWhere(
+        cluster,
+        productsAlias,
+        {
+          filterBy: filterIn("product_id", productIds),
+          includeFields: "product_id,best_selling_rank",
+          schema: RankedDoc,
+        },
+        (doc) => {
+          ranks.set(doc.product_id, doc.best_selling_rank ?? null);
+        },
+      );
+      return read.map(() => ranks);
+    },
+    setBestSellingRanks: async (ranks) => {
+      for (const [productId, rank] of ranks) {
+        const updated = await cluster.request("collections.documents.update", (c) =>
+          c
+            .collections(productsAlias)
+            .documents()
+            .update({ best_selling_rank: rank }, { filter_by: filterIn("product_id", [productId]) }),
+        );
+        if (updated.isErr()) {
+          return updated;
+        }
+      }
+      return Result.ok(undefined);
+    },
     refetchRecord: () => store.get("refetch", stateIds.refetch("products")),
     // build ids are start times in milliseconds
     latestBuild: (resource) =>

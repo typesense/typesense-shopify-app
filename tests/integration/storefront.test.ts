@@ -7,7 +7,7 @@ import { defaultIndexSettings } from "@server/domain/indexSettings";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { type FakeResponse, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
-import { RefetchProduct, normalizeProduct, rawFromRefetch } from "@server/shopify/normalize";
+import { RefetchProduct, normalizeProduct, rawFromRefetch, withBestSellingRank } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
@@ -162,7 +162,7 @@ const seedCatalog = async (
   await cluster.client.collections().create(productsSchema(products, defaultIndexSettings, ctx));
   await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: products });
   const documents = fixtures.flatMap((fixture) =>
-    buildProductDocuments(productInput(fixture), defaultIndexSettings, ctx),
+    buildProductDocuments(withBestSellingRank(productInput(fixture), null), defaultIndexSettings, ctx),
   );
   await cluster.client
     .collections(products)

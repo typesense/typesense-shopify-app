@@ -8,7 +8,7 @@ embedded = true
 automatically_update_urls_on_dev = true
 
 [access_scopes]
-scopes = "read_products,read_inventory,read_locales,read_publications,read_content"
+scopes = "read_products,read_inventory,read_locales,read_publications,read_content,unauthenticated_read_product_listings"
 
 [auth]
 redirect_urls = ["https://example.com/auth/callback"]

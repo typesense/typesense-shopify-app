@@ -302,6 +302,27 @@ describe("exporting", () => {
     expect(stalled.isErr() && stalled.error.message).toBe("export of products sent nothing for 10 s");
   });
 
+  it("stops reading an export once its signal aborts", async () => {
+    const lines = ["1", "2", "3", "4"].map((id) => JSON.stringify({ id }));
+    const stream = exportOf(lines, 1_000, "end");
+    vi.spyOn(Documents.prototype, "exportStream").mockResolvedValue(stream);
+    const controller = new AbortController();
+    const seen: Array<string> = [];
+    const result = exportWhere(
+      cluster,
+      "products",
+      { includeFields: "id", schema: IdOnly, signal: controller.signal },
+      (doc) => seen.push(doc.id),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const stopped = await result;
+    expect(stopped.isErr() && stopped.error.message).toBe("export of products aborted");
+    expect(seen).toEqual(["1"]);
+    expect(stream.destroyed).toBe(true);
+  });
+
   it("keeps reading an export that is slow but never silent for that long", async () => {
     const lines = ["1", "2", "3", "4"].map((id) => JSON.stringify({ id }));
     vi.spyOn(Documents.prototype, "exportStream").mockResolvedValue(exportOf(lines, 6_000, "end"));

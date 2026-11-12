@@ -6,7 +6,7 @@ import { defaultIndexSettings } from "@server/domain/indexSettings";
 // its startup steps
 const APP_MODULE = new URL("../../../server/app.ts", import.meta.url);
 
-const reload = () => {
+export const reloadApp = () => {
   const now = new Date();
   utimesSync(APP_MODULE, now, now);
 };
@@ -36,7 +36,7 @@ export const ignoreMoreTags = (path: string, tags: ReadonlyArray<string>): Edite
   };
   try {
     writeFileSync(path, `${JSON.stringify(edited, null, 2)}\n`);
-    reload();
+    reloadApp();
   } catch (cause) {
     writeFileSync(path, original);
     throw cause;
@@ -48,7 +48,7 @@ export const ignoreMoreTags = (path: string, tags: ReadonlyArray<string>): Edite
         return;
       }
       writeFileSync(path, original);
-      reload();
+      reloadApp();
       restored = true;
     },
   };

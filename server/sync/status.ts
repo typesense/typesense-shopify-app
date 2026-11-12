@@ -7,7 +7,7 @@ import type { DecodeFailed } from "../lib/errors";
 import type { ShopifyAdminError } from "../shopify/admin";
 import type { Catalog, Refetched } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
-import type { ProductInput } from "../shopify/normalize";
+import type { ShopifyProductInput } from "../shopify/normalize";
 import type { BuildRecord, Builds } from "../state/builds";
 import { isActiveBuild, stateIds } from "../state/documents";
 import type { StateEntry, StateStore, StateStoreError } from "../state/stateStore";
@@ -240,11 +240,11 @@ export const createSyncStatus = ({
   // null when the product is deleted
   const shopifyProduct = (
     productId: string,
-  ): Promise<Result<ProductInput | null, ShopifyAdminError | OnlineStoreNotFound>> =>
+  ): Promise<Result<ShopifyProductInput | null, ShopifyAdminError | OnlineStoreNotFound>> =>
     catalog
       .onlineStorePublicationId()
       .then(Result.andThenAsync((publicationId: string) => catalog.refetchProducts(publicationId, [productId])))
-      .then(Result.map((refetched: ReadonlyArray<Refetched<ProductInput>>) => refetched[0]?.input ?? null));
+      .then(Result.map((refetched: ReadonlyArray<Refetched<ShopifyProductInput>>) => refetched[0]?.input ?? null));
 
   const exportProducts = <S extends z.ZodType>(
     filterBy: string,

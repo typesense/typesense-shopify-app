@@ -10,6 +10,7 @@ import { createShopNamespace } from "@server/typesense/namespace";
 interface Calls {
   tokens: Array<string>;
   queries: Array<string | null>;
+  storefront: Array<string | null>;
 }
 
 type Reply = (call: number, signal?: AbortSignal | null) => Response | Promise<Response>;
@@ -17,7 +18,7 @@ type Reply = (call: number, signal?: AbortSignal | null) => Response | Promise<R
 const ok = () => Response.json({ data: { shop: { name: "x" } } });
 
 const harness = (graphql: Reply, token: Reply = () => Response.json({ access_token: "", expires_in: 86399 })) => {
-  const calls: Calls = { tokens: [], queries: [] };
+  const calls: Calls = { tokens: [], queries: [], storefront: [] };
   let issued = 0;
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -29,6 +30,10 @@ const harness = (graphql: Reply, token: Reply = () => Response.json({ access_tok
         return reply;
       }
       return Response.json({ access_token: `token-${issued}`, scope: "read_products", expires_in: 86399 });
+    }
+    if (url.pathname === "/api/2026-07/graphql.json") {
+      calls.storefront.push(new Headers(init?.headers).get("shopify-storefront-private-token"));
+      return graphql(calls.queries.length + calls.storefront.length);
     }
     expect(url.pathname).toBe("/admin/api/2026-07/graphql.json");
     calls.queries.push(new Headers(init?.headers).get("x-shopify-access-token"));
@@ -44,6 +49,9 @@ const harness = (graphql: Reply, token: Reply = () => Response.json({ access_tok
 };
 
 const Shop = z.object({ shop: z.object({ name: z.string() }) });
+
+const internal = () =>
+  Response.json({ errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] });
 
 const query = (admin: ReturnType<typeof harness>["admin"]) =>
   admin.graphql("query { shop { name } }", { schema: Shop });
@@ -73,6 +81,22 @@ describe("shopify admin", () => {
     expect(calls.tokens[0]).toContain("client_id=test-client-id");
     expect(calls.tokens[0]).toContain("client_secret=secret");
     expect(calls.queries).toEqual(["token-1", "token-1", "token-1"]);
+  });
+
+  it("sends storefront api queries with the same token as a private storefront token", async () => {
+    const { calls, admin } = harness(ok);
+    await query(admin);
+    const result = await admin.storefront("query { shop { name } }", { schema: Shop });
+    expect(result.isOk() && result.value.shop.name).toBe("x");
+    expect(calls.tokens).toHaveLength(1);
+    expect(calls.storefront).toEqual(["token-1"]);
+  });
+
+  it("drops a token the storefront api rejects and retries with a new one", async () => {
+    const { calls, admin } = harness((call) => (call === 1 ? new Response("no", { status: 401 }) : ok()));
+    const result = await settle(admin.storefront("query { shop { name } }", { schema: Shop }));
+    expect(result.isOk()).toBe(true);
+    expect(calls.storefront).toEqual(["token-1", "token-2"]);
   });
 
   it("refreshes the token five minutes before it expires", async () => {
@@ -165,6 +189,14 @@ describe("shopify admin", () => {
     const result = await settle(query(admin));
     expect(result.isOk()).toBe(true);
     expect(calls.queries).toHaveLength(3);
+  });
+
+  // shopify answers an internal error in a 200 in most cases, in place of a 500
+  it("retries an INTERNAL_SERVER_ERROR answered with 200", async () => {
+    const { calls, admin } = harness((call) => (call === 1 ? internal() : ok()));
+    const result = await settle(admin.storefront("query { shop { name } }", { schema: Shop }));
+    expect(result.isOk()).toBe(true);
+    expect(calls.storefront).toHaveLength(2);
   });
 
   it("gives up after five retries", async () => {

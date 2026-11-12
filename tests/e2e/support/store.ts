@@ -1,7 +1,8 @@
 import { Result } from "better-result";
+import { z } from "zod";
 import { gidToId } from "@server/domain/ids";
 import { exponentialBackoff, retrying } from "@server/lib/retry";
-import type { ShopifyAdmin } from "@server/shopify/admin";
+import type { ShopifyAdmin, ShopifyAdminError } from "@server/shopify/admin";
 import type { HelperError } from "../../../scripts/dev-store/helper";
 import {
   deleteArticle,
@@ -71,6 +72,27 @@ export const createProduct = (
       ),
     ),
   );
+
+const CollectionOrder = z.object({
+  collectionByIdentifier: z.object({ products: z.object({ nodes: z.array(z.object({ id: z.string() })) }) }).nullable(),
+});
+
+// a collection's product ids in its own order, null when no collection has the handle
+export const collectionOrder = (
+  admin: ShopifyAdmin,
+  handle: string,
+): Promise<Result<ReadonlyArray<string> | null, ShopifyAdminError>> =>
+  admin
+    .graphql(
+      `#graphql
+      query e2eCollectionOrder($handle: String!) {
+        collectionByIdentifier(identifier: { handle: $handle }) {
+          products(first: 250, sortKey: COLLECTION_DEFAULT) { nodes { id } }
+        }
+      }`,
+      { variables: { handle }, schema: CollectionOrder },
+    )
+    .then(Result.map((data) => data.collectionByIdentifier?.products.nodes.map((n) => gidToId(n.id)) ?? null));
 
 // shopify refuses a write while another one on the same product is still being applied, sometimes. its docs don't say
 // whether as a user error or a graphql error

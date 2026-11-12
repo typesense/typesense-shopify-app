@@ -35,6 +35,8 @@ const unset = () => undefined;
 
 const publish = { name: "config.publish", payload: { reason: "startup" } };
 
+const bestSelling = { name: "sync.best-selling", payload: {} };
+
 const shop = {
   shopifyShopId: "1",
   name: "Test shop",
@@ -50,6 +52,7 @@ const pass = [
   "submit config.publish",
   "recover",
   "run connection.probe",
+  "submit sync.best-selling",
   "missing aliases",
 ];
 
@@ -107,7 +110,8 @@ const setup = (
   const reconciles = () =>
     submitted.filter((s) => s.name === "sync.reconcile").map((s) => TaskPayloads["sync.reconcile"].parse(s.payload));
   const probes = () => submitted.filter((s) => s.name === "connection.probe").length;
-  return { deps, calls, submitted, logs, reconciles, probes, running };
+  const refreshes = () => submitted.filter((s) => s.name === "sync.best-selling").length;
+  return { deps, calls, submitted, logs, reconciles, probes, refreshes, running };
 };
 
 describe("schedules", () => {
@@ -223,6 +227,17 @@ describe("schedules", () => {
     expect(probes()).toBe(3);
   });
 
+  it("refreshes the best-selling order at start and at 03:00 utc every day", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, refreshes } = setup();
+    await createScheduler(deps).start();
+    expect(refreshes()).toBe(1);
+    await advanceTo(Date.UTC(2026, 9, 9, 2, 59, 59));
+    expect(refreshes()).toBe(1);
+    await advanceTo(Date.UTC(2026, 9, 9, 3, 0));
+    expect(refreshes()).toBe(2);
+  });
+
   it("keeps utc when the process runs in another timezone", async () => {
     const tz = process.env.TZ;
     process.env.TZ = "America/Los_Angeles";
@@ -245,18 +260,19 @@ describe("schedules", () => {
     scheduler.stop();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(8 * DAY);
-    expect(submitted).toEqual([publish]);
+    expect(submitted).toEqual([publish, bestSelling]);
   });
 });
 
 describe("startup", () => {
-  it("reads the shop, mints the search key, recovers, probes, then builds each missing alias", async () => {
+  it("reads the shop, mints the search key, recovers, probes, refreshes the best-selling order, then builds each missing alias", async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, calls, submitted } = setup(["collections"]);
     await createScheduler(deps).start();
     expect(calls).toEqual([...pass, "submit sync.full-reindex"]);
     expect(submitted).toEqual([
       publish,
+      bestSelling,
       { name: "sync.full-reindex", payload: { resource: "collections", reason: "startup" } },
     ]);
   });
@@ -288,6 +304,7 @@ describe("startup", () => {
     ]);
     expect(submitted).toEqual([
       publish,
+      bestSelling,
       { name: "sync.full-reindex", payload: { resource: "products", reason: "startup" } },
     ]);
   });

@@ -68,9 +68,9 @@ describe("task error classification", () => {
   });
 
   it("retries throttled and server side graphql errors and fails on the rest", () => {
-    expect(classify(new ShopifyGraphqlError({ status: 200, message: "Throttled", throttled: true }))).toBe("retry");
-    expect(classify(new ShopifyGraphqlError({ status: 500, message: "oops", throttled: false }))).toBe("retry");
-    expect(classify(new ShopifyGraphqlError({ status: 200, message: "bad field", throttled: false }))).toBe("fail");
+    expect(classify(new ShopifyGraphqlError({ status: 200, message: "Throttled", transient: true }))).toBe("retry");
+    expect(classify(new ShopifyGraphqlError({ status: 500, message: "oops", transient: false }))).toBe("retry");
+    expect(classify(new ShopifyGraphqlError({ status: 200, message: "bad field", transient: false }))).toBe("fail");
   });
 
   it("retries a build that failed after its swap only when the cause is transient", () => {

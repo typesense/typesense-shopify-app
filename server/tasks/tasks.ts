@@ -258,6 +258,10 @@ export const createTasks = ({
       const since = swappedAt(built);
       if (since !== undefined) {
         submit("sync.reconcile", { resource, since, mode: "updated_at" });
+        // a refresh during the build wrote to the old collection, and the build's own read may have failed
+        if (resource === "products") {
+          submit("sync.best-selling", {});
+        }
       }
       return built;
     },
@@ -269,6 +273,7 @@ export const createTasks = ({
       return refetched;
     },
     "sync.reconcile": ({ resource, since, mode }, signal) => reconcile.run(resource, since, mode, { signal }),
+    "sync.best-selling": (_payload, signal) => refetch.bestSellingRanks({ signal }),
     "config.publish": () => publisher.publish(),
     "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
     "lifecycle.uninstall": ({ shopifyShopId }, signal) =>

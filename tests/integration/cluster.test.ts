@@ -12,7 +12,7 @@ import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
 import { NumericId } from "@server/domain/ids";
-import { emptyRefetchReport } from "@server/sync/refetch";
+import { emptyRankReport, emptyRefetchReport } from "@server/sync/refetch";
 import { createTasks, type TasksDeps } from "@server/tasks/tasks";
 import { createCleanup } from "@server/typesense/cleanup";
 import {
@@ -418,6 +418,7 @@ describe("uninstall", () => {
         collections: () => Promise.resolve(Result.ok(emptyRefetchReport)),
         articles: () => Promise.resolve(Result.ok(emptyRefetchReport)),
         pages: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+        bestSellingRanks: () => Promise.resolve(Result.ok(emptyRankReport)),
         inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
       },
     });

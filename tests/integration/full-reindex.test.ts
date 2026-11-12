@@ -55,6 +55,10 @@ let queued: Array<[RefetchResource, ReadonlyArray<string>]> = [];
 // products as shopify answers a refetch after an edit, by numeric id
 const edited = new Map<string, unknown>();
 const productIdQueries: Array<unknown> = [];
+// the storefront api's best-selling order, a page of product ids per entry. null answers with no data
+let bestSelling: ReadonlyArray<ReadonlyArray<number>> | null = [];
+// reads of the order that answer with no data before the rest answer bestSelling
+let bestSellingFailures = 0;
 
 const numeric = (gid: unknown) => String(gid).split("/").pop() ?? "";
 
@@ -147,6 +151,25 @@ const responses: FakeResponses = {
   },
 };
 
+const storefrontResponses: FakeResponses = {
+  typesenseBestSelling: (variables: Record<string, unknown>) => {
+    if (bestSellingFailures > 0) {
+      bestSellingFailures -= 1;
+      return null;
+    }
+    if (bestSelling === null) {
+      return null;
+    }
+    const at = variables.after === null ? 0 : Number(variables.after);
+    return {
+      products: {
+        pageInfo: { hasNextPage: at + 1 < bestSelling.length, endCursor: String(at + 1) },
+        nodes: (bestSelling[at] ?? []).map((id) => ({ id: `gid://shopify/Product/${id}` })),
+      },
+    };
+  },
+};
+
 interface Options {
   readonly namespace?: string;
   readonly settings?: Partial<IndexSettings>;
@@ -156,7 +179,7 @@ interface Options {
 }
 
 const services = (options: Options = {}) => {
-  const admin = fakeShopifyAdmin(responses);
+  const admin = fakeShopifyAdmin(responses, storefrontResponses);
   const namespace = fixedNamespace(options.namespace ?? NS);
   const store = createStateStore({ cluster, namespace, now: Date.now, log: silentLogger });
   const builds = createBuilds({ store, now: Date.now });
@@ -325,6 +348,8 @@ afterEach(() => {
   queued = [];
   edited.clear();
   productIdQueries.length = 0;
+  bestSelling = [];
+  bestSellingFailures = 0;
 });
 
 afterAll(async () => {
@@ -369,6 +394,47 @@ describe("full reindex", () => {
     const hash = (await app.store.get("schema", stateIds.schema("products"))).unwrap();
     expect(hash?.schemaHash).toMatch(/^[0-9a-f]{64}$/);
     expect(outcome?.startedAt).toBe(build?.startedAt);
+  });
+
+  it("ranks each product by its place in the storefront api's best-selling order, over every page", async () => {
+    bestSelling = [[7, 1], [2]];
+    const fresh = services();
+    (await fresh.reindex.run("products", "manual")).unwrap();
+    const ranks = new Map((await docsIn(`${NS}_products`)).map((d) => [d.id, d.best_selling_rank]));
+    expect([ranks.get("701"), ranks.get("101"), ranks.get("103"), ranks.get("201"), ranks.get("401")]).toEqual([
+      1,
+      2,
+      2,
+      3,
+      undefined,
+    ]);
+    const asked = fresh.admin.calls.filter((c) => c.operation === "typesenseBestSelling");
+    expect(asked.map((c) => c.variables.after)).toEqual([null, "1"]);
+  });
+
+  it("builds products without ranks when the best-selling order cannot be read", async () => {
+    bestSelling = null;
+    const outcome = (await app.reindex.run("products", "manual")).unwrap();
+    expect(outcome?.report).toMatchObject({ written: PRODUCTS * VARIANTS, failed: 0 });
+    expect((await docsIn(`${NS}_products`)).some((d) => "best_selling_rank" in d)).toBe(false);
+  });
+
+  it("ranks the new index with the order read after the swap when the build could not read it", async () => {
+    bestSelling = [[7, 1], [2]];
+    bestSellingFailures = 1;
+    expect((await app.tasks.run("sync.full-reindex", { resource: "products", reason: "manual" })).isOk()).toBe(true);
+    const startedAt = (await latest("products"))?.startedAt ?? "";
+    // the refresh and the reconcile run in the background once the build task has finished
+    await vi.waitFor(
+      async () => {
+        const bookmark = (await app.store.get("reconcile", stateIds.reconcile("products", "updated_at"))).unwrap();
+        expect(app.reconcile.running()).toEqual([]);
+        expect(Date.parse(bookmark?.lastStartedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(startedAt));
+        const ranks = new Map((await docsIn(`${NS}_products`)).map((d) => [d.id, d.best_selling_rank]));
+        expect([ranks.get("701"), ranks.get("101"), ranks.get("201"), ranks.get("401")]).toEqual([1, 2, 3, undefined]);
+      },
+      { timeout: 10_000, interval: 100 },
+    );
   });
 
   it("fills every import request but the last and counts the documents that were not written", async () => {

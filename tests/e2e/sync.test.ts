@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
-import { articles, pages, type PlannedContent } from "../../scripts/dev-store/data";
+import { articles, pages, type PlannedContent, rankedCollections } from "../../scripts/dev-store/data";
 import { forEachLimit } from "../../scripts/dev-store/helper";
 import type { HandleNode } from "../../scripts/dev-store/queries";
 import { gidToId, idToGid } from "@server/domain/ids";
@@ -18,10 +18,11 @@ import {
   setSeoHidden,
   updatePage,
 } from "../../scripts/dev-store/store";
-import { ignoreMoreTags } from "./support/config";
+import { ignoreMoreTags, reloadApp } from "./support/config";
 import { type E2eEnvironment, preflight } from "./support/environment";
 import { recordTiming, writeResults } from "./support/results";
 import {
+  collectionOrder,
   createProduct,
   deleteProductIfExists,
   type ProductShape,
@@ -436,6 +437,40 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       }
     },
     2 * VISIBLE_TIMEOUT + 2 * REBUILD_TIMEOUT + 90_000,
+  );
+
+  it(
+    "ranks the best sellers collection's products in shopify's order once a start refreshes the ranking",
+    async () => {
+      const { admin, index } = env();
+      const handle = rankedCollections().find((c) => c.sortOrder === "BEST_SELLING")?.handle ?? "";
+      const order = (await collectionOrder(admin, handle)).unwrap();
+      if (order === null || order.length < 2) {
+        throw new Error(`${handle} is missing, run pnpm store:populate`);
+      }
+      const createdAt = Date.now();
+      const product = await newProduct("best-selling", { sizes: ["One"] });
+      await indexed(product, createdAt);
+      // the reverse order, which only a refresh puts right
+      (await index.setBestSellingRanks(new Map(order.map((id, i) => [id, order.length - i])))).unwrap();
+
+      const reloadedAt = Date.now();
+      reloadApp();
+      // pnpm dev loads the edited app on its next request, which a webhook for this product sends
+      (await updateTitle(admin, product.gid, `${TEST_TAG} best-selling ${Date.now()}`)).unwrap();
+      // unranked products last, as a sort on the field puts them
+      const byRank = (ranks: ReadonlyMap<string, number | null>) =>
+        order.toSorted((a, b) => (ranks.get(a) ?? Infinity) - (ranks.get(b) ?? Infinity));
+      const ranked = await waitFor(
+        "ranks in shopify's order",
+        async () => (await index.bestSellingRanks(order)).unwrap(),
+        (ranks) => order.every((id) => typeof ranks.get(id) === "number") && byRank(ranks).join() === order.join(),
+        { timeoutMs: REBUILD_TIMEOUT, intervalMs: 1_000, from: reloadedAt },
+      );
+      expect(byRank(ranked.value)).toEqual(order);
+      recordTiming("bestSellingRefreshMs", ranked.elapsedMs);
+    },
+    VISIBLE_TIMEOUT + REBUILD_TIMEOUT + 30_000,
   );
 
   it("removes every variant document when the product is deleted", async () => {

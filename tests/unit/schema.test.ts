@@ -53,6 +53,12 @@ describe("products schema", () => {
     expect(fields.get("seo_hidden")).toEqual({ name: "seo_hidden", type: "bool" });
   });
 
+  // a product the ranking does not list has no value, which a numeric sort puts last
+  it("declares best_selling_rank as an optional integer", () => {
+    const fields = new Map(productsSchema("p", settings, { primaryLocale: "en" }).fields?.map((f) => [f.name, f]));
+    expect(fields.get("best_selling_rank")).toEqual({ name: "best_selling_rank", type: "int32", optional: true });
+  });
+
   // typesense tests a key against every pattern with std::regex_match and keeps the first match in hash order
   it("declares no pattern that also matches another pattern's keys", () => {
     for (const schema of [

@@ -367,6 +367,8 @@ export interface ProductInput {
   readonly images: ReadonlyArray<{ readonly id: string; readonly url: string; readonly altText: string | null }>;
   readonly variants: ReadonlyArray<VariantInput>;
   readonly collections: ReadonlyArray<ProductCollectionInput>;
+  // the product's place in the storefront api's best-selling order, null when it is not listed there
+  readonly bestSellingRank: number | null;
   readonly metafields: ReadonlyArray<MetafieldValue>;
   readonly translations: { readonly [locale: string]: Readonly<Record<string, unknown>> };
   readonly contextualPricing: { readonly [key: string]: unknown };
@@ -495,7 +497,10 @@ const normalizeVariant = (raw: RawVariant): VariantInput => {
   };
 };
 
-export const normalizeProduct = (raw: RawProduct): ProductInput => {
+// a product as shopify returns it. the builder takes it once the best-selling rank is joined
+export type ShopifyProductInput = Omit<ProductInput, "bestSellingRank">;
+
+export const normalizeProduct = (raw: RawProduct): ShopifyProductInput => {
   const p = raw.node;
   const images = raw.media.slice(0, MAX_IMAGES).flatMap((m) => {
     const image = imageOf(m);
@@ -673,7 +678,16 @@ export const normalizePage = (p: PageNode): PageInput => ({
 });
 
 // manual collection positions are not part of either producer, they are stored separately and joined here
-export const withCollectionPositions = (input: ProductInput, positions: ReadonlyMap<string, number>): ProductInput => ({
+export const withCollectionPositions = <P extends ShopifyProductInput>(
+  input: P,
+  positions: ReadonlyMap<string, number>,
+): P => ({
   ...input,
   collections: input.collections.map((c) => ({ ...c, position: positions.get(c.id) ?? null })),
+});
+
+// the ranking is read on its own and joined here, as the positions are
+export const withBestSellingRank = (input: ShopifyProductInput, rank: number | null): ProductInput => ({
+  ...input,
+  bestSellingRank: rank,
 });

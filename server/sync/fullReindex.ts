@@ -23,6 +23,7 @@ import {
   pagesBulkQuery,
   productsBulkQuery,
   rawFromBulk,
+  withBestSellingRank,
   withCollectionPositions,
 } from "../shopify/normalize";
 import type { ShopDetails } from "../shopify/shopDetails";
@@ -38,6 +39,7 @@ import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { type BuildContext, buildProductDocuments } from "./build/products";
 import { changedSettings, documentSettings } from "./build/settings";
+import { type BestSellingRanks, readBestSellingRanks } from "./bestSelling";
 import type { DeleteLog, DeleteTracking } from "./deleteLog";
 import { BuildCancelled, BuildFinishFailed, type FinishCause } from "./errors";
 import type { Indexer, IndexerError } from "./indexer";
@@ -145,6 +147,7 @@ const productDocuments = (
   settings: IndexSettings,
   ctx: BuildContext,
   positions: Positions,
+  ranks: BestSellingRanks,
 ): Built => {
   const docs: Array<DocumentSchema> = [];
   const failures: Array<string> = [];
@@ -156,7 +159,7 @@ const productDocuments = (
     }
     const input = normalizeProduct(raw.value);
     const placed = withCollectionPositions(input, positions.get(input.id) ?? NO_POSITIONS);
-    docs.push(...buildProductDocuments(placed, settings, ctx));
+    docs.push(...buildProductDocuments(withBestSellingRank(placed, ranks.get(input.id) ?? null), settings, ctx));
   }
   return { docs, failures };
 };
@@ -352,11 +355,25 @@ export const createFullReindex = ({
     return Result.ok(positions);
   };
 
+  // the refresh after the swap fills in what a build could not read. only a cancelled build stops here
+  const bestSellingRanks = async (b: Building): Promise<Result<BestSellingRanks, ShopifyAdminError>> => {
+    const read = await readBestSellingRanks(catalog, b.signal);
+    if (read.isOk() || b.signal.aborted) {
+      return read;
+    }
+    log.warn("products built without the best-selling order", { buildId: b.buildId, error: read.error.message });
+    return Result.ok(new Map());
+  };
+
   const populateProducts = (b: Building, publicationId: string): Promise<Result<WriteReport, PopulateError>> =>
     manualPositions(b.signal).then(
       Result.andThenAsync((positions: Positions) =>
-        exported(b, productsBulkQuery(publicationId), 2, (groups) =>
-          productDocuments(groups, settings, b.ctx, positions),
+        bestSellingRanks(b).then(
+          Result.andThenAsync((ranks: BestSellingRanks) =>
+            exported(b, productsBulkQuery(publicationId), 2, (groups) =>
+              productDocuments(groups, settings, b.ctx, positions, ranks),
+            ),
+          ),
         ),
       ),
     );

@@ -22,7 +22,7 @@ import {
   ProductCollectionsPageResult,
   type PageInput,
   PagesRefetchQuery,
-  type ProductInput,
+  type ShopifyProductInput,
   ProductsRefetchQuery,
   ProductsRefetchResult,
   ProductVariantsPageQuery,
@@ -48,6 +48,21 @@ const PublicationsQuery = `#graphql
 const ProductIdsQuery = `#graphql
   query typesenseProductIds($query: String, $after: String) {
     products(first: 250, query: $query, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } }
+  }`;
+
+// shopify answers an error for a page past this item of a storefront api connection
+// https://shopify.dev/changelog/posts/new-pagination-limits-for-liquid-storefront-graphql-api
+const STOREFRONT_PAGINATION_LIMIT = 25_000;
+
+const BEST_SELLING_PAGE = 250;
+
+// the storefront api's order, which the admin api has no sort key for. it lists what the online store sells
+const BestSellingQuery = `#graphql
+  query typesenseBestSelling($after: String) {
+    products(first: ${BEST_SELLING_PAGE}, after: $after, sortKey: BEST_SELLING) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id }
+    }
   }`;
 
 const CollectionIdsQuery = `#graphql
@@ -175,7 +190,7 @@ export interface Catalog {
     publicationId: string,
     ids: ReadonlyArray<string>,
     signal?: AbortSignal,
-  ): Promise<Result<ReadonlyArray<Refetched<ProductInput>>, ShopifyAdminError>>;
+  ): Promise<Result<ReadonlyArray<Refetched<ShopifyProductInput>>, ShopifyAdminError>>;
   refetchCollections(
     publicationId: string,
     ids: ReadonlyArray<string>,
@@ -198,6 +213,8 @@ export interface Catalog {
     visit: Visit<CollectionSortOrder>,
     signal?: AbortSignal,
   ): Promise<Result<number, ShopifyAdminError>>;
+  // the products the online store sells, best selling first, up to the storefront api's pagination limit
+  bestSellingProductIds(visit: Visit<string>, signal?: AbortSignal): Promise<Result<number, ShopifyAdminError>>;
   // query is shopify search syntax, null for every product
   productIds(
     query: string | null,
@@ -367,7 +384,7 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
   const completeProduct = (
     product: RefetchProduct,
     signal: AbortSignal | undefined,
-  ): Promise<Result<ProductInput | null, ShopifyAdminError>> =>
+  ): Promise<Result<ShopifyProductInput | null, ShopifyAdminError>> =>
     variantPages(product, signal).then(
       Result.andThenAsync(async (variants: ReadonlyArray<RefetchVariant> | null) =>
         variants === null
@@ -381,7 +398,7 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
     );
 
   const refetchProducts: Catalog["refetchProducts"] = async (publicationId, ids, signal) => {
-    const out: Array<Refetched<ProductInput>> = [];
+    const out: Array<Refetched<ShopifyProductInput>> = [];
     for (const batch of batches(ids, settings.idsPerRequest)) {
       const result = await admin.graphql(ProductsRefetchQuery, {
         variables: { ids: batch.map((id) => idToGid("Product", id)), publicationId },
@@ -558,6 +575,24 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
         visit,
         signal,
       ),
+    bestSellingProductIds: (visit, signal) => {
+      // a page counts as the size asked for, a short one cannot move the next page past the limit
+      let asked = 0;
+      return each(
+        (after) =>
+          admin.storefront(BestSellingQuery, { variables: { after }, schema: ProductIdsResult, signal }).then(
+            Result.map(({ products }) => {
+              asked += BEST_SELLING_PAGE;
+              return asked < STOREFRONT_PAGINATION_LIMIT
+                ? products
+                : { ...products, pageInfo: { ...products.pageInfo, hasNextPage: false } };
+            }),
+          ),
+        (n) => gidToId(n.id),
+        visit,
+        signal,
+      );
+    },
     collectionIds: (query, visit, signal) => each(collectionPage(query, signal), (n) => gidToId(n.id), visit, signal),
     refetchArticles: (ids, signal) =>
       refetchContent("Article", ArticlesRefetchQuery, refetchedArticle, normalizeArticle, ids, signal),

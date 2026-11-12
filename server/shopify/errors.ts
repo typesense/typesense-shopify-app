@@ -3,7 +3,7 @@ import { TaggedError } from "better-result";
 export class ShopifyAuthError extends TaggedError("ShopifyAuthError")<{
   status: number | null;
   message: string;
-  // the admin api refused an access token, as opposed to the token request failing
+  // shopify refused an access token, as opposed to the token request failing
   tokenRejected: boolean;
 }> {
   // a rejected token is retried with a fresh one, bad credentials are not
@@ -15,10 +15,11 @@ export class ShopifyAuthError extends TaggedError("ShopifyAuthError")<{
 export class ShopifyGraphqlError extends TaggedError("ShopifyGraphqlError")<{
   status: number | null;
   message: string;
-  throttled: boolean;
+  // throttled, or an internal error shopify answered with a 200
+  transient: boolean;
 }> {
   get retryable(): boolean {
-    return this.throttled || this.status === null || this.status >= 500;
+    return this.transient || this.status === null || this.status >= 500;
   }
 }
 

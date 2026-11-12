@@ -1,7 +1,7 @@
 import { optionKey, type StorefrontFilterFields, type StorefrontProduct } from "@typesense-shopify/storefront-config";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
-import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
+import type { ProductInput, ShopifyProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
 import { stripHtml } from "./html";
 import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
 import type { ProductSettings } from "./settings";
@@ -60,6 +60,7 @@ interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterField
   readonly collections?: ReadonlyArray<string>;
   readonly collection_ids?: ReadonlyArray<string>;
   readonly collection_positions?: Readonly<Record<string, number>>;
+  readonly best_selling_rank?: number;
   readonly category?: Readonly<Record<string, string>>;
   readonly recently_ordered_count: number;
   readonly popularity: number;
@@ -78,7 +79,11 @@ export const hasIgnoredTag = (tags: ReadonlyArray<string>, ignore: ReadonlyArray
 export const isSeoHidden = (value: string | null): boolean => value !== null && Number(value) === 1;
 
 // every rule that keeps the product out of the index, empty when it is indexed
-export const visibilityProblems = (input: ProductInput, settings: ProductSettings, now: number): ReadonlyArray<string> => [
+export const visibilityProblems = (
+  input: ShopifyProductInput,
+  settings: ProductSettings,
+  now: number,
+): ReadonlyArray<string> => [
   ...(input.status === "ACTIVE" ? [] : [`status is ${input.status.toLowerCase()}`]),
   ...(input.onlineStorePublished ? [] : ["not published to the Online Store"]),
   ...(input.isGiftCard ? ["gift cards are never indexed"] : []),
@@ -88,7 +93,7 @@ export const visibilityProblems = (input: ProductInput, settings: ProductSetting
   ...(input.variants.every((v) => v.title.includes(HIDDEN_MARKER)) ? [`every variant title contains ${HIDDEN_MARKER}`] : []),
 ];
 
-export const isProductVisible = (input: ProductInput, settings: ProductSettings, now: number): boolean =>
+export const isProductVisible = (input: ShopifyProductInput, settings: ProductSettings, now: number): boolean =>
   visibilityProblems(input, settings, now).length === 0;
 
 const gramsPer: Record<WeightUnit, number> = {
@@ -196,6 +201,7 @@ export const buildProductDocuments = (
     ...(productImage !== undefined ? { product_image: productImage } : {}),
     ...(category !== undefined ? { category } : {}),
     ...collectionFields,
+    ...(input.bestSellingRank !== null ? { best_selling_rank: input.bestSellingRank } : {}),
     seo_hidden: isSeoHidden(input.seoHidden),
     // the default sort field is required, order counts replace the 0 once they are tracked
     recently_ordered_count: 0,

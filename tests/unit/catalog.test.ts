@@ -314,6 +314,38 @@ describe("catalog", () => {
     expect(calls("typesenseProductIds")).toHaveLength(1);
   });
 
+  // shopify answers an error for a page past the 25,000th item of a storefront api connection
+  // shopify does not say whether a page shorter than asked for moves the next one by what it asked or what it sent
+  it.each([
+    [250, 25_000],
+    [200, 20_000],
+  ])(
+    "reads the best-selling order in pages of %i up to the storefront api's 25,000 items and no further",
+    async (length, total) => {
+      const admin = fakeShopifyAdmin(
+        {},
+        {
+          typesenseBestSelling: (variables: Record<string, unknown>) => {
+            const at = typeof variables.after === "string" ? Number(variables.after) : 0;
+            if (at * 250 >= 25_000) {
+              return null;
+            }
+            const ids = Array.from({ length }, (_, i) => ({ id: `gid://shopify/Product/${at * length + i + 1}` }));
+            return { products: page(ids, String(at + 1)) };
+          },
+        },
+      );
+      const catalog = createCatalog({ admin, settings: { idsPerRequest: 50 } });
+      const ids: Array<string> = [];
+      const read = await catalog.bestSellingProductIds((id) => {
+        ids.push(id);
+      });
+      expect(read.unwrap()).toBe(total);
+      expect(ids.at(-1)).toBe(String(total));
+      expect(admin.calls).toHaveLength(100);
+    },
+  );
+
   it("visits each collection with its sort order", async () => {
     const { catalog } = setup({
       typesenseCollectionIds: {

@@ -5,7 +5,7 @@ import type { ShopDetails, ShopDetailsValue } from "@server/shopify/shopDetails"
 import { createBuilds } from "@server/state/builds";
 import { StateKinds } from "@server/state/documents";
 import type { StateStore } from "@server/state/stateStore";
-import { emptyRefetchReport } from "@server/sync/refetch";
+import { emptyRankReport, emptyRefetchReport } from "@server/sync/refetch";
 import type { TasksDeps } from "@server/tasks/tasks";
 
 export const memoryStore = (): StateStore & { readonly docs: Map<string, unknown> } => {
@@ -67,6 +67,7 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
     articles: () => Promise.resolve(Result.ok(emptyRefetchReport)),
     pages: () => Promise.resolve(Result.ok(emptyRefetchReport)),
     inventoryItems: () => Promise.resolve(Result.ok(emptyRefetchReport)),
+    bestSellingRanks: () => Promise.resolve(Result.ok(emptyRankReport)),
   },
   reconcile: { run: () => Promise.resolve(Result.ok(null)), running: () => [] },
   builds: createBuilds({ store, now: Date.now }),
