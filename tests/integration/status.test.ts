@@ -27,6 +27,7 @@ const numeric = (gid: unknown) => String(gid).split("/").pop() ?? "";
 const shop = new Map<string, unknown>([["1001", draft]]);
 
 const responses: FakeResponses = {
+  typesenseMetafieldDefinitions: { metafieldDefinitions: { pageInfo: page, nodes: [] } },
   typesensePublications: {
     publications: {
       pageInfo: page,
@@ -86,7 +87,9 @@ const setup = async ({ running = [], settings = {} }: Options = {}) => {
   shops += 1;
   const ns = `s88000${shops}`;
   const physical = `${ns}_products__1`;
-  await cluster.client.collections().create(schemaFor("products", physical, defaultIndexSettings, "en"));
+  await cluster.client
+    .collections()
+    .create(schemaFor("products", physical, defaultIndexSettings, { primaryLocale: "en", metafields: [] }));
   await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: physical });
   await cluster.client
     .collections(physical)
@@ -201,7 +204,9 @@ describe("overview", () => {
   it("follows the alias to the collection a rebuild swapped in", async () => {
     const { ns, status } = await setup();
     const rebuilt = `${ns}_products__2`;
-    await cluster.client.collections().create(schemaFor("products", rebuilt, defaultIndexSettings, "en"));
+    await cluster.client
+      .collections()
+      .create(schemaFor("products", rebuilt, defaultIndexSettings, { primaryLocale: "en", metafields: [] }));
     await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: rebuilt });
     const products = (await status.overview()).unwrap().resources[0];
     expect(products?.collection).toEqual({ name: rebuilt, documents: 0 });

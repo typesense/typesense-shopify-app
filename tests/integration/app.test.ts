@@ -6,7 +6,14 @@ import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@serv
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { listKeys } from "@server/typesense/keys";
 import { capturedLogger, testConfig } from "../support/app";
-import { collectionLine, type JsonlServer, startJsonlServer, syntheticProductsJsonl } from "../support/bulk";
+import {
+  collectionLine,
+  type JsonlServer,
+  productLine,
+  startJsonlServer,
+  syntheticProductsJsonl,
+  variantLine,
+} from "../support/bulk";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
 const SHOP_ID = "880007001";
@@ -23,12 +30,21 @@ const unset = () => undefined;
 
 const lines = (records: ReadonlyArray<unknown>) => records.map((r) => JSON.stringify(r) + "\n").join("");
 
+// the store's metafield definitions, as the admin api lists them for each owner type
+let definitions: ReadonlyArray<Record<string, unknown> & { readonly ownerType: string }> = [];
+
 const storefrontResponses: FakeResponses = {
   typesenseBestSelling: { products: { pageInfo: page, nodes: [] } },
 };
 
 const responses: FakeResponses = {
   ...shopDetailsResponse(SHOP_ID),
+  typesenseMetafieldDefinitions: (variables: Record<string, unknown>) => ({
+    metafieldDefinitions: {
+      pageInfo: page,
+      nodes: definitions.filter((d) => d.ownerType === variables.ownerType).map(({ ownerType: _, ...node }) => node),
+    },
+  }),
   typesensePublications: {
     publications: {
       pageInfo: page,
@@ -178,7 +194,8 @@ describe("app", () => {
 
     await app.start();
     await built();
-    await vi.waitFor(() => expect(owners()).toEqual(["AppInstallation/1"]));
+    // the startup steps publish, and the products build publishes again once it swaps
+    await vi.waitFor(() => expect(owners()).toEqual(["AppInstallation/1", "AppInstallation/1"]));
 
     (await app.tasks.run("lifecycle.uninstall", { shopifyShopId: NumericId.parse(shopifyShopId) })).unwrap();
     expect(await searchKeys()).toEqual([]);
@@ -187,7 +204,9 @@ describe("app", () => {
     await app.runStartupSteps();
     await built();
     expect(await searchKeys()).toHaveLength(1);
-    await vi.waitFor(() => expect(owners()).toEqual(["AppInstallation/1", "AppInstallation/2"]));
+    await vi.waitFor(() =>
+      expect(owners()).toEqual(["AppInstallation/1", "AppInstallation/1", "AppInstallation/2", "AppInstallation/2"]),
+    );
     await app.stop();
     expect(entries.filter((entry) => entry.level === "error").map((entry) => entry.msg)).toEqual([]);
   });
@@ -225,6 +244,73 @@ describe("app", () => {
     );
     expect(entries.filter((entry) => entry.level === "error").map((entry) => entry.step)).toEqual(["probe"]);
     await app.stop();
+  });
+
+  it("rebuilds products with a new metafield definition's field and publishes its filter once the rebuild swaps", async () => {
+    const shopifyShopId = "880007006";
+    const admin = fakeShopifyAdmin({ ...responses, ...shopDetailsResponse(shopifyShopId) }, storefrontResponses);
+    const { log, entries } = capturedLogger();
+    const app = createApp({ config: testConfig(SHOP, ts), admin, fetch, log, now: Date.now });
+    const publishes = () => admin.calls.filter((call) => call.operation === "typesenseStorefrontConfigSet");
+    const published = () => publishes().length;
+    const filtersPublished = () =>
+      publishes().map((call) => {
+        const metafields = Array.isArray(call.variables.metafields) ? call.variables.metafields : [];
+        const filters = metafields.find((m: { key?: unknown }) => m.key === "metafield_filters");
+        return JSON.parse(String(filters?.value ?? "null"));
+      });
+    const alias = `s${shopifyShopId}_products`;
+    const built = async () => (await app.status.overview()).unwrap().resources[0]?.lastFinished?.status;
+    try {
+      await app.start();
+      await vi.waitFor(async () => expect(await built()).toBe("DONE"), { timeout: 20_000, interval: 100 });
+      await vi.waitFor(() => expect(published()).toBe(2));
+      expect(filtersPublished()).toEqual([{}, {}]);
+
+      definitions = [
+        {
+          ownerType: "PRODUCT",
+          namespace: "custom",
+          key: "material",
+          name: "Material",
+          type: { name: "single_line_text_field" },
+          validations: [],
+        },
+      ];
+      files.set("products", lines([{ ...productLine(1), mf0: { value: "Cotton" } }, variantLine(1, 1)]));
+      const body = JSON.stringify({ namespace: "custom", key: "material", owner_type: "Product" });
+      const checks = () => entries.filter((e) => e.msg === "task finished" && e.task === "sync.definitions").length;
+      const checkedBefore = checks();
+      // an app creating a definition and changing it at once, and the delete of another
+      for (const [topic, webhookId] of [
+        ["METAFIELD_DEFINITIONS_CREATE", "d1"],
+        ["METAFIELD_DEFINITIONS_UPDATE", "d2"],
+        ["METAFIELD_DEFINITIONS_DELETE", "d3"],
+      ] as const) {
+        expect((await app.webhooks.receive({ topic, webhookId, body })).unwrap()).toBe("handled");
+      }
+
+      await vi.waitFor(
+        async () => {
+          const fields = (await cluster.client.collections(alias).retrieve()).fields.map((f) => f.name);
+          expect(fields).toContain("p.m.custom.material");
+          const docs = (await cluster.client.collections(alias).documents().export()).split("\n");
+          expect(docs.map((line) => JSON.parse(line).p)).toEqual([{ m: { custom: { material: ["Cotton"] } } }]);
+        },
+        { timeout: 20_000, interval: 100 },
+      );
+      await vi.waitFor(() =>
+        expect(filtersPublished().at(-1)).toEqual({
+          "filter.p.m.custom.material": { field: "p.m.custom.material", kind: "text", label: "Material" },
+        }),
+      );
+      // one check for the three deliveries, and one after the rebuild swaps
+      expect(checks() - checkedBefore).toBe(2);
+    } finally {
+      definitions = [];
+      files.set("products", syntheticProductsJsonl({ products: 2, variantsPerProduct: 2 }));
+      await app.stop();
+    }
   });
 
   it("reads the indexing settings from the config file", async () => {

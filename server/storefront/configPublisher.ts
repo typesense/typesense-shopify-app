@@ -1,6 +1,7 @@
 import {
   STOREFRONT_CONFIG_VERSION,
   type Facet,
+  type MetafieldFilter,
   type SortOrder,
   type StorefrontConfig,
   type StorefrontMetafields,
@@ -9,12 +10,16 @@ import {
 import { Result } from "better-result";
 import { z } from "zod";
 import type { IndexSettings } from "../domain/indexSettings";
+import { filterField, indexedMetafields, type MetafieldDefinition } from "../domain/metafields";
 import type { Logger } from "../lib/log";
 import type { Redacted } from "../lib/redacted";
 import type { ShopifyAdmin, ShopifyAdminError } from "../shopify/admin";
+import type { Catalog } from "../shopify/catalog";
 import type { ShopDetails } from "../shopify/shopDetails";
 import type { ProductDocument } from "../sync/build/products";
-import type { TypesenseCluster } from "../typesense/cluster";
+import { metafieldFieldTypes } from "../sync/schema/products";
+import { absentOnNotFound, type TypesenseCluster } from "../typesense/cluster";
+import type { TypesenseRequestError } from "../typesense/errors";
 import type { SearchKeys, SearchKeysError } from "../typesense/keys";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
@@ -30,8 +35,7 @@ export const EXCLUDED_FIELDS: ReadonlyArray<string> = [
   "locations_inventory",
 ];
 
-// the fields algolia's shopify app searches, with the title weighted highest. meta.* waits for metafields, typesense
-// refuses a wildcard that matches no field
+// the fields algolia's shopify app searches apart from its metafields, with the title weighted highest
 const PRODUCT_FIELDS: ReadonlyArray<readonly [keyof ProductDocument, number]> = [
   ["title", 8],
   ["variant_title", 6],
@@ -104,7 +108,24 @@ export interface StorefrontNodes {
   readonly nearestNode: StorefrontNode | undefined;
 }
 
-export type ConfigPublishError = SearchKeysError | ShopifyAdminError | StorefrontConfigRejected;
+export type ConfigPublishError = SearchKeysError | ShopifyAdminError | TypesenseRequestError | StorefrontConfigRejected;
+
+// a filter on a field the live index lacks, or has with another type, fails the whole search. a definition added or
+// retyped since the last build waits for the rebuild, which publishes again once it swaps
+export const metafieldFilters = (
+  definitions: ReadonlyArray<MetafieldDefinition>,
+  indexed: ReadonlyMap<string, string>,
+): Readonly<Record<string, MetafieldFilter>> => {
+  const declared = metafieldFieldTypes(definitions);
+  return Object.fromEntries(
+    indexedMetafields(definitions).flatMap((metafield) => {
+      const field = filterField(metafield);
+      return indexed.get(field) === declared.get(field)
+        ? [[`filter.${metafield.path}`, { field, kind: metafield.kind, label: metafield.name }] as const]
+        : [];
+    }),
+  );
+};
 
 export interface ConfigPublisher {
   publish(): Promise<Result<void, ConfigPublishError>>;
@@ -112,6 +133,7 @@ export interface ConfigPublisher {
 
 export interface ConfigPublisherDeps {
   readonly admin: ShopifyAdmin;
+  readonly catalog: Pick<Catalog, "metafieldDefinitions">;
   readonly cluster: TypesenseCluster;
   readonly keys: SearchKeys;
   readonly namespace: ShopNamespace;
@@ -123,6 +145,7 @@ export interface ConfigPublisherDeps {
 
 export const createConfigPublisher = ({
   admin,
+  catalog,
   cluster,
   keys,
   namespace,
@@ -173,16 +196,29 @@ export const createConfigPublisher = ({
         ),
       );
 
+  // each field's type, none before the first build
+  const indexedFields = (ns: string): Promise<Result<ReadonlyMap<string, string>, TypesenseRequestError>> =>
+    cluster
+      .request("collections.retrieve", (c) => c.collections(resourceName(ns, "products")).retrieve())
+      .then((result) =>
+        absentOnNotFound(result).map((found) => new Map(found?.fields.map((f) => [f.name, f.type]) ?? [])),
+      );
+
   return {
     publish: () =>
-      Result.allAsync([keys.parent(), namespace.get(), shopDetails.get()] as const)
+      Result.allAsync([keys.parent(), namespace.get(), shopDetails.get(), catalog.metafieldDefinitions()] as const)
         .then(
-          Result.andThenAsync(([parent, ns, shop]) =>
-            write(shop.appInstallationGid, {
-              config: configFor(ns, parent.value),
-              facets: FACETS,
-              sort_orders: SORT_ORDERS,
-            }),
+          Result.andThenAsync(([parent, ns, shop, definitions]) =>
+            indexedFields(ns).then(
+              Result.andThenAsync((indexed: ReadonlyMap<string, string>) =>
+                write(shop.appInstallationGid, {
+                  config: configFor(ns, parent.value),
+                  facets: FACETS,
+                  sort_orders: SORT_ORDERS,
+                  metafield_filters: metafieldFilters(definitions, indexed),
+                }),
+              ),
+            ),
           ),
         )
         .then(Result.tap(() => log.info("storefront config published"))),

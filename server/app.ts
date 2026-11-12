@@ -87,6 +87,13 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     inventory_items: refetchWindow("inventory_items"),
   };
   const queueRefetch = (resource: RefetchResource, ids: ReadonlyArray<string>) => debouncers[resource].add(ids);
+  // a burst of definition changes, an app creating several at once, gives one schema check
+  const definitionsWindow = createDebouncer({
+    quietMs: config.refetch.quietSeconds * 1000,
+    maxWaitMs: config.refetch.maxWaitSeconds * 1000,
+    handler: () => tasks.run("sync.definitions", {}),
+    now,
+  });
 
   const indexer = createIndexer({ cluster, namespace, queueRefetch });
   // the windows and reconcile share it, it runs one call at a time
@@ -128,6 +135,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     clusterStatus,
     publisher: createConfigPublisher({
       admin,
+      catalog,
       cluster,
       keys,
       namespace,
@@ -138,7 +146,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     }),
     shopDetails,
     store,
-    debouncers: Object.values(debouncers),
+    debouncers: [...Object.values(debouncers), definitionsWindow],
     cleanupOnUninstall: config.cleanupOnUninstall,
     log,
     now,
@@ -156,7 +164,17 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
 
   return {
     config,
-    webhooks: createWebhooks({ tasks, bulk, deleteLog, indexer, queueRefetch, store, log, now }),
+    webhooks: createWebhooks({
+      tasks,
+      bulk,
+      deleteLog,
+      indexer,
+      queueRefetch,
+      definitionsChanged: () => definitionsWindow.add(["definitions"]),
+      store,
+      log,
+      now,
+    }),
     status: createSyncStatus({ cluster, namespace, settings, builds, store, reconcile, catalog, debouncers, now }),
     actions: createSyncActions({ tasks, builds, settings }),
     clusterStatus,

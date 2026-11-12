@@ -1,6 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
-import { articles, pages, type PlannedContent, rankedCollections } from "../../scripts/dev-store/data";
+import {
+  articles,
+  FABRIC_TYPE,
+  METAFIELD_NAMESPACE,
+  pages,
+  type PlannedContent,
+  rankedCollections,
+} from "../../scripts/dev-store/data";
 import { forEachLimit } from "../../scripts/dev-store/helper";
 import type { HandleNode } from "../../scripts/dev-store/queries";
 import { gidToId, idToGid } from "@server/domain/ids";
@@ -8,15 +15,21 @@ import {
   clearSeoHidden,
   createArticle,
   createBlog,
+  createMetafieldDefinition,
   createPage,
+  deleteMetafieldDefinition,
+  deleteMetaobject,
   deletePage,
   deleteProduct,
   markedArticles,
   markedPages,
+  metafieldDefinitions,
   publishedContent,
   setAvailable,
+  setMetafields,
   setSeoHidden,
   updatePage,
+  upsertMetaobject,
 } from "../../scripts/dev-store/store";
 import { ignoreMoreTags, reloadApp, setContentInterval } from "./support/config";
 import { type E2eEnvironment, preflight } from "./support/environment";
@@ -33,7 +46,7 @@ import {
   type TestProduct,
   updateTitle,
 } from "./support/store";
-import type { ProductDoc } from "./support/typesense";
+import type { MetafieldDoc, ProductDoc } from "./support/typesense";
 import { waitFor, waitForQuiet } from "./support/wait";
 
 // webhook, the refetch window, refetch: a minute leaves room for slow deliveries
@@ -50,8 +63,18 @@ const RUN_MS = 2 * 60_000;
 // the shortest interval the config file allows, set while the content test runs
 const CONTENT_INTERVAL_MINUTES = 1;
 const CONTENT_INTERVAL_MS = CONTENT_INTERVAL_MINUTES * 60_000;
+// a scheduled run's window starts a minute before the run before it, and shopify's clock may differ from this one
+const HOLDER_WINDOW_MS = 90_000;
 // a reload, the startup steps and the builds of the dev store's catalog take well under a minute
 const REBUILD_TIMEOUT = 3 * 60_000;
+
+// definitions the definition test creates, a run that stopped part way leaves them for the next to delete
+const DEFINITION_NAMESPACE = "ts_e2e";
+
+// the fabric and finish definitions store:populate creates
+const POPULATED_FIELDS = [`p.m.${METAFIELD_NAMESPACE}.fabric.id`, `v.m.${METAFIELD_NAMESPACE}.finish`];
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 // what an earlier run would have indexed
 const seeded = (id: string) => ({
@@ -124,6 +147,13 @@ const titled = (product: TestProduct, title: string, from: number, timeoutMs = V
     allVariants(product, (d) => d.title === title),
     { timeoutMs, from },
   );
+
+const metafieldsOf = (product: TestProduct) => async () => (await env().index.metafieldDocs(product.id)).unwrap();
+
+// every variant document with the product's metafields and the variant's own, the first variant's given apart
+const withMetafields = (product: TestProduct, p: unknown, firstV?: unknown) => (docs: ReadonlyArray<MetafieldDoc>) =>
+  docs.length === product.variantIds.length &&
+  docs.every((d, i) => sameJson(d.p, p) && sameJson(d.v, i === 0 ? firstV : undefined));
 
 const refetchesSettled = () =>
   waitForQuiet("refetch record", async () => (await env().index.refetchRecord()).unwrap(), { quietMs: QUIET });
@@ -284,8 +314,96 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     expect(shown.value.map((d) => d.seo_hidden)).toEqual(product.variantIds.map(() => false));
   });
 
+  it("indexes a product metafield set through the api from its products/update webhook", async () => {
+    const product = await newProduct("metafield", { sizes: ["S", "M"] });
+    await indexed(product, Date.now());
+    const care = `${TEST_TAG} care ${stamp}`;
+    const from = Date.now();
+    (
+      await setMetafields(env().admin, [
+        {
+          ownerId: product.gid,
+          namespace: METAFIELD_NAMESPACE,
+          key: "care",
+          type: "single_line_text_field",
+          value: care,
+        },
+      ])
+    ).unwrap();
+    const expected = { m: { [METAFIELD_NAMESPACE]: { care: [care] } } };
+    const shown = await waitFor("care on every variant", metafieldsOf(product), withMetafields(product, expected), {
+      timeoutMs: VISIBLE_TIMEOUT,
+      from,
+    });
+    recordTiming("metafieldVisibleMs", shown.elapsedMs);
+    expect(shown.value.map((d) => d.p)).toEqual(product.variantIds.map(() => expected));
+  });
+
+  it("rebuilds products for a new metafield definition, and again once it is deleted", async () => {
+    const { admin, index } = env();
+    const removeDefinitions = async () => {
+      for (const definition of (await metafieldDefinitions(admin, DEFINITION_NAMESPACE, "PRODUCT")).unwrap()) {
+        (await deleteMetafieldDefinition(admin, definition.id)).unwrap();
+      }
+    };
+    await removeDefinitions();
+    const key = `field_${stamp}`;
+    const field = `p.m.${DEFINITION_NAMESPACE}.${key}`;
+    const product = await newProduct("definition", { sizes: ["One"] });
+    await indexed(product, Date.now());
+    (
+      await setMetafields(admin, [
+        {
+          ownerId: product.gid,
+          namespace: DEFINITION_NAMESPACE,
+          key,
+          type: "single_line_text_field",
+          value: "defined",
+        },
+      ])
+    ).unwrap();
+    const rebuilt = (withField: boolean, from: number) =>
+      waitFor(
+        withField ? "products rebuilt with the field" : "products rebuilt without the field",
+        async () => ({
+          build: (await index.latestBuild("products")).unwrap(),
+          fields: (await index.productFields()).unwrap(),
+        }),
+        ({ build, fields }) =>
+          build?.reason === "schema_change" &&
+          build.status === "DONE" &&
+          Date.parse(build.startedAt ?? "") >= from &&
+          fields.includes(field) === withField,
+        { timeoutMs: REBUILD_TIMEOUT, intervalMs: 1_000, from },
+      );
+    try {
+      const definedAt = Date.now();
+      (
+        await createMetafieldDefinition(admin, {
+          namespace: DEFINITION_NAMESPACE,
+          key,
+          name: `${TEST_TAG} ${stamp}`,
+          type: "single_line_text_field",
+          ownerType: "PRODUCT",
+        })
+      ).unwrap();
+      const added = await rebuilt(true, definedAt);
+      recordTiming("definitionRebuildMs", added.elapsedMs);
+      expect(added.value.build?.docsFailed).toBe(0);
+      expect((await metafieldsOf(product)()).map((d) => d.p)).toEqual([
+        { m: { [DEFINITION_NAMESPACE]: { [key]: ["defined"] } } },
+      ]);
+
+      const deletedAt = Date.now();
+      await removeDefinitions();
+      expect((await rebuilt(false, deletedAt)).value.build?.docsFailed).toBe(0);
+    } finally {
+      await removeDefinitions();
+    }
+  });
+
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
-    "reconciles blog posts and pages on a scheduled run",
+    "reconciles blog posts and pages, and the product edits no webhook reports, on a scheduled run",
     async () => {
       const { admin, index, configPath } = env();
       // leftovers of a run that stopped before its teardown
@@ -301,13 +419,58 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
           ["pages", "articles"].map(async (resource) => (await index.latestBuild(resource)).unwrap()?.buildId),
         );
       const builtBefore = await contentBuilds();
+      let fabricGid: string | null = null;
       const interval = setContentInterval(configPath, CONTENT_INTERVAL_MINUTES);
       // after a hard timeout too, which the body's finally would miss while a request hangs
       onTestFinished(() => interval.restore());
       try {
         // pnpm dev loads the edited app on its next request, which this product's webhook sends
         const createdAt = Date.now();
-        await indexed(await newProduct("content-interval", { sizes: ["One"] }), createdAt, REBUILD_TIMEOUT);
+        const subject = await newProduct("content-interval", { sizes: ["One"] });
+        await indexed(subject, createdAt, REBUILD_TIMEOUT);
+        const fields = (await index.productFields()).unwrap();
+        if (!POPULATED_FIELDS.every((f) => fields.includes(f))) {
+          throw new Error("store:populate's fabric and finish definitions are missing, run pnpm store:populate");
+        }
+        const fabricHandle = `${TEST_HANDLE_PREFIX}fabric-${stamp}`;
+        const fabric = (
+          await upsertMetaobject(admin, FABRIC_TYPE, fabricHandle, [
+            { key: "name", value: `${TEST_TAG} fabric ${stamp}` },
+          ])
+        ).unwrap();
+        fabricGid = fabric.id;
+        const fabricOf = (label: string) => ({
+          m: { [METAFIELD_NAMESPACE]: { fabric: [{ id: fabric.id, name: label }] } },
+        });
+        // nothing but the rename touches this product, and only the reference finds it
+        const fabricHolder = await newProduct("fabric-holder", { sizes: ["One"] });
+        const fabricSetAt = Date.now();
+        (
+          await setMetafields(admin, [
+            {
+              ownerId: fabricHolder.gid,
+              namespace: METAFIELD_NAMESPACE,
+              key: "fabric",
+              type: "list.metaobject_reference",
+              value: JSON.stringify([fabric.id]),
+            },
+          ])
+        ).unwrap();
+        // a product metafield sends its own webhook, the rename and the variant's finish below do not
+        await waitFor(
+          "the fabric",
+          metafieldsOf(fabricHolder),
+          withMetafields(fabricHolder, fabricOf(`${TEST_TAG} fabric ${stamp}`)),
+          { timeoutMs: VISIBLE_TIMEOUT, from: Date.now() },
+        );
+        // a run reads products updated from a minute before the run before it. once a run starts past the holder's
+        // write and that minute, with half a minute for the clocks, the holder's own updatedAt no longer lists it
+        await waitFor(
+          "a products run past the holder's write",
+          async () => (await index.reconcileStartedAt("products", "updated_at")).unwrap(),
+          (started) => started !== null && Date.parse(started) > fabricSetAt + HOLDER_WINDOW_MS,
+          { timeoutMs: 3 * CONTENT_INTERVAL_MS + RUN_MS, intervalMs: 5_000 },
+        );
         const blog = (
           await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("blog").handle })
         ).unwrap();
@@ -338,6 +501,21 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         (await updatePage(admin, idToGid("Page", unpublished), { isPublished: false })).unwrap();
         (await deletePage(admin, idToGid("Page", deleted))).unwrap();
         (await setSeoHidden(admin, hidden)).unwrap();
+        const renamed = `${TEST_TAG} fabric renamed ${stamp}`;
+        const finish = `${TEST_TAG} finish ${stamp}`;
+        (await upsertMetaobject(admin, FABRIC_TYPE, fabricHandle, [{ key: "name", value: renamed }])).unwrap();
+        const firstVariant = idToGid("ProductVariant", subject.variantIds[0] ?? "");
+        (
+          await setMetafields(admin, [
+            {
+              ownerId: firstVariant,
+              namespace: METAFIELD_NAMESPACE,
+              key: "finish",
+              type: "single_line_text_field",
+              value: finish,
+            },
+          ])
+        ).unwrap();
 
         const changedAt = Date.now();
         const expected = {
@@ -359,6 +537,16 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         );
         recordTiming("contentVisibleMs", reconciled.elapsedMs);
         expect(reconciled.value).toEqual(expected);
+        // the scheduled products run finds the variant's product by its updatedAt and the renamed fabric's by reference
+        const productsRun = await waitFor(
+          "the products run",
+          async () => ({ variant: await metafieldsOf(subject)(), fabric: await metafieldsOf(fabricHolder)() }),
+          ({ variant, fabric: holder }) =>
+            withMetafields(subject, undefined, { m: { [METAFIELD_NAMESPACE]: { finish: [finish] } } })(variant) &&
+            withMetafields(fabricHolder, fabricOf(renamed))(holder),
+          { timeoutMs: CONTENT_INTERVAL_MS + SEARCH_LAG_MS + RUN_MS, intervalMs: 5_000, from: changedAt },
+        );
+        recordTiming("productsRunVisibleMs", productsRun.elapsedMs);
         expect(await contentBuilds()).toEqual(builtBefore);
         // two runs starting less than an interval and a half apart show the app runs on the edited one. a skipped tick, or
         // a last start read from before the reload, only makes the test wait for the next pair
@@ -384,9 +572,19 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       } finally {
         (await clearSeoHidden(admin, hidden)).unwrap();
         (await sweepContent(admin)).unwrap();
+        if (fabricGid !== null) {
+          (await deleteMetaobject(admin, fabricGid)).unwrap();
+        }
       }
     },
-    REBUILD_TIMEOUT + CONTENT_INTERVAL_MS + SEARCH_LAG_MS + RUN_MS + 3 * CONTENT_INTERVAL_MS + RUN_MS + 120_000,
+    REBUILD_TIMEOUT +
+      VISIBLE_TIMEOUT +
+      3 * CONTENT_INTERVAL_MS +
+      RUN_MS +
+      2 * (CONTENT_INTERVAL_MS + SEARCH_LAG_MS + RUN_MS) +
+      3 * CONTENT_INTERVAL_MS +
+      RUN_MS +
+      120_000,
   );
 
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(

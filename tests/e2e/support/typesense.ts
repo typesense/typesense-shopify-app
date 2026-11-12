@@ -31,6 +31,10 @@ export type ProductDoc = z.infer<typeof ProductDoc>;
 
 const RankedDoc = z.object({ product_id: z.string(), best_selling_rank: z.number().optional() });
 
+// the metafield fields, as far as the products schema declares them
+export const MetafieldDoc = z.object({ id: z.string(), p: z.unknown().optional(), v: z.unknown().optional() });
+export type MetafieldDoc = z.infer<typeof MetafieldDoc>;
+
 export interface LatestBuild extends BuildState {
   readonly buildId: string;
 }
@@ -43,6 +47,9 @@ export interface TypesenseIndex {
   // the products alias and the meta collection, both made by the app's first start
   built(): Promise<Result<boolean, TypesenseRequestError>>;
   productDocs(productId: string): Promise<Result<ReadonlyArray<ProductDoc>, TypesenseRequestError | DecodeFailed>>;
+  metafieldDocs(productId: string): Promise<Result<ReadonlyArray<MetafieldDoc>, TypesenseRequestError | DecodeFailed>>;
+  // the field names of the collection the products alias points at
+  productFields(): Promise<Result<ReadonlyArray<string>, TypesenseRequestError>>;
   // each product's rank as its variants carry it, null when they carry none
   bestSellingRanks(
     productIds: ReadonlyArray<string>,
@@ -92,10 +99,28 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
     return read.map(() => docs.toSorted((a, b) => a.id.localeCompare(b.id)));
   };
 
+  const metafieldDocs: TypesenseIndex["metafieldDocs"] = async (productId) => {
+    const docs: Array<MetafieldDoc> = [];
+    const read = await exportWhere(
+      cluster,
+      productsAlias,
+      { filterBy: filterIn("product_id", [productId]), includeFields: "id,p,v", schema: MetafieldDoc },
+      (doc) => {
+        docs.push(doc);
+      },
+    );
+    return read.map(() => docs.toSorted((a, b) => a.id.localeCompare(b.id)));
+  };
+
   return {
     namespace,
     productsAlias,
     metaCollection,
+    metafieldDocs,
+    productFields: () =>
+      cluster
+        .request("collections.retrieve", (c) => c.collections(productsAlias).retrieve())
+        .then(Result.map((collection) => collection.fields.map((f) => f.name))),
     healthy: () => cluster.request("health.retrieve", (c) => c.health.retrieve()).then(Result.map((h) => h.ok)),
     built: async () => {
       const alias = await searchable(cluster, productsAlias);

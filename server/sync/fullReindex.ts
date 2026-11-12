@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import type { CollectionCreateSchema } from "typesense/lib/Typesense/Collections";
 import type { DocumentSchema } from "typesense/lib/Typesense/Documents";
 import type { IndexSettings } from "../domain/indexSettings";
+import type { MetafieldDefinition } from "../domain/metafields";
 import type { DecodeFailed } from "../lib/errors";
 import type { Logger } from "../lib/log";
 import type { ShopifyAdminError } from "../shopify/admin";
@@ -16,6 +17,8 @@ import {
   decodeBulkArticle,
   decodeBulkCollection,
   decodeBulkPage,
+  type MetafieldSelection,
+  metafieldSelection,
   normalizeArticle,
   normalizeCollection,
   normalizePage,
@@ -23,6 +26,7 @@ import {
   pagesBulkQuery,
   productsBulkQuery,
   rawFromBulk,
+  type ShopifyProductInput,
   withBestSellingRank,
   withCollectionPositions,
 } from "../shopify/normalize";
@@ -37,12 +41,14 @@ import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
+import { referencedMetaobjects } from "./build/metafields";
 import { type BuildContext, buildProductDocuments } from "./build/products";
 import { changedSettings, documentSettings } from "./build/settings";
 import { type BestSellingRanks, readBestSellingRanks } from "./bestSelling";
 import type { DeleteLog, DeleteTracking } from "./deleteLog";
 import { BuildCancelled, BuildFinishFailed, type FinishCause } from "./errors";
 import type { Indexer, IndexerError } from "./indexer";
+import { createMetaobjectReader, type MetaobjectReader } from "./metaobjects";
 import { articlesSchema, collectionsSchema, pagesSchema } from "./schema/content";
 import { schemaHash } from "./schema/hash";
 import { productsSchema, type SchemaContext } from "./schema/products";
@@ -130,8 +136,8 @@ export const schemaFor = (
   resource: SyncResource,
   name: string,
   settings: IndexSettings,
-  primaryLocale: string,
-): CollectionCreateSchema => SCHEMAS[resource](name, settings, { primaryLocale });
+  ctx: SchemaContext,
+): CollectionCreateSchema => SCHEMAS[resource](name, settings, ctx);
 
 interface Built {
   readonly docs: ReadonlyArray<DocumentSchema>;
@@ -142,26 +148,35 @@ type Positions = ReadonlyMap<string, ReadonlyMap<string, number>>;
 
 const NO_POSITIONS: ReadonlyMap<string, number> = new Map();
 
-const productDocuments = (
+// a page's metaobjects are read before its products are built
+const productDocuments = async (
   groups: ReadonlyArray<BulkGroup>,
   settings: IndexSettings,
-  ctx: BuildContext,
+  b: Pick<Building, "ctx" | "selection" | "metaobjects" | "signal">,
   positions: Positions,
   ranks: BestSellingRanks,
-): Built => {
-  const docs: Array<DocumentSchema> = [];
+): Promise<Result<Built, ShopifyAdminError>> => {
+  const inputs: Array<ShopifyProductInput> = [];
   const failures: Array<string> = [];
   for (const { parent, descendants } of groups) {
-    const raw = rawFromBulk(parent, descendants);
+    const raw = rawFromBulk(parent, descendants, b.selection);
     if (raw.isErr()) {
       failures.push(`${parent.id ?? "?"}: ${raw.error.message}`);
       continue;
     }
-    const input = normalizeProduct(raw.value);
-    const placed = withCollectionPositions(input, positions.get(input.id) ?? NO_POSITIONS);
-    docs.push(...buildProductDocuments(withBestSellingRank(placed, ranks.get(input.id) ?? null), settings, ctx));
+    inputs.push(normalizeProduct(raw.value));
   }
-  return { docs, failures };
+  const resolved = await b.metaobjects.read(
+    inputs.flatMap((input) => referencedMetaobjects(input, b.ctx.metafields)),
+    b.signal,
+  );
+  return resolved.map(() => ({
+    docs: inputs.flatMap((input) => {
+      const placed = withCollectionPositions(input, positions.get(input.id) ?? NO_POSITIONS);
+      return buildProductDocuments(withBestSellingRank(placed, ranks.get(input.id) ?? null), settings, b.ctx);
+    }),
+    failures,
+  }));
 };
 
 // one document per line and no children: collections, articles, pages
@@ -169,7 +184,7 @@ const flatDocuments = <N>(
   groups: ReadonlyArray<BulkGroup>,
   decodeLine: (line: BulkLine) => Result<N, DecodeFailed>,
   build: (node: N) => DocumentSchema | null,
-): Built => {
+): Promise<Result<Built, never>> => {
   const docs: Array<DocumentSchema> = [];
   const failures: Array<string> = [];
   for (const { parent } of groups) {
@@ -183,7 +198,7 @@ const flatDocuments = <N>(
       docs.push(doc);
     }
   }
-  return { docs, failures };
+  return Promise.resolve(Result.ok({ docs, failures }));
 };
 
 interface Building {
@@ -193,6 +208,8 @@ interface Building {
   readonly physical: string;
   readonly schema: CollectionCreateSchema;
   readonly ctx: BuildContext;
+  readonly selection: MetafieldSelection;
+  readonly metaobjects: MetaobjectReader;
   readonly signal: AbortSignal;
   readonly tracking: DeleteTracking;
   swapSent: boolean;
@@ -238,6 +255,13 @@ export const createFullReindex = ({
     cluster
       .request("aliases.retrieve", (c) => c.aliases(alias).retrieve())
       .then((result) => absentOnNotFound(result).map((found) => found?.collection_name ?? null));
+
+  // only products carry metafields, and a build reads them once for its schema, its query and its documents
+  const definitionsFor = (
+    resource: SyncResource,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<MetafieldDefinition>, ShopifyAdminError>> =>
+    resource === "products" ? catalog.metafieldDefinitions(signal) : Promise.resolve(Result.ok([]));
 
   const dropCollection = (name: string): Promise<Result<void, TypesenseRequestError>> =>
     cluster.request("collections.delete", (c) => c.collections(name).delete()).then(ignoreNotFound);
@@ -300,7 +324,7 @@ export const createFullReindex = ({
     b: Building,
     query: string,
     depth: PageOptions["depth"],
-    toDocs: (g: ReadonlyArray<BulkGroup>) => Built,
+    toDocs: (g: ReadonlyArray<BulkGroup>) => Promise<Result<Built, ShopifyAdminError>>,
   ): Promise<Result<WriteReport, PopulateError>> => {
     const done = await bulk.run(query, {
       signal: b.signal,
@@ -320,7 +344,9 @@ export const createFullReindex = ({
     log.info("bulk export staged", { resource: b.resource, buildId: b.buildId, lines: staged.value.lines });
     const buffer = buffered(b);
     try {
-      const paged = await staged.value.pages({ pageSize: PAGE_SIZE, depth }, (groups) => buffer.add(toDocs(groups)));
+      const paged = await staged.value.pages({ pageSize: PAGE_SIZE, depth }, (groups) =>
+        toDocs(groups).then(Result.andThenAsync(buffer.add)),
+      );
       return paged.isErr() ? paged : await buffer.flush();
     } finally {
       await staged.value.remove();
@@ -370,8 +396,8 @@ export const createFullReindex = ({
       Result.andThenAsync((positions: Positions) =>
         bestSellingRanks(b).then(
           Result.andThenAsync((ranks: BestSellingRanks) =>
-            exported(b, productsBulkQuery(publicationId), 2, (groups) =>
-              productDocuments(groups, settings, b.ctx, positions, ranks),
+            exported(b, productsBulkQuery(publicationId, b.selection), 2, (groups) =>
+              productDocuments(groups, settings, b, positions, ranks),
             ),
           ),
         ),
@@ -578,6 +604,10 @@ export const createFullReindex = ({
     if (ns.isErr()) {
       return ns;
     }
+    const definitions = await definitionsFor(resource, signal);
+    if (definitions.isErr()) {
+      return definitions;
+    }
     const alias = resourceName(ns.value, resource);
     const reserved = await builds.reserve(resource, reason, (id) => physicalName(alias, id));
     if (reserved.isErr()) {
@@ -590,18 +620,23 @@ export const createFullReindex = ({
     let finished = false;
     try {
       tracking = deleteLog.track(resource);
+      const metaobjects = createMetaobjectReader(catalog);
       const ctx: BuildContext = {
         shopCurrency: shop.value.currencyCode,
         primaryLocale: shop.value.primaryLocale,
         now: now(),
+        metafields: definitions.value,
+        metaobjects: metaobjects.known,
       };
       b = {
         resource,
         buildId,
         alias,
         physical,
-        schema: schemaFor(resource, physical, settings, ctx.primaryLocale),
+        schema: schemaFor(resource, physical, settings, ctx),
         ctx,
+        selection: metafieldSelection(definitions.value),
+        metaobjects,
         signal: signal === undefined ? reserved.value.signal : AbortSignal.any([reserved.value.signal, signal]),
         tracking,
         swapSent: false,
@@ -677,6 +712,13 @@ export const createFullReindex = ({
     if (shop.isErr()) {
       return shop;
     }
+    const definitions = await (indexed().includes("products")
+      ? catalog.metafieldDefinitions()
+      : Promise.resolve(Result.ok([])));
+    if (definitions.isErr()) {
+      return definitions;
+    }
+    const ctx: SchemaContext = { primaryLocale: shop.value.primaryLocale, metafields: definitions.value };
     const ns = await namespace.get();
     if (ns.isErr()) {
       return ns;
@@ -701,7 +743,7 @@ export const createFullReindex = ({
       if (stored.value === null) {
         continue;
       }
-      if (stored.value.schemaHash !== schemaHash(schemaFor(resource, alias, settings, shop.value.primaryLocale))) {
+      if (stored.value.schemaHash !== schemaHash(schemaFor(resource, alias, settings, ctx))) {
         drifted.push({ resource, reason: "schema_change" });
         continue;
       }

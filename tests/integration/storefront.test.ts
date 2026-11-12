@@ -7,7 +7,14 @@ import { defaultIndexSettings } from "@server/domain/indexSettings";
 import { silentLogger } from "@server/lib/log";
 import { Redacted } from "@server/lib/redacted";
 import { type FakeResponse, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
-import { RefetchProduct, normalizeProduct, rawFromRefetch, withBestSellingRank } from "@server/shopify/normalize";
+import {
+  metafieldSelection,
+  normalizeProduct,
+  rawFromRefetch,
+  RefetchProduct,
+  withBestSellingRank,
+} from "@server/shopify/normalize";
+import { createCatalog } from "@server/shopify/catalog";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
@@ -71,22 +78,48 @@ const searcherFor = (config: StorefrontMetafields["config"], facets: ReadonlyArr
 };
 
 // one shop per test, the cluster is shared
+const definitionNode = (ownerType: string, namespace: string, key: string, name: string, type: string) => ({
+  ownerType,
+  namespace,
+  key,
+  name,
+  type: { name: type },
+  validations: [],
+});
+
 const publisherFor = (
   shopifyShopId: string,
   {
     setConfig = accepted,
     collections = true,
     storefront,
-  }: { readonly setConfig?: FakeResponse; readonly collections?: boolean; readonly storefront?: StorefrontNodes } = {},
+    definitions = [],
+  }: {
+    readonly setConfig?: FakeResponse;
+    readonly collections?: boolean;
+    readonly storefront?: StorefrontNodes;
+    readonly definitions?: ReadonlyArray<ReturnType<typeof definitionNode>>;
+  } = {},
 ) => {
   const ns = `s${shopifyShopId}`;
   const namespace = fixedNamespace(ns);
-  const admin = fakeShopifyAdmin({ ...shopDetailsResponse(shopifyShopId), typesenseStorefrontConfigSet: setConfig });
+  const admin = fakeShopifyAdmin({
+    ...shopDetailsResponse(shopifyShopId),
+    typesenseStorefrontConfigSet: setConfig,
+    typesenseMetafieldDefinitions: (variables: Record<string, unknown>) => ({
+      metafieldDefinitions: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: definitions.filter((d) => d.ownerType === variables.ownerType).map(({ ownerType: _, ...node }) => node),
+      },
+    }),
+    typesenseMetaobjectDefinitionTypes: { nodes: [] },
+  });
   const shopDetails = createShopDetails({ admin });
   const store = createStateStore({ cluster, namespace, now: Date.now, log: silentLogger });
   const keys = createSearchKeys({ cluster, store, namespace, log: silentLogger });
   const publisher = createConfigPublisher({
     admin,
+    catalog: createCatalog({ admin, settings: { idsPerRequest: 50 } }),
     cluster,
     keys,
     namespace,
@@ -134,7 +167,8 @@ const productInput = (fixture: string) =>
       RefetchProduct.parse(
         JSON.parse(readFileSync(new URL(`../fixtures/products/${fixture}.json`, import.meta.url), "utf8")),
       ),
-    ),
+      metafieldSelection([]),
+    ).unwrap(),
   );
 
 const jackets: CollectionDocument = {
@@ -157,7 +191,13 @@ const seedCatalog = async (
     products: fixtures = ["multi-variant"],
   }: { collections?: boolean; products?: ReadonlyArray<string> } = {},
 ) => {
-  const ctx = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-09-25T12:00:00Z") };
+  const ctx = {
+    shopCurrency: "USD",
+    primaryLocale: "en",
+    now: Date.parse("2026-09-25T12:00:00Z"),
+    metafields: [],
+    metaobjects: new Map(),
+  };
   const products = `${ns}_products__1`;
   await cluster.client.collections().create(productsSchema(products, defaultIndexSettings, ctx));
   await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: products });
@@ -197,6 +237,7 @@ describe("storefront config", () => {
       { ownerId, namespace: "storefront", key: "config", type: "json" },
       { ownerId, namespace: "storefront", key: "facets", type: "json" },
       { ownerId, namespace: "storefront", key: "sort_orders", type: "json" },
+      { ownerId, namespace: "storefront", key: "metafield_filters", type: "json" },
     ]);
     const config = shop.config(0);
     expect(config).toEqual({
@@ -271,6 +312,75 @@ describe("storefront config", () => {
     expect(connection.nodes).toEqual(nodes);
     expect(connection.nearest_node).toEqual(nearestNode);
     expect(index).toEqual({ products: true, collections: false });
+  });
+
+  it("publishes the filter parameter of each metafield the products index has, with its field, kind and current name", async () => {
+    const material = definitionNode("PRODUCT", "custom", "material", "Material", "single_line_text_field");
+    const color = definitionNode("PRODUCT", "shopify", "color-pattern", "Color", "list.metaobject_reference");
+    const finish = definitionNode("PRODUCTVARIANT", "custom", "finish", "Finish", "boolean");
+    const shop = publisherFor("990211", {
+      definitions: [
+        { ...material, name: "Fabric content" },
+        color,
+        finish,
+        definitionNode("PRODUCT", "custom", "care", "Care", "single_line_text_field"),
+      ],
+    });
+    const built = [material, color, finish].map(({ ownerType, namespace, key, name, type }) => ({
+      ownerType: ownerType === "PRODUCT" ? ("PRODUCT" as const) : ("PRODUCTVARIANT" as const),
+      namespace,
+      key,
+      name,
+      type: type.name,
+      metaobjectType: null,
+    }));
+    const physical = `${shop.ns}_products__1`;
+    await cluster.client
+      .collections()
+      .create(productsSchema(physical, defaultIndexSettings, { primaryLocale: "en", metafields: built }));
+    await cluster.client.aliases().upsert(`${shop.ns}_products`, { collection_name: physical });
+
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    expect(shop.metafield(0, "metafield_filters")).toEqual({
+      "filter.p.m.custom.material": { field: "p.m.custom.material", kind: "text", label: "Fabric content" },
+      "filter.v.m.custom.finish": { field: "v.m.custom.finish", kind: "boolean", label: "Finish" },
+      "filter.v.t.shopify.color-pattern": { field: "v.t.shopify.color-pattern.id", kind: "taxonomy", label: "Color" },
+    });
+  });
+
+  // a filter of the new kind on the old field fails the whole search
+  it("leaves out a metafield filter whose definition changed type until the rebuild swaps", async () => {
+    const weight = definitionNode("PRODUCT", "custom", "weight", "Weight", "number_integer");
+    const care = definitionNode("PRODUCT", "custom", "care", "Care", "single_line_text_field");
+    const shop = publisherFor("990213", {
+      definitions: [{ ...weight, type: { name: "single_line_text_field" } }, care],
+    });
+    const built = [weight, care].map(({ namespace, key, name, type }) => ({
+      ownerType: "PRODUCT" as const,
+      namespace,
+      key,
+      name,
+      type: type.name,
+      metaobjectType: null,
+    }));
+    const physical = `${shop.ns}_products__1`;
+    await cluster.client
+      .collections()
+      .create(productsSchema(physical, defaultIndexSettings, { primaryLocale: "en", metafields: built }));
+    await cluster.client.aliases().upsert(`${shop.ns}_products`, { collection_name: physical });
+
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    expect(shop.metafield(0, "metafield_filters")).toEqual({
+      "filter.p.m.custom.care": { field: "p.m.custom.care", kind: "text", label: "Care" },
+    });
+  });
+
+  it("publishes no metafield filter before the products index is built", async () => {
+    const shop = publisherFor("990212", {
+      definitions: [definitionNode("PRODUCT", "custom", "material", "Material", "single_line_text_field")],
+    });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    expect(shop.metafield(0, "metafield_filters")).toEqual({});
   });
 
   it("lets the storefront search products once each and collections with the published config", async () => {

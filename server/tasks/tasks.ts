@@ -258,9 +258,11 @@ export const createTasks = ({
       const since = swappedAt(built);
       if (since !== undefined) {
         submit("sync.reconcile", { resource, since, mode: "updated_at" });
-        // a refresh during the build wrote to the old collection, and the build's own read may have failed
+        // a refresh during the build wrote to the old collection, and the build's own read may have failed. a
+        // definition changed while it ran, when the drift check skips products, is compared once it has swapped
         if (resource === "products") {
           submit("sync.best-selling", {});
+          submit("sync.definitions", {});
         }
       }
       return built;
@@ -274,6 +276,7 @@ export const createTasks = ({
     },
     "sync.reconcile": ({ resource, since, mode }, signal) => reconcile.run(resource, since, mode, { signal }),
     "sync.best-selling": (_payload, signal) => refetch.bestSellingRanks({ signal }),
+    "sync.definitions": () => reindexOnDrift().then(Result.andThenAsync(() => publisher.publish())),
     "config.publish": () => publisher.publish(),
     "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
     "lifecycle.uninstall": ({ shopifyShopId }, signal) =>

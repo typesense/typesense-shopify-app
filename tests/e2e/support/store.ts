@@ -24,7 +24,7 @@ export const TEST_TAG = "ts-e2e";
 // blogs, articles and pages carry it in their handle, since blogs and pages have no tags
 export const TEST_HANDLE_PREFIX = `${TEST_TAG}-`;
 
-export const REQUIRED_SCOPES = ["write_products", "write_publications", "write_inventory"];
+export const REQUIRED_SCOPES = ["write_products", "write_publications", "write_inventory", "write_metaobjects"];
 
 // only the content test writes blogs, articles and pages
 export const CONTENT_SCOPE = "write_content";

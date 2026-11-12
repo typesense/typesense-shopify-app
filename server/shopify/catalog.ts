@@ -1,7 +1,9 @@
 import { Result } from "better-result";
 import { z } from "zod";
 import { Gid, gidToId, idToGid } from "../domain/ids";
+import type { MetafieldDefinition, MetafieldOwnerType } from "../domain/metafields";
 import { batches } from "../lib/batches";
+import { decode, decodeJson } from "../lib/decode";
 import { DecodeFailed } from "../lib/errors";
 import { aborted, type ShopifyAdmin, type ShopifyAdminError } from "./admin";
 import { OnlineStoreNotFound } from "./errors";
@@ -10,6 +12,8 @@ import {
   ArticlesRefetchQuery,
   type CollectionInput,
   type CollectionRef,
+  type MetafieldSelection,
+  type MetaobjectInput,
   CollectionsRefetchQuery,
   CollectionsRefetchResult,
   ContentRefetchResult,
@@ -23,9 +27,9 @@ import {
   type PageInput,
   PagesRefetchQuery,
   type ShopifyProductInput,
-  ProductsRefetchQuery,
+  productsRefetchQuery,
   ProductsRefetchResult,
-  ProductVariantsPageQuery,
+  productVariantsPageQuery,
   ProductVariantsPageResult,
   rawFromRefetch,
   type RefetchProduct,
@@ -44,6 +48,122 @@ const PublicationsQuery = `#graphql
       nodes { id catalog { ... on AppCatalog { apps(first: 5) { nodes { handle } } } } }
     }
   }`;
+
+const MetafieldDefinitionsQuery = `#graphql
+  query typesenseMetafieldDefinitions($ownerType: MetafieldOwnerType!, $after: String) {
+    metafieldDefinitions(ownerType: $ownerType, first: 250, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { namespace key name type { name } validations { name value } }
+    }
+  }`;
+
+const MetafieldDefinitionsResult = z.object({
+  metafieldDefinitions: z.object({
+    pageInfo: PageInfo,
+    nodes: z.array(
+      z.object({
+        namespace: z.string(),
+        key: z.string(),
+        name: z.string(),
+        type: z.object({ name: z.string() }),
+        validations: z.array(z.object({ name: z.string(), value: z.string().nullable() })),
+      }),
+    ),
+  }),
+});
+
+const MetaobjectDefinitionTypesQuery = `#graphql
+  query typesenseMetaobjectDefinitionTypes($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on MetaobjectDefinition { id type } }
+  }`;
+
+const NodesResult = z.object({ nodes: z.array(z.unknown()) });
+
+const MetaobjectDefinitionType = z.object({ id: Gid, type: z.string() });
+
+const MetaobjectsQuery = `#graphql
+  query typesenseMetaobjects($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Metaobject {
+        id type displayName
+        fields { key type value reference { ... on MediaImage { image { url } } } }
+      }
+    }
+  }`;
+
+const MetaobjectNode = z.object({
+  id: Gid,
+  type: z.string(),
+  displayName: z.string(),
+  fields: z.array(
+    z.object({
+      key: z.string(),
+      type: z.string(),
+      value: z.string().nullable(),
+      reference: z.object({ image: z.object({ url: z.string() }).nullable().optional() }).nullable(),
+    }),
+  ),
+});
+type MetaobjectNode = z.infer<typeof MetaobjectNode>;
+
+// search & discovery groups a category metafield's values by the taxonomy values this field names. color-pattern
+// also names a pattern, its filter groups by colour
+const taxonomyField = (type: string) =>
+  type === "shopify--color-pattern" ? "color_taxonomy_reference" : "taxonomy_reference";
+
+const taxonomyIds = (node: MetaobjectNode): ReadonlyArray<string> => {
+  const field = node.fields.find((f) => f.key === taxonomyField(node.type));
+  if (field === undefined || field.value === null) {
+    return [];
+  }
+  return field.type.startsWith("list.")
+    ? decodeJson(z.array(z.string()), field.value, "taxonomy references").unwrapOr([])
+    : [field.value];
+};
+
+const MetaobjectIdsQuery = `#graphql
+  query typesenseMetaobjectIds($type: String!, $query: String, $after: String) {
+    metaobjects(type: $type, query: $query, first: 250, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id }
+    }
+  }`;
+
+const MetaobjectIdsResult = z.object({
+  metaobjects: z.object({ pageInfo: PageInfo, nodes: z.array(z.object({ id: Gid })) }),
+});
+
+const MetaobjectReferencersQuery = `#graphql
+  query typesenseMetaobjectReferencers($id: ID!, $after: String) {
+    metaobject(id: $id) {
+      referencedBy(first: 250, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { referencer { __typename ... on Product { id } ... on ProductVariant { product { id } } } }
+      }
+    }
+  }`;
+
+// a collection, a page or another metaobject can reference it too
+const Referencer = z.union([
+  z.object({ __typename: z.literal("Product"), id: Gid }),
+  z.object({ __typename: z.literal("ProductVariant"), product: z.object({ id: Gid }) }),
+  z.object({ __typename: z.string() }),
+]);
+
+const MetaobjectReferencersResult = z.object({
+  metaobject: z
+    .object({
+      referencedBy: z.object({ pageInfo: PageInfo, nodes: z.array(z.object({ referencer: Referencer })) }),
+    })
+    .nullable(),
+});
+
+const TaxonomyValuesQuery = `#graphql
+  query typesenseTaxonomyValues($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on TaxonomyValue { id name } }
+  }`;
+
+const TaxonomyValueNode = z.object({ id: Gid, name: z.string() });
 
 const ProductIdsQuery = `#graphql
   query typesenseProductIds($query: String, $after: String) {
@@ -189,8 +309,28 @@ export interface Catalog {
   refetchProducts(
     publicationId: string,
     ids: ReadonlyArray<string>,
+    selection: MetafieldSelection,
     signal?: AbortSignal,
   ): Promise<Result<ReadonlyArray<Refetched<ShopifyProductInput>>, ShopifyAdminError>>;
+  // every product and variant metafield definition, with the metaobject type each reference definition names
+  metafieldDefinitions(signal?: AbortSignal): Promise<Result<ReadonlyArray<MetafieldDefinition>, ShopifyAdminError>>;
+  // the gids of a type's metaobjects that match the query, shopify search syntax
+  metaobjectIds(
+    type: string,
+    query: string,
+    visit: Visit<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<number, ShopifyAdminError>>;
+  // the products whose own or variant metafields reference the metaobjects
+  metaobjectProducts(
+    gids: ReadonlyArray<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<string>, ShopifyAdminError>>;
+  // the metaobjects with these gids, leaving out a deleted one
+  metaobjects(
+    gids: ReadonlyArray<string>,
+    signal?: AbortSignal,
+  ): Promise<Result<ReadonlyArray<MetaobjectInput>, ShopifyAdminError>>;
   refetchCollections(
     publicationId: string,
     ids: ReadonlyArray<string>,
@@ -340,12 +480,16 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
   };
 
   // the refetch query holds the first page of variants and collections, the rest is paged per product
-  const variantPages = async (product: RefetchProduct, signal: AbortSignal | undefined) => {
+  const variantPages = async (
+    product: RefetchProduct,
+    selection: MetafieldSelection,
+    signal: AbortSignal | undefined,
+  ) => {
     const variants: Array<RefetchVariant> = [];
     const paged = await follow(
       (after) =>
         admin
-          .graphql(ProductVariantsPageQuery, {
+          .graphql(productVariantsPageQuery(selection), {
             variables: { id: product.id, after },
             schema: ProductVariantsPageResult,
             signal,
@@ -383,24 +527,27 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
   // null when the product was deleted while its pages were read
   const completeProduct = (
     product: RefetchProduct,
+    selection: MetafieldSelection,
     signal: AbortSignal | undefined,
   ): Promise<Result<ShopifyProductInput | null, ShopifyAdminError>> =>
-    variantPages(product, signal).then(
+    variantPages(product, selection, signal).then(
       Result.andThenAsync(async (variants: ReadonlyArray<RefetchVariant> | null) =>
         variants === null
           ? Result.ok(null)
           : collectionPages(product, signal).then(
-              Result.map((collections: ReadonlyArray<CollectionRef> | null) =>
-                collections === null ? null : normalizeProduct(rawFromRefetch(product, { variants, collections })),
+              Result.andThen((collections: ReadonlyArray<CollectionRef> | null) =>
+                collections === null
+                  ? Result.ok(null)
+                  : rawFromRefetch(product, selection, { variants, collections }).map(normalizeProduct),
               ),
             ),
       ),
     );
 
-  const refetchProducts: Catalog["refetchProducts"] = async (publicationId, ids, signal) => {
+  const refetchProducts: Catalog["refetchProducts"] = async (publicationId, ids, selection, signal) => {
     const out: Array<Refetched<ShopifyProductInput>> = [];
     for (const batch of batches(ids, settings.idsPerRequest)) {
-      const result = await admin.graphql(ProductsRefetchQuery, {
+      const result = await admin.graphql(productsRefetchQuery(selection), {
         variables: { ids: batch.map((id) => idToGid("Product", id)), publicationId },
         schema: ProductsRefetchResult,
         signal,
@@ -418,7 +565,7 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
           out.push({ id, input: null });
           continue;
         }
-        const input = await completeProduct(product.value, signal);
+        const input = await completeProduct(product.value, selection, signal);
         if (input.isErr()) {
           return input;
         }
@@ -426,6 +573,142 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
       }
     }
     return Result.ok(out);
+  };
+
+  // the decoded nodes of a nodes(ids:) query in batches, a deleted or other typed node left out
+  const nodesOf = async <S extends z.ZodType>(
+    query: string,
+    gids: ReadonlyArray<string>,
+    schema: S,
+    kind: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<ReadonlyArray<z.output<S>>, ShopifyAdminError>> => {
+    const out: Array<z.output<S>> = [];
+    for (const batch of batches(gids, settings.idsPerRequest)) {
+      const result = await admin.graphql(query, { variables: { ids: batch }, schema: NodesResult, signal });
+      if (result.isErr()) {
+        return result;
+      }
+      for (const [i, node] of result.value.nodes.entries()) {
+        if (typeof node !== "object" || node === null || !("id" in node)) {
+          continue;
+        }
+        const decoded = decode(schema, node, kind).mapError(naming(kind, batch[i] ?? "?"));
+        if (decoded.isErr()) {
+          return decoded;
+        }
+        out.push(decoded.value);
+      }
+    }
+    return Result.ok(out);
+  };
+
+  const definitionsOf = async (ownerType: MetafieldOwnerType, signal: AbortSignal | undefined) => {
+    const out: Array<z.output<typeof MetafieldDefinitionsResult>["metafieldDefinitions"]["nodes"][number]> = [];
+    const listed = await follow(
+      (after) =>
+        admin
+          .graphql(MetafieldDefinitionsQuery, {
+            variables: { ownerType, after },
+            schema: MetafieldDefinitionsResult,
+            signal,
+          })
+          .then(Result.map((data) => data.metafieldDefinitions)),
+      (nodes) => {
+        out.push(...nodes);
+      },
+      signal,
+    );
+    return listed.map(() => out.map((node) => ({ ownerType, node })));
+  };
+
+  const metafieldDefinitions: Catalog["metafieldDefinitions"] = (signal) =>
+    Result.allAsync([definitionsOf("PRODUCT", signal), definitionsOf("PRODUCTVARIANT", signal)] as const).then(
+      Result.andThenAsync(async ([products, variants]) => {
+        const listed = [...products, ...variants];
+        const typeIds = [
+          ...new Set(
+            listed.flatMap(({ node }) =>
+              node.validations.flatMap((v) =>
+                v.name === "metaobject_definition_id" && v.value !== null ? [v.value] : [],
+              ),
+            ),
+          ),
+        ];
+        const types = await nodesOf(
+          MetaobjectDefinitionTypesQuery,
+          typeIds,
+          MetaobjectDefinitionType,
+          "metaobject definition",
+          signal,
+        );
+        return types.map((found) => {
+          const typeById = new Map(found.map((t) => [t.id, t.type]));
+          return listed.map(({ ownerType, node }): MetafieldDefinition => {
+            const typeId = node.validations.find((v) => v.name === "metaobject_definition_id")?.value ?? null;
+            return {
+              ownerType,
+              namespace: node.namespace,
+              key: node.key,
+              name: node.name,
+              type: node.type.name,
+              metaobjectType: typeId === null ? null : (typeById.get(typeId) ?? null),
+            };
+          });
+        });
+      }),
+    );
+
+  const metaobjects: Catalog["metaobjects"] = (gids, signal) =>
+    nodesOf(MetaobjectsQuery, gids, MetaobjectNode, "metaobject", signal).then(
+      Result.andThenAsync(async (nodes: ReadonlyArray<MetaobjectNode>) => {
+        const wanted = [...new Set(nodes.flatMap(taxonomyIds))];
+        const named = await nodesOf(TaxonomyValuesQuery, wanted, TaxonomyValueNode, "taxonomy value", signal);
+        return named.map((values) => {
+          const nameOf = new Map(values.map((v) => [v.id, v.name]));
+          return nodes.map((node): MetaobjectInput => ({
+            id: node.id,
+            name: node.displayName,
+            color: node.fields.find((f) => f.type === "color")?.value ?? null,
+            image:
+              node.fields.find((f) => f.type === "file_reference" && f.reference?.image)?.reference?.image?.url ?? null,
+            taxonomyValues: taxonomyIds(node).flatMap((id) => {
+              const name = nameOf.get(id);
+              return name === undefined ? [] : [{ id, name }];
+            }),
+          }));
+        });
+      }),
+    );
+
+  const metaobjectProducts: Catalog["metaobjectProducts"] = async (gids, signal) => {
+    const products = new Set<string>();
+    for (const id of gids) {
+      const paged = await follow(
+        (after) =>
+          admin
+            .graphql(MetaobjectReferencersQuery, {
+              variables: { id, after },
+              schema: MetaobjectReferencersResult,
+              signal,
+            })
+            .then(Result.map((data) => data.metaobject?.referencedBy ?? null)),
+        (nodes) => {
+          for (const { referencer } of nodes) {
+            if ("id" in referencer) {
+              products.add(gidToId(referencer.id));
+            } else if ("product" in referencer) {
+              products.add(gidToId(referencer.product.id));
+            }
+          }
+        },
+        signal,
+      );
+      if (paged.isErr()) {
+        return paged;
+      }
+    }
+    return Result.ok([...products]);
   };
 
   const refetchCollections: Catalog["refetchCollections"] = async (publicationId, ids, signal) => {
@@ -561,6 +844,19 @@ export const createCatalog = ({ admin, settings }: CatalogDeps): Catalog => {
     idsPerRequest: settings.idsPerRequest,
     onlineStorePublicationId,
     refetchProducts,
+    metafieldDefinitions,
+    metaobjects,
+    metaobjectIds: (type, query, visit, signal) =>
+      each(
+        (after) =>
+          admin
+            .graphql(MetaobjectIdsQuery, { variables: { type, query, after }, schema: MetaobjectIdsResult, signal })
+            .then(Result.map((data) => data.metaobjects)),
+        (n) => n.id,
+        visit,
+        signal,
+      ),
+    metaobjectProducts,
     refetchCollections,
     collectionMembers,
     collectionSortOrders: (visit, signal) =>

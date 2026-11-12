@@ -5,7 +5,10 @@ import { Result } from "better-result";
 import { z } from "zod";
 import { connectHelper, helperInstallation, THEME_PREFIX } from "../../../scripts/dev-store/helper";
 import { DEFAULT_CONFIG_PATH, fromFile } from "../../../server/config/toolConfig";
+import { Gid, gidToId } from "../../../server/domain/ids";
 import { decode } from "../../../server/lib/decode";
+import { namespaceFor } from "../../../server/typesense/namespace";
+import { resourceName } from "../../../server/typesense/naming";
 import type { DecodeFailed } from "../../../server/lib/errors";
 import { SETUP_PATH, type Setup, type TestTheme } from "./storefront";
 
@@ -15,6 +18,8 @@ const Themes = z.object({
 
 const ThemesQuery = `#graphql
   query browserTestThemes($names: [String!]) { themes(first: 50, names: $names) { nodes { id name } } }`;
+
+const ShopId = z.object({ shop: z.object({ id: Gid }) });
 
 const TrialThemes = z.array(z.tuple([z.string().min(1), z.string().regex(/^\d+$/, { error: "expected a theme id" })]));
 
@@ -33,7 +38,7 @@ const trialThemes = (value: string | undefined): Result<Array<TestTheme>, Decode
 // a vintage theme has no json templates, so it gets the autocomplete only
 const VINTAGE = new Set(["Debut"]);
 
-const skip = (reason: string): Setup => ({ skip: reason, themes: [], nodes: [], localNodes: [] });
+const skip = (reason: string): Setup => ({ skip: reason, themes: [], nodes: [], localNodes: [], products: null });
 
 const prepare = async (baseURL: string, storageState: string): Promise<Setup> => {
   const env = process.env;
@@ -87,6 +92,23 @@ const prepare = async (baseURL: string, storageState: string): Promise<Setup> =>
     await storefront.dispose();
   }
 
+  const shopId = await admin.graphql(
+    `#graphql
+    query browserTestShop { shop { id } }`,
+    { schema: ShopId },
+  );
+  if (shopId.isErr()) {
+    return skip(`the helper app cannot read the shop: ${shopId.error.message}`);
+  }
+  const [server] = config.value.typesense.nodes;
+  const products =
+    server === undefined
+      ? null
+      : {
+          alias: resourceName(namespaceFor(config.value.namespace, gidToId(shopId.value.shop.id)), "products"),
+          url: `${server.protocol}://${server.host}:${server.port}${server.path ?? ""}`,
+        };
+
   const { nodes, nearest_node } = config.value.storefront ?? config.value.typesense;
   const searched = nearest_node === undefined ? nodes : [nearest_node, ...nodes];
   return {
@@ -94,6 +116,7 @@ const prepare = async (baseURL: string, storageState: string): Promise<Setup> =>
     themes: [...copies, ...trials.value],
     nodes: searched.map((node) => `${node.host}:${node.port}`),
     localNodes: searched.filter((node) => node.protocol === "http").map((node) => `${node.host}:${node.port}`),
+    products,
   };
 };
 

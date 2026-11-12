@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { defaultIndexSettings, type IndexSettings } from "@server/domain/indexSettings";
 import { ArticleNode, normalizeArticle, normalizePage, PageNode } from "@server/shopify/normalize";
 import { buildArticleDocument, buildPageDocument } from "@server/sync/build/content";
-import type { BuildContext } from "@server/sync/build/products";
+import type { ShopContext } from "@server/sync/build/products";
 
-const ctx: BuildContext = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-11-06T12:00:00Z") };
+const ctx: ShopContext = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-11-06T12:00:00Z") };
 
 const seconds = (iso: string) => Date.parse(iso) / 1000;
 

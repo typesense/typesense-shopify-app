@@ -153,7 +153,7 @@ const every = (minutes: number): string =>
 const tips = (contentIntervalMinutes: number) =>
   ({
     reindex: "Builds a new index from a full Shopify export, then switches search to it.",
-    updated_at: `Refetches what changed in Shopify since the last run, to catch missed edits. Runs daily at 03:30 UTC for products and collections, and ${every(contentIntervalMinutes)} for blog posts and pages.`,
+    updated_at: `Refetches what changed in Shopify since the last run, to catch missed edits. Runs ${every(contentIntervalMinutes)} for products, blog posts and pages, and daily at 03:30 UTC for collections.`,
     id_diff: `Adds items missing from search and removes ones deleted in Shopify. Runs Sundays at 04:00 UTC for products and collections, and ${every(contentIntervalMinutes)} for blog posts and pages.`,
     cancel: "Stops the build before it switches search to the new index.",
   }) as const;

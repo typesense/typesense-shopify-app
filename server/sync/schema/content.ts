@@ -18,7 +18,7 @@ const base = (name: string, fields: ReadonlyArray<CollectionFieldSchema>): Colle
   fields: [...fields],
 });
 
-export const collectionsSchema = (name: string, ctx: SchemaContext): CollectionCreateSchema =>
+export const collectionsSchema = (name: string, ctx: Pick<SchemaContext, "primaryLocale">): CollectionCreateSchema =>
   base(name, [
     field("id", "string"),
     titleField(ctx),
@@ -29,11 +29,10 @@ export const collectionsSchema = (name: string, ctx: SchemaContext): CollectionC
     field("products_count", "int32"),
     field("sort_order", "string", { facet: true, optional: true }),
     field("template_suffix", "string", stored),
-    field("meta.*", "auto", optional),
     field("updated_at", "int64"),
   ]);
 
-export const articlesSchema = (name: string, ctx: SchemaContext): CollectionCreateSchema =>
+export const articlesSchema = (name: string, ctx: Pick<SchemaContext, "primaryLocale">): CollectionCreateSchema =>
   base(name, [
     field("id", "string"),
     titleField(ctx),
@@ -54,13 +53,12 @@ export const articlesSchema = (name: string, ctx: SchemaContext): CollectionCrea
     field("blog.created_at", "int64", optional),
     field("blog.updated_at", "int64", optional),
     field("template_suffix", "string", stored),
-    field("meta.*", "auto", optional),
     field("created_at", "int64"),
     field("updated_at", "int64"),
     field("published_at", "int64", { optional: true, sort: true }),
   ]);
 
-export const pagesSchema = (name: string, ctx: SchemaContext): CollectionCreateSchema =>
+export const pagesSchema = (name: string, ctx: Pick<SchemaContext, "primaryLocale">): CollectionCreateSchema =>
   base(name, [
     field("id", "string"),
     titleField(ctx),
@@ -68,7 +66,6 @@ export const pagesSchema = (name: string, ctx: SchemaContext): CollectionCreateS
     field("body_html", "string", stored),
     field("body_html_safe", "string", optional),
     field("template_suffix", "string", stored),
-    field("meta.*", "auto", optional),
     field("created_at", "int64"),
     field("updated_at", "int64"),
     field("published_at", "int64", { optional: true, sort: true }),

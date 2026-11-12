@@ -23,7 +23,8 @@
       "position": 1,
       "values": [
         "Default Title"
-      ]
+      ],
+      "linkedMetafield": null
     }
   ],
   "category": null,
@@ -58,7 +59,10 @@
         "selectedOptions": [
           {
             "name": "Title",
-            "value": "Default Title"
+            "value": "Default Title",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           }
         ],
         "inventoryItem": {

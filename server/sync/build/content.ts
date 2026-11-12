@@ -2,7 +2,7 @@ import type { StorefrontCollection } from "@typesense-shopify/storefront-config"
 import type { ArticleInput, CollectionInput, PageInput } from "../../shopify/normalize";
 import { stripHtml, truncate } from "./html";
 import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
-import { HIDDEN_MARKER, epochSeconds, hasIgnoredTag, isSeoHidden, type BuildContext } from "./products";
+import { HIDDEN_MARKER, epochSeconds, hasIgnoredTag, isSeoHidden, type ShopContext } from "./products";
 import type { ArticleSettings } from "./settings";
 
 export interface CollectionDocument extends StorefrontCollection {
@@ -57,7 +57,7 @@ export interface PageDocument {
 
 export const buildCollectionDocument = (
   input: CollectionInput,
-  _ctx: BuildContext,
+  _ctx: ShopContext,
 ): CollectionDocument | null => {
   if (!input.onlineStorePublished || input.productsCount === 0 || input.title.includes(HIDDEN_MARKER)) {
     return null;
@@ -79,7 +79,7 @@ export const buildCollectionDocument = (
 export const buildArticleDocument = (
   input: ArticleInput,
   settings: ArticleSettings,
-  _ctx: BuildContext,
+  _ctx: ShopContext,
 ): ArticleDocument | null => {
   // shopify keeps a scheduled article unpublished until its date
   if (
@@ -121,7 +121,7 @@ export const buildArticleDocument = (
 
 export const buildPageDocument = (
   input: PageInput,
-  _ctx: BuildContext,
+  _ctx: ShopContext,
 ): PageDocument | null => {
   if (!input.isPublished || isSeoHidden(input.seoHidden) || input.title.includes(HIDDEN_MARKER)) {
     return null;

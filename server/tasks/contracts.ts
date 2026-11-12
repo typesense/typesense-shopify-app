@@ -31,6 +31,8 @@ export const TaskPayloads = {
   "sync.refetch": z.object({ resource: RefetchResource, ids: z.array(z.string()).readonly() }),
   "sync.reconcile": z.object({ resource: SyncResource, since: z.iso.datetime().nullable(), mode: ReconcileMode }),
   "sync.best-selling": z.object({}),
+  // reads the metafield definitions again, rebuilds products when their schema changed and publishes the filters
+  "sync.definitions": z.object({}),
   "config.publish": z.object({ reason: PublishReason }),
   "connection.probe": z.object({}),
   "lifecycle.uninstall": z.object({ shopifyShopId: NumericId }),

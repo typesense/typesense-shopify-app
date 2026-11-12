@@ -5,6 +5,11 @@ import {
   articles,
   BLOG,
   COLOR_PATTERN,
+  FABRIC_TYPE,
+  fabricDefinition,
+  fabricFields,
+  fabrics,
+  FINISHES,
   fixedPrices,
   LANGUAGES,
   LINKED_PRODUCT_HANDLE,
@@ -15,6 +20,8 @@ import {
   METAFIELD_NAMESPACE,
   metafieldDefinitions,
   pages,
+  PARTIAL_PRODUCT_HANDLE,
+  partialColorProduct,
   type PlannedContent,
   plannedOrders,
   planProduct,
@@ -24,6 +31,8 @@ import {
   smartCollections,
   swatches,
   type PlannedProduct,
+  UNLINKED_PRODUCT_HANDLE,
+  unlinkedColorProduct,
 } from "./data";
 import { connectHelper, forEachLimit, type HelperError, MARKER, run, StoreRefused } from "./helper";
 import {
@@ -39,6 +48,7 @@ import {
   createPriceList,
   enableLanguage,
   enableStandardMetaobject,
+  ensureMetaobjectDefinition,
   markedArticles,
   markedBlogs,
   markedCollections,
@@ -50,6 +60,7 @@ import {
   publish,
   publishLanguage,
   setFixedPrices,
+  setMetafields,
   setProduct,
   shopLanguages,
   taggedOrders,
@@ -248,23 +259,97 @@ const populateOrders = async (admin: ShopifyAdmin): Promise<Result<number, Helpe
   return Result.ok(missing.length);
 };
 
-const populateDefinitions = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
-  const existing = await definedMetafields(admin, METAFIELD_NAMESPACE);
-  if (existing.isErr()) {
-    return existing;
+// the fabric type and its entries, brought back to the plan on every run, then the definitions that reference it
+const populateDefinitions = async (
+  admin: ShopifyAdmin,
+): Promise<Result<{ readonly created: number; readonly fabrics: ReadonlyArray<string> }, HelperError>> => {
+  const fabricType = await ensureMetaobjectDefinition(admin, fabricDefinition());
+  if (fabricType.isErr()) {
+    return fabricType;
   }
-  const keys = new Set(existing.value.map((d) => d.key));
-  const missing = metafieldDefinitions().filter((d) => !keys.has(d.key));
+  const fabricGids: Array<string> = [];
+  for (const fabric of fabrics()) {
+    const entry = await upsertMetaobject(admin, FABRIC_TYPE, fabric.handle, fabric.fields);
+    if (entry.isErr()) {
+      return entry;
+    }
+    fabricGids.push(entry.value.id);
+  }
+  const owners = ["PRODUCT", "PRODUCTVARIANT"] as const;
+  const existing = await Promise.all(owners.map((owner) => definedMetafields(admin, METAFIELD_NAMESPACE, owner)));
+  // a product and a variant definition may share a key
+  const defined = new Set<string>();
+  for (const [i, listed] of existing.entries()) {
+    if (listed.isErr()) {
+      return listed;
+    }
+    for (const definition of listed.value) {
+      defined.add(`${owners[i]} ${definition.key}`);
+    }
+  }
+  const missing = metafieldDefinitions().filter((d) => !defined.has(`${d.ownerType} ${d.key}`));
   if (missing.length > 0) {
     console.log(`metafield definitions: creating ${missing.length}`);
   }
-  for (const definition of missing) {
-    const made = await createMetafieldDefinition(admin, definition);
+  for (const { metaobjectType, ...definition } of missing) {
+    const validations =
+      metaobjectType === undefined ? [] : [{ name: "metaobject_definition_id", value: fabricType.value }];
+    const made = await createMetafieldDefinition(admin, { ...definition, validations });
     if (made.isErr()) {
       return made;
     }
   }
-  return Result.ok(missing.length);
+  return Result.ok({ created: missing.length, fabrics: fabricGids });
+};
+
+// the fabric and finish values, set again on every run
+const populateMetafieldValues = async (
+  admin: ShopifyAdmin,
+  fabricGids: ReadonlyArray<string>,
+): Promise<Result<number, HelperError>> => {
+  const marked = await taggedProducts(admin, MARKER);
+  if (marked.isErr()) {
+    return marked;
+  }
+  const handles = marked.value.flatMap((p) => {
+    const index = productIndex(p.handle);
+    return index !== null && fabricFields(index) ? [p.handle] : [];
+  });
+  const products = await productsByHandle(admin, handles);
+  if (products.isErr()) {
+    return products;
+  }
+  const values = products.value.flatMap((product) => {
+    const index = productIndex(product.handle) ?? 0;
+    const variant = product.variants.nodes[0];
+    const fabric = fabricGids[index % fabricGids.length];
+    return [
+      ...(fabric === undefined
+        ? []
+        : [
+            {
+              ownerId: product.id,
+              namespace: METAFIELD_NAMESPACE,
+              key: "fabric",
+              type: "list.metaobject_reference",
+              value: JSON.stringify([fabric]),
+            },
+          ]),
+      ...(variant === undefined
+        ? []
+        : [
+            {
+              ownerId: variant.id,
+              namespace: METAFIELD_NAMESPACE,
+              key: "finish",
+              type: "single_line_text_field",
+              value: FINISHES[index % FINISHES.length] ?? FINISHES[0],
+            },
+          ]),
+    ];
+  });
+  console.log(`metafield values: setting fabric and finish on ${products.value.length} products`);
+  return (await setMetafields(admin, values)).map(() => products.value.length);
 };
 
 // the swatch entries, brought back to the plan on every run, and the product linked to them
@@ -281,20 +366,37 @@ const populateLinked = async (admin: ShopifyAdmin, publicationId: string): Promi
     }
     gids.push(entry.value.id);
   }
-  const existing = await productsByHandle(admin, [LINKED_PRODUCT_HANDLE]);
+  const [red = "", navy = ""] = gids;
+  const planned = [
+    { handle: LINKED_PRODUCT_HANDLE, input: linkedColorProduct(gids) },
+    { handle: PARTIAL_PRODUCT_HANDLE, input: partialColorProduct(red, navy) },
+    { handle: UNLINKED_PRODUCT_HANDLE, input: unlinkedColorProduct(red, navy) },
+  ];
+  const existing = await productsByHandle(
+    admin,
+    planned.map((p) => p.handle),
+  );
   if (existing.isErr()) {
     return existing;
   }
-  const found = existing.value[0];
-  if (found === undefined) {
-    console.log("linked color product: creating 1");
+  let created = 0;
+  for (const { handle, input } of planned) {
+    const found = existing.value.find((p) => p.handle === handle);
+    if (found === undefined) {
+      console.log(`colour product: creating ${handle}`);
+      created += 1;
+    }
+    const made = found === undefined ? await setProduct(admin, input) : Result.ok({ gid: found.id });
+    if (made.isErr()) {
+      return made;
+    }
+    // again on every run, in case a run stopped between creating and publishing
+    const published = await publish(admin, publicationId, made.value.gid);
+    if (published.isErr()) {
+      return published;
+    }
   }
-  const made = found === undefined ? await setProduct(admin, linkedColorProduct(gids)) : Result.ok({ gid: found.id });
-  if (made.isErr()) {
-    return made;
-  }
-  // again on every run, in case a run stopped between creating and publishing
-  return (await publish(admin, publicationId, made.value.gid)).map(() => (found === undefined ? 1 : 0));
+  return Result.ok(created);
 };
 
 const populateMarket = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
@@ -454,6 +556,10 @@ run(async () => {
   if (definitions.isErr()) {
     return definitions;
   }
+  const values = await populateMetafieldValues(admin, definitions.value.fabrics);
+  if (values.isErr()) {
+    return values;
+  }
   const linked = await populateLinked(admin, publicationId.value);
   if (linked.isErr()) {
     return linked;
@@ -475,7 +581,7 @@ run(async () => {
     return orders;
   }
   console.log(
-    `\ncreated ${products.value + linked.value} products, ${collections.value + ranked.value} collections, ${definitions.value} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
+    `\ncreated ${products.value + linked.value} products, ${collections.value + ranked.value} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
   );
   return (await countStore(admin)).map(printCounts);
 });

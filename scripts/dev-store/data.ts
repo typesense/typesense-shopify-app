@@ -111,12 +111,49 @@ const combinations = (options: ReadonlyArray<OptionPlan>): Array<Array<OptionVal
 // every fifth product carries these, the definitions let search & discovery filter on them
 export const METAFIELD_NAMESPACE = "ts_populate";
 
-export const metafieldDefinitions = () =>
+// a metaobject type of the merchant's own. search & discovery shows its colour field as the value's swatch
+export const FABRIC_TYPE = "ts_populate_fabric";
+
+export interface PlannedDefinition {
+  readonly namespace: string;
+  readonly key: string;
+  readonly name: string;
+  readonly type: string;
+  readonly ownerType: "PRODUCT" | "PRODUCTVARIANT";
+  // the type a reference's validation names, by its definition's id once that exists
+  readonly metaobjectType?: string;
+}
+
+export const metafieldDefinitions = (): Array<PlannedDefinition> =>
   [
-    { key: "care", name: "Care", type: "single_line_text_field" },
-    { key: "weight_grams", name: "Weight in grams", type: "number_integer" },
-    { key: "featured", name: "Featured", type: "boolean" },
-  ].map((definition) => ({ ...definition, namespace: METAFIELD_NAMESPACE, ownerType: "PRODUCT" }));
+    { key: "care", name: "Care", type: "single_line_text_field", ownerType: "PRODUCT" as const },
+    { key: "weight_grams", name: "Weight in grams", type: "number_integer", ownerType: "PRODUCT" as const },
+    { key: "featured", name: "Featured", type: "boolean", ownerType: "PRODUCT" as const },
+    {
+      key: "fabric",
+      name: "Fabric",
+      type: "list.metaobject_reference",
+      ownerType: "PRODUCT" as const,
+      metaobjectType: FABRIC_TYPE,
+    },
+    { key: "finish", name: "Finish", type: "single_line_text_field", ownerType: "PRODUCTVARIANT" as const },
+  ].map((definition) => ({ ...definition, namespace: METAFIELD_NAMESPACE }));
+
+export const fabricDefinition = () => ({
+  type: FABRIC_TYPE,
+  name: "Fabric (test)",
+  displayNameKey: "name",
+  access: { storefront: "PUBLIC_READ" },
+  fieldDefinitions: [
+    { key: "name", name: "Name", type: "single_line_text_field" },
+    { key: "swatch", name: "Swatch", type: "color" },
+  ],
+});
+
+// the products that carry care and weight get a fabric too, and their first variant a finish
+export const fabricFields = (index: number): boolean => index % 5 === 0;
+
+export const FINISHES = ["Matte", "Gloss"] as const;
 
 export interface PlannedProduct {
   readonly handle: string;
@@ -341,6 +378,20 @@ export const swatches = (): Array<PlannedSwatch> =>
     ],
   }));
 
+// fabric entries with a swatch, which products reference through ts_populate.fabric
+export const fabrics = (): Array<PlannedSwatch> =>
+  [
+    { label: "Linen", color: "#c8b99a" },
+    { label: "Wool", color: "#5a4a3a" },
+    { label: "Canvas", color: "#b5a27a" },
+  ].map(({ label, color }) => ({
+    handle: `${HANDLE_PREFIX}fabric-${slug(label)}`,
+    fields: [
+      { key: "name", value: label },
+      { key: "swatch", value: color },
+    ],
+  }));
+
 export const LINKED_PRODUCT_HANDLE = `${HANDLE_PREFIX}linked-color-tee`;
 const T_SHIRTS = "gid://shopify/TaxonomyCategory/aa-1-13-8";
 
@@ -373,6 +424,82 @@ export const linkedColorProduct = (swatchGids: ReadonlyArray<string>): Record<st
     ),
   };
 };
+
+// search & discovery filters a category metafield per variant. with a linked option a variant has its own value's
+// colour, red only on S and navy only on M, and navy is sold out
+export const PARTIAL_PRODUCT_HANDLE = `${HANDLE_PREFIX}partial-color-tee`;
+
+export const partialColorProduct = (red: string, navy: string): Record<string, unknown> => ({
+  title: "Partial Colour Tee",
+  handle: PARTIAL_PRODUCT_HANDLE,
+  vendor: at(VENDORS, 0),
+  productType: "T-Shirt",
+  status: "ACTIVE",
+  category: T_SHIRTS,
+  tags: [MARKER],
+  descriptionHtml: "<p>A t-shirt with only two of its colour and size pairs.</p>",
+  productOptions: [
+    { name: "Color", linkedMetafield: { namespace: "shopify", key: "color-pattern", values: [red, navy] } },
+    { name: "Size", values: [{ name: "S" }, { name: "M" }] },
+  ],
+  variants: [
+    {
+      optionValues: [
+        { optionName: "Color", linkedMetafieldValue: red },
+        { optionName: "Size", name: "S" },
+      ],
+      price: "20.00",
+      inventoryPolicy: "CONTINUE",
+      inventoryItem: { sku: "TSP-PARTIAL-1", tracked: false },
+    },
+    {
+      optionValues: [
+        { optionName: "Color", linkedMetafieldValue: navy },
+        { optionName: "Size", name: "M" },
+      ],
+      price: "20.00",
+      inventoryPolicy: "DENY",
+      inventoryItem: { sku: "TSP-PARTIAL-2", tracked: true },
+    },
+  ],
+});
+
+// without a linked option every variant has the product's whole list, and the sold out M is navy and red too
+export const UNLINKED_PRODUCT_HANDLE = `${HANDLE_PREFIX}unlinked-color-tee`;
+
+export const unlinkedColorProduct = (red: string, navy: string): Record<string, unknown> => ({
+  title: "Unlinked Colour Tee",
+  handle: UNLINKED_PRODUCT_HANDLE,
+  vendor: at(VENDORS, 0),
+  productType: "T-Shirt",
+  status: "ACTIVE",
+  category: T_SHIRTS,
+  tags: [MARKER],
+  descriptionHtml: "<p>A t-shirt whose colours are set on the product, not on an option.</p>",
+  metafields: [
+    {
+      namespace: "shopify",
+      key: "color-pattern",
+      type: "list.metaobject_reference",
+      value: JSON.stringify([red, navy]),
+    },
+  ],
+  productOptions: [{ name: "Size", values: [{ name: "S" }, { name: "M" }] }],
+  variants: [
+    {
+      optionValues: [{ optionName: "Size", name: "S" }],
+      price: "20.00",
+      inventoryPolicy: "CONTINUE",
+      inventoryItem: { sku: "TSP-UNLINKED-1", tracked: false },
+    },
+    {
+      optionValues: [{ optionName: "Size", name: "M" }],
+      price: "20.00",
+      inventoryPolicy: "DENY",
+      inventoryItem: { sku: "TSP-UNLINKED-2", tracked: true },
+    },
+  ],
+});
 
 // a market in its own currency with rounding on: the ranked products get fixed prices, the rest are converted
 export const MARKET = {

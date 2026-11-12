@@ -70,7 +70,32 @@ const shop = {
   collectionQueries: [] as Array<unknown>,
   // the storefront api's best-selling order, null answers with no data
   bestSelling: [] as Array<string> | null,
+  // metafield definitions as the admin api lists them for each owner type
+  definitions: [] as Array<Record<string, unknown> & { readonly ownerType: string }>,
+  // metaobjects by gid
+  metaobjects: new Map<string, unknown>(),
+  // the metaobjects an updated_at query lists, by type
+  changedMetaobjects: new Map<string, ReadonlyArray<string>>(),
+  metaobjectQueries: [] as Array<Record<string, unknown>>,
+  // what references each metaobject, by gid
+  referencers: new Map<string, ReadonlyArray<unknown>>(),
+  // products an updated_at query leaves out
+  unchangedProducts: new Set<string>(),
 };
+
+const definitionNode = (ownerType: string, key: string, type: string) => ({
+  ownerType,
+  namespace: "custom",
+  key,
+  name: key,
+  type: { name: type },
+  validations: type.endsWith("metaobject_reference")
+    ? [{ name: "metaobject_definition_id", value: "gid://shopify/MetaobjectDefinition/5" }]
+    : [],
+});
+
+const gids = (variables: Record<string, unknown>): ReadonlyArray<string> =>
+  Array.isArray(variables.ids) ? variables.ids.map(String) : [];
 
 const unset = () => undefined;
 
@@ -123,6 +148,34 @@ const responses: FakeResponses = {
     await hold;
     return answer;
   },
+  typesenseMetafieldDefinitions: (variables: Record<string, unknown>) => ({
+    metafieldDefinitions: {
+      pageInfo: page,
+      nodes: shop.definitions
+        .filter((d) => d.ownerType === variables.ownerType)
+        .map(({ ownerType: _, ...node }) => node),
+    },
+  }),
+  typesenseMetaobjectDefinitionTypes: (variables: Record<string, unknown>) => ({
+    nodes: gids(variables).map((id) => ({ id, type: "fabric" })),
+  }),
+  typesenseMetaobjects: (variables: Record<string, unknown>) => ({
+    nodes: gids(variables).map((id) => shop.metaobjects.get(id) ?? null),
+  }),
+  typesenseTaxonomyValues: (variables: Record<string, unknown>) => ({ nodes: gids(variables).map(() => null) }),
+  typesenseMetaobjectIds: (variables: Record<string, unknown>) => {
+    shop.metaobjectQueries.push({ type: variables.type, query: variables.query });
+    const ids = shop.changedMetaobjects.get(String(variables.type)) ?? [];
+    return { metaobjects: { pageInfo: page, nodes: ids.map((id) => ({ id })) } };
+  },
+  typesenseMetaobjectReferencers: (variables: Record<string, unknown>) => ({
+    metaobject: {
+      referencedBy: {
+        pageInfo: page,
+        nodes: (shop.referencers.get(String(variables.id)) ?? []).map((referencer) => ({ referencer })),
+      },
+    },
+  }),
   typesenseCollectionsRefetch: nodesFrom(shop.collections),
   typesenseArticlesRefetch: nodesFrom(shop.articles),
   typesensePagesRefetch: nodesFrom(shop.pages),
@@ -162,7 +215,9 @@ const responses: FakeResponses = {
     return {
       products: {
         pageInfo: page,
-        nodes: [...shop.products.keys()].map((id) => ({ id: `gid://shopify/Product/${id}` })),
+        nodes: [...shop.products.keys()]
+          .filter((id) => !shop.unchangedProducts.has(id))
+          .map((id) => ({ id: `gid://shopify/Product/${id}` })),
       },
     };
   },
@@ -349,7 +404,9 @@ beforeAll(async () => {
   cluster = createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(ts.apiKey) });
   for (const resource of SYNC_RESOURCES) {
     const physical = `${NS}_${resource}__1`;
-    await cluster.client.collections().create(schemaFor(resource, physical, defaultIndexSettings, "en"));
+    await cluster.client
+      .collections()
+      .create(schemaFor(resource, physical, defaultIndexSettings, { primaryLocale: "en", metafields: [] }));
     await cluster.client.aliases().upsert(`${NS}_${resource}`, { collection_name: physical });
   }
 });
@@ -378,6 +435,12 @@ beforeEach(async () => {
   shop.productQueries = [];
   shop.collectionQueries = [];
   shop.bestSelling = [];
+  shop.definitions = [];
+  shop.metaobjects.clear();
+  shop.changedMetaobjects.clear();
+  shop.metaobjectQueries = [];
+  shop.referencers.clear();
+  shop.unchangedProducts.clear();
   files.set("product-ids", "");
   for (const collection of [PRODUCTS, COLLECTIONS, ARTICLES, PAGES]) {
     await cluster.client.collections(collection).documents().delete({ filter_by: "updated_at:>=0" });
@@ -389,6 +452,26 @@ beforeEach(async () => {
     }
   }
 });
+
+// a products collection built from the definitions given, in a namespace of its own
+const builtWith = async (ns: string, definitions: ReadonlyArray<ReturnType<typeof definitionNode>>) => {
+  const physical = `${ns}_products__1`;
+  const metafields = definitions.map(({ ownerType, namespace, key, name, type }) => ({
+    ownerType: ownerType === "PRODUCT" ? ("PRODUCT" as const) : ("PRODUCTVARIANT" as const),
+    namespace,
+    key,
+    name,
+    type: type.name,
+    metaobjectType: null,
+  }));
+  await cluster.client
+    .collections()
+    .create(schemaFor("products", physical, defaultIndexSettings, { primaryLocale: "en", metafields }));
+  await cluster.client.aliases().upsert(`${ns}_products`, { collection_name: physical });
+  return `${ns}_products`;
+};
+
+const swatch = (value: string) => [{ key: "swatch", type: "color", value, reference: null }];
 
 describe("product refetch", () => {
   it("replaces the variants, drops the ones that are gone and places the product in its manual collection", async () => {
@@ -406,6 +489,31 @@ describe("product refetch", () => {
       collection_ids: ["501", "502"],
       collection_positions: { "501": 2 },
     });
+  });
+
+  it("writes the values of the metafield definitions shopify lists when the refetch starts", async () => {
+    shop.definitions = [
+      definitionNode("PRODUCT", "material", "single_line_text_field"),
+      definitionNode("PRODUCTVARIANT", "finish", "single_line_text_field"),
+    ];
+    const base = productNode("1001");
+    // each definition is selected through an alias named for its place in the sorted list
+    shop.products.set("1001", {
+      ...base,
+      mf0: { value: "Cotton" },
+      variants: {
+        ...base.variants,
+        nodes: base.variants.nodes.map((v, i) => ({ ...v, mf0: i === 0 ? { value: "Matte" } : null })),
+      },
+    });
+    expect((await services().refetch.products(["1001"])).unwrap()).toMatchObject({ written: 4, failed: 0 });
+    const product = { m: { custom: { material: ["Cotton"] } } };
+    expect((await docsIn(PRODUCTS)).map((d) => [d.id, d.p, d.v])).toEqual([
+      ["10011", product, { m: { custom: { finish: ["Matte"] } } }],
+      ["10012", product, undefined],
+      ["10013", product, undefined],
+      ["10014", product, undefined],
+    ]);
   });
 
   it("leaves a newer stored document alone", async () => {
@@ -513,6 +621,83 @@ describe("product refetch", () => {
     expect((await older).unwrap()).toMatchObject({ written: 1 });
     expect((await newer).unwrap()).toMatchObject({ written: 4 });
     expect((await docsIn(PRODUCTS)).map((d) => d.id)).toEqual(["10011", "10012", "10013", "10014"]);
+  });
+
+  it("filters integer, decimal and boolean metafields by their typed values, a whole decimal included", async () => {
+    const definitions = [
+      definitionNode("PRODUCT", "organic", "boolean"),
+      definitionNode("PRODUCT", "weight", "number_integer"),
+      definitionNode("PRODUCT", "width", "number_decimal"),
+    ];
+    shop.definitions = definitions;
+    const alias = await builtWith("s3numbers", definitions);
+    shop.products.set("1001", {
+      ...productNode("1001"),
+      mf0: { value: "true" },
+      mf1: { value: "450" },
+      mf2: { value: "10.0" },
+    });
+    shop.products.set("1002", {
+      ...productNode("1002"),
+      mf0: { value: "false" },
+      mf1: { value: "120" },
+      mf2: { value: "10.5" },
+    });
+    const report = (await services({ namespace: "s3numbers" }).refetch.products(["1001", "1002"])).unwrap();
+    expect(report).toMatchObject({ written: 8, failed: 0 });
+    const where = async (filterBy: string) => {
+      const found = await cluster.client
+        .collections<{ product_id: string }>(alias)
+        .documents()
+        .search({ q: "*", filter_by: filterBy, group_by: "product_id" });
+      return (found.grouped_hits ?? []).map((g) => g.group_key.join()).toSorted();
+    };
+    expect(await where("p.m.custom.width:=10")).toEqual(["1001"]);
+    expect(await where("p.m.custom.width:>10")).toEqual(["1002"]);
+    expect(await where("p.m.custom.weight:>=400")).toEqual(["1001"]);
+    expect(await where("p.m.custom.organic:false")).toEqual(["1002"]);
+  });
+
+  it("facets a metaobject field by id with product counts, and returns each value's name and swatch", async () => {
+    const linen = "gid://shopify/Metaobject/21";
+    const wool = "gid://shopify/Metaobject/22";
+    const fabric = definitionNode("PRODUCT", "fabric", "list.metaobject_reference");
+    shop.definitions = [fabric];
+    const alias = await builtWith("s3facets", [fabric]);
+    shop.metaobjects.set(linen, { id: linen, type: "fabric", displayName: "Linen", fields: swatch("#c8b99a") });
+    shop.metaobjects.set(wool, { id: wool, type: "fabric", displayName: "Wool", fields: [] });
+    shop.products.set("1001", { ...productNode("1001"), mf0: { value: JSON.stringify([linen, wool]) } });
+    shop.products.set("1002", { ...productNode("1002"), mf0: { value: JSON.stringify([linen]) } });
+    (await services({ namespace: "s3facets" }).refetch.products(["1001", "1002"])).unwrap();
+
+    const field = "p.m.custom.fabric.id";
+    const found = await cluster.client.collections(alias).documents().search({
+      q: "*",
+      group_by: "product_id",
+      facet_by: field,
+      facet_return_parent: field,
+    });
+    expect(found.facet_counts?.[0]?.counts.map((c) => [c.value, c.count, c.parent]).toSorted()).toEqual([
+      [linen, 2, { id: linen, name: "Linen", color: "#c8b99a" }],
+      [wool, 1, { id: wool, name: "Wool" }],
+    ]);
+    const woollen = await cluster.client
+      .collections<{ product_id: string }>(alias)
+      .documents()
+      .search({ q: "*", filter_by: `${field}:=[\`${wool}\`]`, group_by: "product_id" });
+    expect(woollen.grouped_hits?.map((g) => g.group_key)).toEqual([["1001"]]);
+  });
+
+  it("fails a document whose value no longer fits its indexed field's type, rather than dropping the value", async () => {
+    const alias = await builtWith("s3typed", [definitionNode("PRODUCT", "weight", "number_integer")]);
+    // the definition became text since the build, and the rebuild has not swapped yet
+    shop.definitions = [definitionNode("PRODUCT", "weight", "single_line_text_field")];
+    shop.products.set("1001", { ...productNode("1001"), mf0: { value: "heavy" } });
+
+    const report = (await services({ namespace: "s3typed" }).refetch.products(["1001"])).unwrap();
+    expect(report).toMatchObject({ written: 0, failed: 4 });
+    expect(report.failures[0]).toMatch(/p\.m\.custom\.weight/);
+    expect(await docsIn(alias)).toEqual([]);
   });
 
   // json carries a whole number as an integer, which an auto field would have typed int64
@@ -770,6 +955,31 @@ describe("reconcile", () => {
     const lastStartedAt = Date.parse(bookmark?.lastStartedAt ?? "");
     const second = (await app.reconcile.run("products", null, "updated_at")).unwrap();
     expect(Date.parse(second?.since ?? "")).toBe(Math.floor((lastStartedAt - 60_000) / 1000) * 1000);
+  });
+
+  // a rename or a new swatch moves only the metaobject, shopify sends no product webhook for it
+  it("refetches the products and variants that reference a metaobject updated since the given time", async () => {
+    const linen = "gid://shopify/Metaobject/21";
+    shop.definitions = [definitionNode("PRODUCT", "fabric", "list.metaobject_reference")];
+    shop.metaobjects.set(linen, { id: linen, type: "fabric", displayName: "Linen renamed", fields: [] });
+    shop.changedMetaobjects.set("fabric", [linen]);
+    shop.referencers.set(linen, [
+      { __typename: "Product", id: "gid://shopify/Product/1001" },
+      { __typename: "ProductVariant", product: { id: "gid://shopify/Product/2001" } },
+      { __typename: "Collection" },
+    ]);
+    shop.products.set("1001", { ...productNode("1001"), mf0: { value: JSON.stringify([linen]) } });
+    shop.products.set("2001", { ...productNode("2001"), mf0: null });
+    shop.unchangedProducts.add("1001");
+    shop.unchangedProducts.add("2001");
+
+    const report = (await services().reconcile.run("products", "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+    expect(report).toMatchObject({ written: 8, failed: 0 });
+    expect(shop.metaobjectQueries).toEqual([{ type: "fabric", query: "updated_at:>='2026-09-01T00:00:00Z'" }]);
+    const fabrics = new Map((await docsIn(PRODUCTS)).map((d) => [d.id, d.p]));
+    expect(fabrics.get("10011")).toEqual({ m: { custom: { fabric: [{ id: linen, name: "Linen renamed" }] } } });
+    expect(fabrics.get("20011")).toBeUndefined();
+    expect(fabrics.has("20011")).toBe(true);
   });
 
   it("asks shopify for collections updated since the given time", async () => {

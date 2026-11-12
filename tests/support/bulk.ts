@@ -76,7 +76,7 @@ export const productLine = (id: number, padding = 0) => ({
   updatedAt: iso,
   onlineStorePublished: true,
   seoHidden: null,
-  options: [{ name: "Size", position: 1, values: ["S", "M", "L"] }],
+  options: [{ name: "Size", position: 1, values: ["S", "M", "L"], linkedMetafield: null }],
   category: { fullName: "Sporting Goods > Winter Sports" },
   featuredMedia: null,
 });
@@ -95,7 +95,7 @@ export const variantLine = (productId: number, index: number) => ({
   updatedAt: iso,
   inventoryQuantity: 5,
   inventoryPolicy: "DENY",
-  selectedOptions: [{ name: "Size", value: `Size ${index}` }],
+  selectedOptions: [{ name: "Size", value: `Size ${index}`, optionValue: { linkedMetafieldValue: null } }],
   inventoryItem: {
     id: `gid://shopify/InventoryItem/${productId * 100 + index}`,
     tracked: true,

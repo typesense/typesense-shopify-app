@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createCatalog, PUBLISHED, updatedSince } from "@server/shopify/catalog";
 import { fakeShopifyAdmin, type FakeResponses } from "@server/shopify/fakeAdmin";
-import { normalizeProduct, rawFromRefetch, RefetchProduct } from "@server/shopify/normalize";
+import { metafieldSelection, normalizeProduct, rawFromRefetch, RefetchProduct } from "@server/shopify/normalize";
+
+const NO_METAFIELDS = metafieldSelection([]);
 
 const PUBLICATION = "gid://shopify/Publication/7";
 
@@ -97,6 +99,21 @@ const owners = (productIds: ReadonlyArray<number>, endCursor: string | null = nu
 
 const inventoryItem = (id: number) => `gid://shopify/InventoryItem/${id}`;
 
+const definitionNode = (
+  key: string,
+  type: string,
+  validations: ReadonlyArray<{ name: string; value: string }> = [],
+) => ({ namespace: "custom", key, name: key, type: { name: type }, validations });
+
+const metaobjectField = (key: string, type: string, value: string | null, reference: unknown = null) => ({
+  key,
+  type,
+  value,
+  reference,
+});
+
+const taxonomy = (id: number) => `gid://shopify/TaxonomyValue/${id}`;
+
 describe("catalog", () => {
   it("finds the online store publication on a later page and stops there", async () => {
     const { catalog, calls } = setup({
@@ -125,7 +142,7 @@ describe("catalog", () => {
       ["gid://shopify/Product/1002", fixture("single-default-variant")],
     ]);
     const { catalog, calls } = setup({ typesenseProductsRefetch: nodesFor(known) }, 2);
-    const result = await catalog.refetchProducts(PUBLICATION, ["1001", "9", "1002"]);
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001", "9", "1002"], NO_METAFIELDS);
     expect(result.isOk()).toBe(true);
     if (!result.isOk()) return;
     expect(result.value.map((r) => [r.id, r.input?.id ?? null])).toEqual([
@@ -156,8 +173,10 @@ describe("catalog", () => {
         c1: { product: { collections: page(full.collections.nodes.slice(1)) } },
       }),
     });
-    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
-    expect(result.isOk() && result.value[0]?.input).toEqual(normalizeProduct(rawFromRefetch(full)));
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"], NO_METAFIELDS);
+    expect(result.isOk() && result.value[0]?.input).toEqual(
+      normalizeProduct(rawFromRefetch(full, NO_METAFIELDS).unwrap()),
+    );
     expect(calls("typesenseProductVariantsPage").map((c) => c.variables)).toEqual([
       { id: full.id, after: "v1" },
       { id: full.id, after: "v2" },
@@ -171,7 +190,7 @@ describe("catalog", () => {
       typesenseProductVariantsPage: { product: null },
       typesenseProductCollectionsPage: { product: null },
     });
-    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"], NO_METAFIELDS);
     expect(result.isOk() && result.value).toEqual([{ id: "1001", input: null }]);
     expect(calls("typesenseProductCollectionsPage")).toHaveLength(0);
   });
@@ -182,15 +201,138 @@ describe("catalog", () => {
       typesenseProductsRefetch: { nodes: [{ ...full, collections: page(full.collections.nodes.slice(0, 1), "c1") }] },
       typesenseProductCollectionsPage: { product: null },
     });
-    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"], NO_METAFIELDS);
     expect(result.isOk() && result.value).toEqual([{ id: "1001", input: null }]);
   });
 
   it("names the product whose node does not decode", async () => {
     const { catalog } = setup({ typesenseProductsRefetch: { nodes: [{ id: "gid://shopify/Product/1001" }] } });
-    const result = await catalog.refetchProducts(PUBLICATION, ["1001"]);
+    const result = await catalog.refetchProducts(PUBLICATION, ["1001"], NO_METAFIELDS);
     expect(result.isErr() && result.error._tag).toBe("DecodeFailed");
     expect(result.isErr() && result.error.message).toContain("product 1001");
+  });
+
+  it("lists product and variant metafield definitions across pages, with the metaobject type each reference names", async () => {
+    const fabricDefinition = "gid://shopify/MetaobjectDefinition/5";
+    const pages: Record<string, Record<string, unknown>> = {
+      PRODUCT: {
+        start: { metafieldDefinitions: page([definitionNode("care", "single_line_text_field")], "p2") },
+        p2: {
+          metafieldDefinitions: page([
+            definitionNode("fabric", "list.metaobject_reference", [
+              { name: "metaobject_definition_id", value: fabricDefinition },
+            ]),
+          ]),
+        },
+      },
+      PRODUCTVARIANT: { start: { metafieldDefinitions: page([definitionNode("finish", "single_line_text_field")]) } },
+    };
+    const { catalog, calls } = setup({
+      typesenseMetafieldDefinitions: (variables: Record<string, unknown>) =>
+        byCursor(pages[String(variables.ownerType)] ?? {})(variables),
+      typesenseMetaobjectDefinitionTypes: nodesFor(
+        new Map([[fabricDefinition, { id: fabricDefinition, type: "fabric" }]]),
+      ),
+    });
+    const result = await catalog.metafieldDefinitions();
+    const base = { namespace: "custom", metaobjectType: null };
+    expect(result.isOk() && result.value).toEqual([
+      { ...base, ownerType: "PRODUCT", key: "care", name: "care", type: "single_line_text_field" },
+      {
+        ...base,
+        ownerType: "PRODUCT",
+        key: "fabric",
+        name: "fabric",
+        type: "list.metaobject_reference",
+        metaobjectType: "fabric",
+      },
+      { ...base, ownerType: "PRODUCTVARIANT", key: "finish", name: "finish", type: "single_line_text_field" },
+    ]);
+    expect(calls("typesenseMetaobjectDefinitionTypes").map((c) => c.variables)).toEqual([{ ids: [fabricDefinition] }]);
+  });
+
+  it("resolves metaobjects with their swatch and taxonomy values, leaving out a deleted one", async () => {
+    const metaobjects = new Map<string, unknown>([
+      [
+        "gid://shopify/Metaobject/21",
+        {
+          id: "gid://shopify/Metaobject/21",
+          type: "fabric",
+          displayName: "Linen",
+          fields: [
+            metaobjectField("name", "single_line_text_field", "Linen"),
+            metaobjectField("swatch", "color", "#c8b99a"),
+            metaobjectField("photo", "file_reference", "gid://shopify/MediaImage/1", {
+              image: { url: "https://cdn.example.com/linen.png" },
+            }),
+          ],
+        },
+      ],
+      [
+        "gid://shopify/Metaobject/31",
+        {
+          id: "gid://shopify/Metaobject/31",
+          type: "shopify--color-pattern",
+          displayName: "Sage",
+          fields: [
+            metaobjectField("color", "color", "#9caf88"),
+            metaobjectField("image", "file_reference", null),
+            metaobjectField(
+              "color_taxonomy_reference",
+              "list.product_taxonomy_value_reference",
+              JSON.stringify([taxonomy(9)]),
+            ),
+            metaobjectField("pattern_taxonomy_reference", "product_taxonomy_value_reference", taxonomy(2874)),
+          ],
+        },
+      ],
+      [
+        "gid://shopify/Metaobject/41",
+        {
+          id: "gid://shopify/Metaobject/41",
+          type: "shopify--fabric",
+          displayName: "Organic cotton",
+          fields: [metaobjectField("taxonomy_reference", "product_taxonomy_value_reference", taxonomy(500))],
+        },
+      ],
+    ]);
+    const names = new Map<string, unknown>([
+      [taxonomy(9), { id: taxonomy(9), name: "Green" }],
+      [taxonomy(500), { id: taxonomy(500), name: "Cotton" }],
+    ]);
+    const { catalog } = setup({
+      typesenseMetaobjects: nodesFor(metaobjects),
+      typesenseTaxonomyValues: nodesFor(names),
+    });
+    const result = await catalog.metaobjects([
+      "gid://shopify/Metaobject/21",
+      "gid://shopify/Metaobject/99",
+      "gid://shopify/Metaobject/31",
+      "gid://shopify/Metaobject/41",
+    ]);
+    expect(result.isOk() && result.value).toEqual([
+      {
+        id: "gid://shopify/Metaobject/21",
+        name: "Linen",
+        color: "#c8b99a",
+        image: "https://cdn.example.com/linen.png",
+        taxonomyValues: [],
+      },
+      {
+        id: "gid://shopify/Metaobject/31",
+        name: "Sage",
+        color: "#9caf88",
+        image: null,
+        taxonomyValues: [{ id: taxonomy(9), name: "Green" }],
+      },
+      {
+        id: "gid://shopify/Metaobject/41",
+        name: "Organic cotton",
+        color: null,
+        image: null,
+        taxonomyValues: [{ id: taxonomy(500), name: "Cotton" }],
+      },
+    ]);
   });
 
   it("refetches collections, a deleted one without input", async () => {

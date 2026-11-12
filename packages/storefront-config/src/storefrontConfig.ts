@@ -50,11 +50,21 @@ export interface SortOrder {
   readonly direction: "asc" | "desc";
 }
 
+// a search & discovery filter the index serves. metaobject and taxonomy filters match the id their values carry
+export interface MetafieldFilter {
+  readonly field: string;
+  readonly kind: MetafieldKind;
+  // the definition's name
+  readonly label: string;
+}
+
 // the app-data metafields in the storefront namespace
 export interface StorefrontMetafields {
   readonly config: StorefrontConfig;
   readonly facets: ReadonlyArray<Facet>;
   readonly sort_orders: ReadonlyArray<SortOrder>;
+  // keyed by the filter's param_name, as liquid names it
+  readonly metafield_filters?: Readonly<Record<string, MetafieldFilter>>;
 }
 
 // dots would split the key into nested typesense fields
@@ -72,6 +82,9 @@ export type StorefrontProduct = {
   readonly image?: string;
   readonly product_image?: string;
 };
+
+// how a metafield is typed in the index. metaobject and taxonomy values are objects matched by their id
+export type MetafieldKind = "text" | "integer" | "decimal" | "boolean" | "metaobject" | "taxonomy";
 
 // the document fields the storefront filters on. the server's documents extend these
 export type StorefrontFilterFields = {

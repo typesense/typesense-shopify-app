@@ -20,6 +20,8 @@ const Setup = z.object({
   // host:port of the storefront's typesense nodes, and of those among them on plain http
   nodes: z.array(z.string()),
   localNodes: z.array(z.string()),
+  // the index the app writes, which a test reads with the admin key from .env
+  products: z.object({ alias: z.string(), url: z.string() }).nullable(),
 });
 export type Setup = z.infer<typeof Setup>;
 

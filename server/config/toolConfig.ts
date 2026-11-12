@@ -124,7 +124,7 @@ const ReconcileFile = z.strictObject({
     .default(15)
     .meta({
       description:
-        "How often blog posts and pages, which Shopify sends no webhooks for, are read again where they changed and compared with the index, which removes deleted ones. Minutes that divide 60: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60.",
+        "How often what Shopify sends no webhook for is read again: blog posts and pages, compared with the index to remove deleted ones, and products changed since or using an edited metaobject. Minutes that divide 60: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60.",
     }),
 });
 

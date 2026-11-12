@@ -3,6 +3,8 @@ export {
   STOREFRONT_CONFIG_VERSION,
   optionKey,
   type Facet,
+  type MetafieldFilter,
+  type MetafieldKind,
   type SortOrder,
   type StorefrontCollection,
   type StorefrontConfig,

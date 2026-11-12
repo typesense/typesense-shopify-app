@@ -2,9 +2,11 @@ import type { StorefrontFilterFields } from "@typesense-shopify/storefront-confi
 import type { CollectionFieldSchema } from "typesense/lib/Typesense/Collection";
 import type { CollectionCreateSchema } from "typesense/lib/Typesense/Collections";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
+import { type IndexedMetafield, indexedMetafields, type MetafieldDefinition } from "../../domain/metafields";
 
 export interface SchemaContext {
   readonly primaryLocale: string;
+  readonly metafields: ReadonlyArray<MetafieldDefinition>;
 }
 
 // snowball stemmers every typesense 30.x release ships. fa needs a release built after 2026-04-19
@@ -55,7 +57,7 @@ export const localeLanguage = (locale: string): string => {
   return LANGUAGE_ALIASES[language] ?? language;
 };
 
-export const titleField = (ctx: SchemaContext): CollectionFieldSchema => {
+export const titleField = (ctx: Pick<SchemaContext, "primaryLocale">): CollectionFieldSchema => {
   const language = localeLanguage(ctx.primaryLocale);
   return {
     name: "title",
@@ -78,6 +80,34 @@ const field = (
 const optional = { optional: true } as const;
 const facet = { facet: true } as const;
 const stored = { optional: true, index: false } as const;
+// a filter needs no sort index, and typesense gives numbers and booleans one unless told otherwise
+const filterable = { facet: true, optional: true, sort: false } as const;
+
+const SCALAR_TYPES = { integer: "int64", decimal: "float", boolean: "bool" } as const;
+
+// one field per definition, or an id and a name for an object value
+const metafieldFields = (metafield: IndexedMetafield): ReadonlyArray<CollectionFieldSchema> => {
+  if (metafield.kind === "metaobject" || metafield.kind === "taxonomy") {
+    return [
+      field(`${metafield.path}.id`, "string[]", { facet: true, optional: true }),
+      field(`${metafield.path}.name`, "string[]", optional),
+    ];
+  }
+  if (metafield.kind === "text") {
+    return [field(metafield.path, "string[]", { facet: true, optional: true })];
+  }
+  return [field(metafield.path, SCALAR_TYPES[metafield.kind], filterable)];
+};
+
+// what each metafield field is declared as, for comparing with a live collection
+export const metafieldFieldTypes = (
+  definitions: ReadonlyArray<MetafieldDefinition>,
+): ReadonlyMap<string, CollectionFieldSchema["type"]> =>
+  new Map(
+    indexedMetafields(definitions)
+      .flatMap(metafieldFields)
+      .map((f) => [f.name, f.type]),
+  );
 
 const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema> => [
   field("id", "string"),
@@ -123,7 +153,6 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("locations_inventory.*", "int32", optional),
   field("position", "int32"),
   field("template_suffix", "string", stored),
-  field("meta.*", "auto", optional),
   field("created_at", "int64"),
   field("updated_at", "int64"),
   field("published_at", "int64", optional),
@@ -140,6 +169,7 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("clids", "string[]", { facet: true, optional: true }),
   field("_bp.*", "auto", optional),
   field("fbt_ids", "string[]", optional),
+  ...indexedMetafields(ctx.metafields).flatMap(metafieldFields),
 ];
 
 export const productsSchema = (name: string, settings: IndexSettings, ctx: SchemaContext): CollectionCreateSchema => {

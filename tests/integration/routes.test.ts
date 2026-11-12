@@ -90,6 +90,7 @@ const productNode = (id: number) => ({
 
 const responsesFor = (shopifyShopId: string): FakeResponses => ({
   ...shopDetailsResponse(shopifyShopId),
+  typesenseMetafieldDefinitions: { metafieldDefinitions: { pageInfo: page, nodes: [] } },
   typesensePublications: () => ({
     publications: {
       pageInfo: page,
@@ -181,7 +182,9 @@ const setup = async (overrides: Partial<ToolConfig> = {}) => {
   const ns = `s${id}`;
   for (const resource of ["products", "collections"] as const) {
     const physical = `${ns}_${resource}__1`;
-    await cluster.client.collections().create(schemaFor(resource, physical, defaultIndexSettings, "en"));
+    await cluster.client
+      .collections()
+      .create(schemaFor(resource, physical, defaultIndexSettings, { primaryLocale: "en", metafields: [] }));
     await cluster.client.aliases().upsert(`${ns}_${resource}`, { collection_name: physical });
   }
   const { log, entries } = capturedLogger();

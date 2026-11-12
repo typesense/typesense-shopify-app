@@ -8,7 +8,7 @@ embedded = true
 automatically_update_urls_on_dev = true
 
 [access_scopes]
-scopes = "read_products,read_inventory,read_locales,read_publications,read_content,unauthenticated_read_product_listings"
+scopes = "read_products,read_inventory,read_locales,read_publications,read_content,read_metaobjects,read_metaobject_definitions,unauthenticated_read_product_listings"
 
 [auth]
 redirect_urls = ["https://example.com/auth/callback"]
@@ -67,6 +67,18 @@ uri = "/webhooks/variants-out_of_stock"
 [[webhooks.subscriptions]]
 topics = ["bulk_operations/finish"]
 uri = "/webhooks/bulk_operations-finish"
+
+[[webhooks.subscriptions]]
+topics = ["metafield_definitions/create"]
+uri = "/webhooks/metafield_definitions-create"
+
+[[webhooks.subscriptions]]
+topics = ["metafield_definitions/update"]
+uri = "/webhooks/metafield_definitions-update"
+
+[[webhooks.subscriptions]]
+topics = ["metafield_definitions/delete"]
+uri = "/webhooks/metafield_definitions-delete"
 
 [[webhooks.subscriptions]]
 compliance_topics = ["customers/data_request"]

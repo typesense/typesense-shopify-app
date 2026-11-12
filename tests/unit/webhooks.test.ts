@@ -42,6 +42,7 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
   const finished: Array<string> = [];
   const warnings: Array<string> = [];
   const store = memoryStore();
+  let definitionChanges = 0;
   const deleteLog = createDeleteLog();
   const indexer = {
     removeProducts: (ids: ReadonlyArray<string>): Promise<Result<number, IndexerError>> => {
@@ -68,6 +69,9 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
     bulk: { notifyFinished: (gid) => finished.push(gid) },
     deleteLog,
     indexer,
+    definitionsChanged: () => {
+      definitionChanges += 1;
+    },
     queueRefetch: (resource, ids) => queued.push([resource, ids]),
     store,
     log: createLogger({
@@ -84,7 +88,19 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
   const at = (ms: number) => {
     clock = ms;
   };
-  return { receive, at, queued, runs, removed, finished, warnings, store, deleteLog, indexer };
+  return {
+    receive,
+    at,
+    queued,
+    runs,
+    removed,
+    finished,
+    warnings,
+    store,
+    deleteLog,
+    indexer,
+    definitionChanges: () => definitionChanges,
+  };
 };
 
 describe("webhooks", () => {
@@ -115,6 +131,21 @@ describe("webhooks", () => {
       ["products", [PRODUCT]],
       ["inventory_items", ["271878346596884015"]],
     ]);
+  });
+
+  // the delete payload names only the definition's gid
+  it("marks a change for each metafield definition created, updated or deleted, once per delivery", async () => {
+    const { receive, definitionChanges, runs } = setup();
+    const definition = `{"namespace": "custom", "key": "material", "owner_type": "Product", "type_name": "single_line_text_field"}`;
+    const outcomes = [
+      await receive("METAFIELD_DEFINITIONS_CREATE", "d1", definition),
+      await receive("METAFIELD_DEFINITIONS_UPDATE", "d2", definition),
+      await receive("METAFIELD_DEFINITIONS_DELETE", "d3", `{"id": "gid://shopify/MetafieldDefinition/1"}`),
+      await receive("METAFIELD_DEFINITIONS_DELETE", "d3", `{"id": "gid://shopify/MetafieldDefinition/1"}`),
+    ];
+    expect(outcomes.map((o) => o.isOk() && o.value)).toEqual(["handled", "handled", "handled", "duplicate"]);
+    expect(definitionChanges()).toBe(3);
+    expect(runs).toEqual([]);
   });
 
   it("deletes by the exact id of a body with no gid, once per delivery, and records it for the build replay", async () => {

@@ -7,7 +7,7 @@ import type { DecodeFailed } from "../lib/errors";
 import type { ShopifyAdminError } from "../shopify/admin";
 import type { Catalog, Refetched } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
-import type { ShopifyProductInput } from "../shopify/normalize";
+import { metafieldSelection, type ShopifyProductInput } from "../shopify/normalize";
 import type { BuildRecord, Builds } from "../state/builds";
 import { isActiveBuild, stateIds } from "../state/documents";
 import type { StateEntry, StateStore, StateStoreError } from "../state/stateStore";
@@ -237,13 +237,17 @@ export const createSyncStatus = ({
       })),
     );
 
-  // null when the product is deleted
+  // null when the product is deleted. visibility reads no metafield
   const shopifyProduct = (
     productId: string,
   ): Promise<Result<ShopifyProductInput | null, ShopifyAdminError | OnlineStoreNotFound>> =>
     catalog
       .onlineStorePublicationId()
-      .then(Result.andThenAsync((publicationId: string) => catalog.refetchProducts(publicationId, [productId])))
+      .then(
+        Result.andThenAsync((publicationId: string) =>
+          catalog.refetchProducts(publicationId, [productId], metafieldSelection([])),
+        ),
+      )
       .then(Result.map((refetched: ReadonlyArray<Refetched<ShopifyProductInput>>) => refetched[0]?.input ?? null));
 
   const exportProducts = <S extends z.ZodType>(

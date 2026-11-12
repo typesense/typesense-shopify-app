@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { assert, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defaultIndexSettings, type IndexSettings } from "@server/domain/indexSettings";
+import type { MetafieldDefinition } from "@server/domain/metafields";
 import { DecodeFailed } from "@server/lib/errors";
 import {
   MAX_IMAGES,
@@ -13,8 +14,12 @@ import {
   withBestSellingRank,
   withCollectionPositions,
   type BulkLine,
+  metafieldSelection,
+  type MetaobjectInput,
+  type ProductInput,
 } from "@server/shopify/normalize";
 import { namedTagFields, parseNamedTag } from "@server/sync/build/namedTags";
+import { referencedMetaobjects } from "@server/sync/build/metafields";
 import { buildProductDocuments, type ProductDocument, visibilityProblems } from "@server/sync/build/products";
 
 const BulkLineIds = z.looseObject({ id: z.string().optional(), __parentId: z.string().optional() });
@@ -22,14 +27,18 @@ const BulkLineIds = z.looseObject({ id: z.string().optional(), __parentId: z.str
 const raw = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`../fixtures/products/${name}.json`, import.meta.url), "utf8"));
 
-const normalized = (name: string) => normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw(name))));
+const normalized = (name: string) =>
+  normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw(name)), metafieldSelection([])).unwrap());
 
 const fixture = (name: string) => withBestSellingRank(normalized(name), null);
 
 const withSeoHidden = (value: string) =>
   withBestSellingRank(
     normalizeProduct(
-      rawFromRefetch(RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { seoHidden: { value } }))),
+      rawFromRefetch(
+        RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { seoHidden: { value } })),
+        metafieldSelection([]),
+      ).unwrap(),
     ),
     null,
   );
@@ -39,7 +48,13 @@ const settings = (overrides: Partial<IndexSettings> = {}): IndexSettings => ({
   ...overrides,
 });
 
-const ctx = { shopCurrency: "USD", primaryLocale: "en", now: Date.parse("2026-09-25T12:00:00Z") };
+const ctx = {
+  shopCurrency: "USD",
+  primaryLocale: "en",
+  now: Date.parse("2026-09-25T12:00:00Z"),
+  metafields: [],
+  metaobjects: new Map(),
+};
 
 describe("product documents", () => {
   it("builds one document per variant", () => {
@@ -202,27 +217,72 @@ describe("product documents", () => {
   });
 });
 
+const bulkRaw = (name: string, selection = metafieldSelection([])) => {
+  const lines: Array<BulkLine> = readFileSync(
+    new URL(`../fixtures/products/${name}.bulk.jsonl`, import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const data = BulkLineIds.parse(JSON.parse(line));
+      return { id: data.id ?? null, parentId: data.__parentId ?? null, data };
+    });
+  const parent = lines.find((l) => l.parentId === null);
+  assert(parent !== undefined);
+  return rawFromBulk(
+    parent,
+    lines.filter((l) => l !== parent),
+    selection,
+  );
+};
+
 describe("producers", () => {
   it("bulk lines and the nodes refetch yield the same input", () => {
-    const lines: Array<BulkLine> = readFileSync(
-      new URL("../fixtures/products/multi-variant.bulk.jsonl", import.meta.url),
-      "utf8",
-    )
-      .trim()
-      .split("\n")
-      .map((line) => {
-        const data = BulkLineIds.parse(JSON.parse(line));
-        return { id: data.id ?? null, parentId: data.__parentId ?? null, data };
-      });
-    const parent = lines.find((l) => l.parentId === null);
-    assert(parent !== undefined);
-    const fromBulk = normalizeProduct(
-      rawFromBulk(
-        parent,
-        lines.filter((l) => l !== parent),
-      ).unwrap(),
-    );
-    expect(fromBulk).toEqual(normalized("multi-variant"));
+    expect(normalizeProduct(bulkRaw("multi-variant").unwrap())).toEqual(normalized("multi-variant"));
+  });
+
+  it("reads the metafields and linked options each producer selects", () => {
+    const selection = metafieldSelection([
+      definition("custom.material", "single_line_text_field"),
+      definition("custom.finish", "single_line_text_field", { ownerType: "PRODUCTVARIANT" }),
+      definition("shopify.color-pattern", "list.metaobject_reference", { metaobjectType: "shopify--color-pattern" }),
+    ]);
+    const fromRefetch = normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw("metafields")), selection).unwrap());
+    const fromBulk = normalizeProduct(bulkRaw("metafields", selection).unwrap());
+    for (const input of [fromRefetch, fromBulk]) {
+      expect(input.metafields).toEqual([
+        { namespace: "custom", key: "material", value: "Cotton" },
+        {
+          namespace: "shopify",
+          key: "color-pattern",
+          value: '["gid://shopify/Metaobject/31","gid://shopify/Metaobject/32"]',
+        },
+      ]);
+      expect(input.variants.map((v) => v.metafields)).toEqual([
+        [{ namespace: "custom", key: "finish", value: "Matte" }],
+        [],
+        [],
+        [],
+      ]);
+      expect(input.options.map((o) => o.linkedMetafield)).toEqual([
+        { namespace: "shopify", key: "color-pattern" },
+        null,
+      ]);
+      expect(input.variants.map((v) => v.selectedOptions.map((o) => o.linkedMetafieldValue))).toEqual([
+        ["gid://shopify/Metaobject/31", null],
+        ["gid://shopify/Metaobject/31", null],
+        ["gid://shopify/Metaobject/32", null],
+        ["gid://shopify/Metaobject/32", null],
+      ]);
+    }
+  });
+
+  it("fails on a metafield alias that is not a value", () => {
+    const selection = metafieldSelection([definition("custom.material", "single_line_text_field")]);
+    const node = RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { mf0: { value: 12 } }));
+    const read = rawFromRefetch(node, selection);
+    expect(read.isErr() && read.error).toBeInstanceOf(DecodeFailed);
   });
 
   it("keeps the same number of images whatever the producer returns", () => {
@@ -231,14 +291,18 @@ describe("producers", () => {
       id: `gid://shopify/MediaImage/${9000 + i}`,
       image: { url: `https://cdn.example.com/${i}.jpg`, altText: null },
     }));
-    const input = normalizeProduct(rawFromRefetch({ ...node, media: { nodes: many } }));
+    const input = normalizeProduct(
+      rawFromRefetch({ ...node, media: { nodes: many } }, metafieldSelection([])).unwrap(),
+    );
     expect(input.images).toHaveLength(MAX_IMAGES);
   });
 
   it("appends paged variants and collections to the first page", () => {
     const node = RefetchProduct.parse(raw("multi-variant"));
     const input = normalizeProduct(
-      rawFromRefetch(node, { collections: [{ id: "gid://shopify/Collection/999", handle: "extra" }] }),
+      rawFromRefetch(node, metafieldSelection([]), {
+        collections: [{ id: "gid://shopify/Collection/999", handle: "extra" }],
+      }).unwrap(),
     );
     expect(input.collections.map((c) => c.id)).toEqual(["501", "502", "999"]);
   });
@@ -273,7 +337,10 @@ describe("refetched nodes", () => {
   it("decodes media nodes whose type name has digits", () => {
     const node = RefetchProduct.parse(raw("multi-variant"));
     const input = normalizeProduct(
-      rawFromRefetch({ ...node, media: { nodes: [{ id: "gid://shopify/Model3d/77" }, ...node.media.nodes] } }),
+      rawFromRefetch(
+        { ...node, media: { nodes: [{ id: "gid://shopify/Model3d/77" }, ...node.media.nodes] } },
+        metafieldSelection([]),
+      ).unwrap(),
     );
     expect(input.images.map((i) => i.id)).toEqual(["4001"]);
   });
@@ -332,5 +399,246 @@ describe("seo.hidden", () => {
   // 0 shows the product again in shopify's help, 2 and boolean true were shown by shopify's storefront
   it.each(["0", "2", "true"])("indexes a product whose seo.hidden is %j as searchable", (value) => {
     expect(flags(value)).toEqual([false, false, false, false]);
+  });
+});
+
+const definition = (path: string, type: string, over: Partial<MetafieldDefinition> = {}): MetafieldDefinition => {
+  const [namespace = "", key = ""] = path.split(".");
+  return { ownerType: "PRODUCT", namespace, key, name: key, type, metaobjectType: null, ...over };
+};
+
+const values = (byPath: Readonly<Record<string, string>>) =>
+  Object.entries(byPath).map(([path, value]) => {
+    const [namespace = "", key = ""] = path.split(".");
+    return { namespace, key, value };
+  });
+
+// the product's values, and each variant's by variant id
+const withValues = (
+  input: ProductInput,
+  product: Readonly<Record<string, string>>,
+  variants: Readonly<Record<string, Readonly<Record<string, string>>>> = {},
+): ProductInput => ({
+  ...input,
+  metafields: values(product),
+  variants: input.variants.map((v) => ({ ...v, metafields: values(variants[v.id] ?? {}) })),
+});
+
+const metafieldCtx = (
+  definitions: ReadonlyArray<MetafieldDefinition>,
+  metaobjects: ReadonlyArray<MetaobjectInput> = [],
+) => ({ ...ctx, metafields: definitions, metaobjects: new Map(metaobjects.map((m) => [m.id, m])) });
+
+const metaobject = (id: number, name: string, over: Partial<MetaobjectInput> = {}): MetaobjectInput => ({
+  id: `gid://shopify/Metaobject/${id}`,
+  name,
+  color: null,
+  image: null,
+  taxonomyValues: [],
+  ...over,
+});
+
+const metaobjectGid = (id: number) => `gid://shopify/Metaobject/${id}`;
+
+const taxonomyValue = (id: number, name: string) => ({ id: `gid://shopify/TaxonomyValue/${id}`, name });
+
+describe("metafields", () => {
+  it("types each value by its definition and copies the product's onto every variant", () => {
+    const definitions = [
+      definition("custom.material", "single_line_text_field"),
+      definition("custom.care", "list.single_line_text_field"),
+      definition("custom.weight", "number_integer"),
+      definition("custom.width", "number_decimal"),
+      definition("custom.organic", "boolean"),
+      definition("custom.finish", "single_line_text_field", { ownerType: "PRODUCTVARIANT" }),
+    ];
+    const input = withValues(
+      fixture("multi-variant"),
+      {
+        "custom.material": " Cotton ",
+        "custom.care": '["Cold wash","Line dry"]',
+        "custom.weight": "450",
+        "custom.width": "10.0",
+        "custom.organic": "true",
+      },
+      { "2001": { "custom.finish": "Matte" } },
+    );
+    const docs = buildProductDocuments(input, settings(), metafieldCtx(definitions));
+    const product = {
+      m: { custom: { material: ["Cotton"], care: ["Cold wash", "Line dry"], weight: 450, width: 10, organic: true } },
+    };
+    expect(docs.map((d) => d.p)).toEqual([product, product, product, product]);
+    expect(docs.map((d) => d.v)).toEqual([{ m: { custom: { finish: ["Matte"] } } }, undefined, undefined, undefined]);
+  });
+
+  it("leaves out a value its definition's type does not read and keeps the others", () => {
+    const definitions = [
+      definition("custom.material", "single_line_text_field"),
+      definition("custom.label", "single_line_text_field"),
+      definition("custom.care", "list.single_line_text_field"),
+      definition("custom.weight", "number_integer"),
+      definition("custom.stock", "number_integer"),
+      definition("custom.count", "number_integer"),
+      definition("custom.width", "number_decimal"),
+      definition("custom.organic", "boolean"),
+    ];
+    const input = withValues(fixture("multi-variant"), {
+      "custom.material": "  ",
+      "custom.label": "[Limited] run",
+      "custom.care": "Cold wash",
+      "custom.weight": "12.5",
+      "custom.stock": "9007199254740993",
+      "custom.count": "-3",
+      "custom.width": "wide",
+      "custom.organic": "yes",
+    });
+    const [doc] = buildProductDocuments(input, settings(), metafieldCtx(definitions));
+    expect(doc?.p).toEqual({ m: { custom: { label: ["[Limited] run"], count: -3 } } });
+  });
+
+  it("keeps a namespace that is an object prototype name like any other", () => {
+    const input = withValues(fixture("multi-variant"), { "__proto__.material": "Cotton" });
+    const [doc] = buildProductDocuments(
+      input,
+      settings(),
+      metafieldCtx([definition("__proto__.material", "single_line_text_field")]),
+    );
+    expect(JSON.parse(JSON.stringify(doc?.p))).toEqual(JSON.parse('{"m":{"__proto__":{"material":["Cotton"]}}}'));
+  });
+
+  it("ignores values without an indexed definition", () => {
+    const input = withValues(fixture("multi-variant"), { "custom.material": "Cotton", "test.length": "12" });
+    const definitions = [definition("test.length", "dimension")];
+    const [doc] = buildProductDocuments(input, settings(), metafieldCtx(definitions));
+    expect(doc).not.toHaveProperty("p");
+    expect(doc).not.toHaveProperty("v");
+  });
+
+  it("gives a metaobject reference its name and swatch, and leaves out one that no longer exists", () => {
+    const definitions = [
+      definition("custom.fabric", "list.metaobject_reference", { metaobjectType: "fabric" }),
+      definition("custom.trim", "metaobject_reference", { ownerType: "PRODUCTVARIANT", metaobjectType: "trim" }),
+    ];
+    const linen = metaobject(21, "Linen", { color: "#c8b99a" });
+    const wool = metaobject(22, "Wool", { image: "https://cdn.example.com/wool.png" });
+    const input = withValues(
+      fixture("multi-variant"),
+      { "custom.fabric": JSON.stringify([linen.id, "gid://shopify/Metaobject/99"]) },
+      { "2001": { "custom.trim": wool.id } },
+    );
+    const [doc] = buildProductDocuments(input, settings(), metafieldCtx(definitions, [linen, wool]));
+    expect(doc?.p).toEqual({ m: { custom: { fabric: [{ id: linen.id, name: "Linen", color: "#c8b99a" }] } } });
+    expect(doc?.v).toEqual({
+      m: { custom: { trim: [{ id: wool.id, name: "Wool", image: "https://cdn.example.com/wool.png" }] } },
+    });
+  });
+
+  // search & discovery filters a category metafield per variant on the base values its metaobjects name
+  it("gives each variant the taxonomy values of its linked option's metaobject", () => {
+    const colorPattern = definition("shopify.color-pattern", "list.metaobject_reference", {
+      metaobjectType: "shopify--color-pattern",
+    });
+    const black = metaobject(31, "Black", { taxonomyValues: [taxonomyValue(1, "Black")] });
+    const sky = metaobject(32, "Sky", { taxonomyValues: [taxonomyValue(2, "Blue")] });
+    const base = withValues(fixture("multi-variant"), { "shopify.color-pattern": JSON.stringify([black.id, sky.id]) });
+    const linkedTo: Readonly<Record<string, string>> = { Black: black.id, Blue: sky.id };
+    const input: ProductInput = {
+      ...base,
+      options: base.options.map((o) => ({
+        ...o,
+        linkedMetafield: o.name === "Color" ? { namespace: "shopify", key: "color-pattern" } : null,
+      })),
+      variants: base.variants.map((v) => ({
+        ...v,
+        selectedOptions: v.selectedOptions.map((o) => ({
+          ...o,
+          linkedMetafieldValue: o.name === "Color" ? (linkedTo[o.value] ?? null) : null,
+        })),
+      })),
+    };
+    const docs = buildProductDocuments(input, settings(), metafieldCtx([colorPattern], [black, sky]));
+    const blackValues = { t: { shopify: { "color-pattern": [taxonomyValue(1, "Black")] } } };
+    const blueValues = { t: { shopify: { "color-pattern": [taxonomyValue(2, "Blue")] } } };
+    expect(docs.map((d) => d.v)).toEqual([blackValues, blackValues, blueValues, blueValues]);
+    expect(docs.every((d) => !("p" in d))).toBe(true);
+  });
+
+  it("gives a variant of a linked option with no linked value no taxonomy values", () => {
+    const colorPattern = definition("shopify.color-pattern", "list.metaobject_reference", {
+      metaobjectType: "shopify--color-pattern",
+    });
+    const black = metaobject(31, "Black", { taxonomyValues: [taxonomyValue(1, "Black")] });
+    const base = withValues(fixture("multi-variant"), { "shopify.color-pattern": JSON.stringify([black.id]) });
+    const input: ProductInput = {
+      ...base,
+      options: base.options.map((o) => ({
+        ...o,
+        linkedMetafield: o.name === "Color" ? { namespace: "shopify", key: "color-pattern" } : null,
+      })),
+      variants: base.variants.map((v) => ({
+        ...v,
+        selectedOptions: v.selectedOptions.map((o) => ({
+          ...o,
+          linkedMetafieldValue: o.name === "Color" && o.value === "Black" ? black.id : null,
+        })),
+      })),
+    };
+    const docs = buildProductDocuments(input, settings(), metafieldCtx([colorPattern], [black]));
+    const blackValues = { t: { shopify: { "color-pattern": [taxonomyValue(1, "Black")] } } };
+    expect(docs.map((d) => d.v)).toEqual([blackValues, blackValues, undefined, undefined]);
+  });
+
+  it("names the metaobjects of the reference metafields and of the linked option values for the build to read", () => {
+    const definitions = [
+      definition("custom.fabric", "list.metaobject_reference", { metaobjectType: "fabric" }),
+      definition("custom.trim", "metaobject_reference", { ownerType: "PRODUCTVARIANT", metaobjectType: "trim" }),
+      definition("shopify.color-pattern", "list.metaobject_reference", { metaobjectType: "shopify--color-pattern" }),
+      definition("custom.material", "single_line_text_field"),
+    ];
+    const base = withValues(
+      fixture("multi-variant"),
+      {
+        "custom.fabric": JSON.stringify([metaobjectGid(21)]),
+        "shopify.color-pattern": JSON.stringify([metaobjectGid(31)]),
+        "custom.material": "gid://shopify/Metaobject/99",
+      },
+      { "2001": { "custom.trim": metaobjectGid(41) } },
+    );
+    // the blue variants' value is missing from the product's own list
+    const input: ProductInput = {
+      ...base,
+      options: base.options.map((o) => ({
+        ...o,
+        linkedMetafield: o.name === "Color" ? { namespace: "shopify", key: "color-pattern" } : null,
+      })),
+      variants: base.variants.map((v) => ({
+        ...v,
+        selectedOptions: v.selectedOptions.map((o) => ({
+          ...o,
+          linkedMetafieldValue: o.name === "Color" ? metaobjectGid(o.value === "Black" ? 31 : 32) : null,
+        })),
+      })),
+    };
+    expect(referencedMetaobjects(input, definitions).toSorted()).toEqual([
+      metaobjectGid(21),
+      metaobjectGid(31),
+      metaobjectGid(32),
+      metaobjectGid(41),
+    ]);
+  });
+
+  it("gives every variant the taxonomy values of the product's whole list when no option is linked", () => {
+    const colorPattern = definition("shopify.color-pattern", "list.metaobject_reference", {
+      metaobjectType: "shopify--color-pattern",
+    });
+    const black = metaobject(31, "Black", { taxonomyValues: [taxonomyValue(1, "Black")] });
+    const sky = metaobject(32, "Sky", { taxonomyValues: [taxonomyValue(2, "Blue")] });
+    const midnight = metaobject(33, "Midnight", { taxonomyValues: [taxonomyValue(2, "Blue")] });
+    const input = withValues(fixture("multi-variant"), {
+      "shopify.color-pattern": JSON.stringify([black.id, sky.id, midnight.id]),
+    });
+    const docs = buildProductDocuments(input, settings(), metafieldCtx([colorPattern], [black, sky, midnight]));
+    const whole = { t: { shopify: { "color-pattern": [taxonomyValue(1, "Black"), taxonomyValue(2, "Blue")] } } };
+    expect(docs.map((d) => d.v)).toEqual([whole, whole, whole, whole]);
   });
 });

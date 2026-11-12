@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import { z } from "zod";
 import { Gid, gidKind, gidToId } from "../domain/ids";
 import type { IndexSettings } from "../domain/indexSettings";
+import { indexedMetafields, isReference } from "../domain/metafields";
 import { batches } from "../lib/batches";
 import { decode } from "../lib/decode";
 import type { DecodeFailed } from "../lib/errors";
@@ -64,10 +65,10 @@ export interface ReconcileDeps {
 
 const MINUTE_MS = 60_000;
 
-// how far back a run with none before it looks: two content runs, or the daily run with an hour to spare
+// how far back a run with none before it looks. two runs on the content interval, or the daily run with an hour to spare
 export const firstRunLookbackMs = (resource: SyncResource, contentIntervalMinutes: number): number => {
   const lookback: { readonly [R in SyncResource]: number } = {
-    products: 25 * 60 * MINUTE_MS,
+    products: 2 * contentIntervalMinutes * MINUTE_MS,
     collections: 25 * 60 * MINUTE_MS,
     articles: 2 * contentIntervalMinutes * MINUTE_MS,
     pages: 2 * contentIntervalMinutes * MINUTE_MS,
@@ -164,6 +165,42 @@ export const createReconcile = ({
     return Result.ok(count);
   };
 
+  // a metaobject edit moves no product and sends no product webhook. the products that reference it changed too
+  const productsChangedSince = async (
+    since: string,
+    visit: VisitId,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<number, ReconcileError>> => {
+    const listed = await listIds.products(updatedSince(since), visit, signal);
+    if (listed.isErr()) {
+      return listed;
+    }
+    const definitions = await catalog.metafieldDefinitions(signal);
+    if (definitions.isErr()) {
+      return definitions;
+    }
+    const types = new Set(
+      indexedMetafields(definitions.value)
+        .filter(isReference)
+        .flatMap((m) => (m.metaobjectType === null ? [] : [m.metaobjectType])),
+    );
+    const changed: Array<string> = [];
+    for (const type of types) {
+      const found = await catalog.metaobjectIds(type, updatedSince(since), (gid) => void changed.push(gid), signal);
+      if (found.isErr()) {
+        return found;
+      }
+    }
+    const referencing = await catalog.metaobjectProducts(changed, signal);
+    if (referencing.isErr()) {
+      return referencing;
+    }
+    for (const id of referencing.value) {
+      visit(id);
+    }
+    return Result.ok(listed.value + referencing.value.length);
+  };
+
   const changedSince: {
     readonly [R in SyncResource]: (
       since: string,
@@ -171,7 +208,7 @@ export const createReconcile = ({
       signal: AbortSignal | undefined,
     ) => Promise<Result<number, ReconcileError>>;
   } = {
-    products: (since, visit, signal) => listIds.products(updatedSince(since), visit, signal),
+    products: productsChangedSince,
     collections: (since, visit, signal) => listIds.collections(updatedSince(since), visit, signal),
     articles: articlesChangedSince,
     pages: (since, visit, signal) => listIds.pages(updatedSince(since), visit, signal),

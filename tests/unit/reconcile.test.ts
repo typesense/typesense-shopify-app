@@ -18,13 +18,12 @@ describe("reconcile window", () => {
     expect(reconcileSince(null, "2026-10-08T11:45:00.250Z", now, DAY_MS)).toBe("2026-10-08T11:44:00Z");
   });
 
-  it("looks back 25 hours when nothing ran before", () => {
-    for (const resource of ["products", "collections"] as const) {
-      expect(reconcileSince(null, null, now, firstRunLookbackMs(resource, 15))).toBe("2026-10-07T11:00:00Z");
-    }
+  it("looks back 25 hours for collections when nothing ran before", () => {
+    expect(reconcileSince(null, null, now, firstRunLookbackMs("collections", 15))).toBe("2026-10-07T11:00:00Z");
   });
 
-  it("looks back two content intervals for blog posts and pages", () => {
+  it("looks back two content intervals for products, blog posts and pages", () => {
+    expect(reconcileSince(null, null, now, firstRunLookbackMs("products", 15))).toBe("2026-10-08T11:30:00Z");
     expect(reconcileSince(null, null, now, firstRunLookbackMs("articles", 15))).toBe("2026-10-08T11:30:00Z");
     expect(reconcileSince(null, null, now, firstRunLookbackMs("pages", 60))).toBe("2026-10-08T10:00:00Z");
   });

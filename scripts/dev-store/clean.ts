@@ -1,5 +1,5 @@
 import { Result } from "better-result";
-import { COLOR_PATTERN, METAFIELD_NAMESPACE, metafieldDefinitions as plannedDefinitions } from "./data";
+import { COLOR_PATTERN, FABRIC_TYPE, METAFIELD_NAMESPACE, metafieldDefinitions as plannedDefinitions } from "./data";
 import { connectHelper, forEachLimit, HANDLE_PREFIX, type HelperError, MARKER, run } from "./helper";
 import {
   closeOrder,
@@ -11,6 +11,7 @@ import {
   deleteMarket,
   deleteMetafieldDefinition,
   deleteMetaobject,
+  deleteMetaobjectDefinition,
   deleteOrder,
   deletePage,
   deleteProduct,
@@ -21,6 +22,7 @@ import {
   markedMetaobjects,
   markedPages,
   metafieldDefinitions,
+  metaobjectDefinitionId,
   printCounts,
   taggedOrders,
   taggedProducts,
@@ -100,16 +102,48 @@ run(async () => {
     }
   }
 
-  const planned = new Set(plannedDefinitions().map((d) => d.key));
-  const definitions = await metafieldDefinitions(admin, METAFIELD_NAMESPACE).then(
-    Result.map((all) => all.filter((d) => planned.has(d.key))),
-  );
+  const fabricEntries = await markedMetaobjects(admin, FABRIC_TYPE);
+  if (fabricEntries.isErr()) {
+    return fabricEntries;
+  }
+  console.log(`fabric entries: deleting ${fabricEntries.value.length}`);
+  for (const entry of fabricEntries.value) {
+    marked("fabric entry", entry.handle);
+    const removed = await deleteMetaobject(admin, entry.id);
+    if (removed.isErr()) {
+      return removed;
+    }
+  }
+
+  // only what store:populate plans, a product and a variant definition may share a key
+  const planned = new Set(plannedDefinitions().map((d) => `${d.ownerType} ${d.key}`));
+  const listed = await Result.allAsync([
+    metafieldDefinitions(admin, METAFIELD_NAMESPACE, "PRODUCT"),
+    metafieldDefinitions(admin, METAFIELD_NAMESPACE, "PRODUCTVARIANT"),
+  ] as const);
+  const definitions = listed.map(([onProducts, onVariants]) => [
+    ...onProducts.filter((d) => planned.has(`PRODUCT ${d.key}`)),
+    ...onVariants.filter((d) => planned.has(`PRODUCTVARIANT ${d.key}`)),
+  ]);
   if (definitions.isErr()) {
     return definitions;
   }
   console.log(`metafield definitions: deleting ${definitions.value.length}`);
   for (const definition of definitions.value) {
     const removed = await deleteMetafieldDefinition(admin, definition.id);
+    if (removed.isErr()) {
+      return removed;
+    }
+  }
+
+  // after the definitions that reference it
+  const fabricType = await metaobjectDefinitionId(admin, FABRIC_TYPE);
+  if (fabricType.isErr()) {
+    return fabricType;
+  }
+  if (fabricType.value !== null) {
+    console.log("fabric type: deleting 1");
+    const removed = await deleteMetaobjectDefinition(admin, fabricType.value);
     if (removed.isErr()) {
       return removed;
     }
@@ -170,7 +204,7 @@ run(async () => {
   }
 
   console.log(
-    `\ndeleted ${orders.value.length} orders, ${products.value.length} products, ${entries.value.length} color entries, ${definitions.value.length} metafield definitions, ${markets.value.length} markets, ${collections.value.length} collections and ${content} blogs, articles and pages`,
+    `\ndeleted ${orders.value.length} orders, ${products.value.length} products, ${entries.value.length} color entries, ${fabricEntries.value.length} fabric entries, ${definitions.value.length} metafield definitions, ${markets.value.length} markets, ${collections.value.length} collections and ${content} blogs, articles and pages`,
   );
   return (await countStore(admin)).map(printCounts);
 });

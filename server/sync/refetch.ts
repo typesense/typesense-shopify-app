@@ -7,9 +7,12 @@ import type { Logger } from "../lib/log";
 import type { ShopifyAdminError } from "../shopify/admin";
 import type { Catalog, CollectionMembers, Refetched } from "../shopify/catalog";
 import type { OnlineStoreNotFound } from "../shopify/errors";
+import type { MetafieldDefinition } from "../domain/metafields";
 import {
   type ArticleInput,
   type CollectionInput,
+  type MetafieldSelection,
+  metafieldSelection,
   type PageInput,
   type ShopifyProductInput,
   withBestSellingRank,
@@ -22,9 +25,11 @@ import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
-import { type BuildContext, buildProductDocuments } from "./build/products";
+import { referencedMetaobjects } from "./build/metafields";
+import { type BuildContext, buildProductDocuments, type ShopContext } from "./build/products";
 import { readBestSellingRanks } from "./bestSelling";
 import { resourceEnabled, searchable } from "./fullReindex";
+import { createMetaobjectReader, type MetaobjectReader } from "./metaobjects";
 import type { Indexer, IndexerError } from "./indexer";
 import {
   addReports,
@@ -142,7 +147,7 @@ export interface RefetchDeps {
 
 interface Base {
   readonly ns: string;
-  readonly ctx: BuildContext;
+  readonly ctx: ShopContext;
   readonly signal: AbortSignal | undefined;
 }
 
@@ -150,6 +155,13 @@ interface Base {
 interface Run extends Base {
   readonly publicationId: string;
   readonly members: Map<string, CollectionMembers | null>;
+}
+
+// products are read with the metafield definitions of the moment the run started
+interface ProductRun extends Run {
+  readonly products: BuildContext;
+  readonly selection: MetafieldSelection;
+  readonly metaobjects: MetaobjectReader;
 }
 
 type Positions = ReadonlyMap<string, ReadonlyMap<string, number>>;
@@ -265,15 +277,22 @@ export const createRefetch = ({
   };
 
   const productBatch = async (
-    run: Run,
+    run: ProductRun,
     alias: string,
     ids: ReadonlyArray<string>,
   ): Promise<Result<RefetchReport, RefetchError>> => {
-    const refetched = await catalog.refetchProducts(run.publicationId, ids, run.signal);
+    const refetched = await catalog.refetchProducts(run.publicationId, ids, run.selection, run.signal);
     if (refetched.isErr()) {
       return refetched;
     }
     const inputs = refetched.value.flatMap((r) => (r.input === null ? [] : [r.input]));
+    const resolved = await run.metaobjects.read(
+      inputs.flatMap((input) => referencedMetaobjects(input, run.products.metafields)),
+      run.signal,
+    );
+    if (resolved.isErr()) {
+      return resolved;
+    }
     const stored: Array<RankedVariant> = [];
     if (inputs.length > 0) {
       const read = await exportWhere(
@@ -307,7 +326,7 @@ export const createRefetch = ({
           ranks.get(input.id) ?? null,
         ),
         settings,
-        run.ctx,
+        run.products,
       ),
     );
     const visible = new Set(built.map((d) => d.product_id));
@@ -343,8 +362,31 @@ export const createRefetch = ({
       Result.andThenAsync((found: boolean) => (found ? f() : Promise.resolve(Result.ok(emptyRefetchReport)))),
     );
 
-  const refetchProducts = (run: Run, alias: string, ids: ReadonlyArray<string>) =>
-    inBatches("products", ids, (page) => productBatch(run, alias, page));
+  const productRun = (run: Run, definitions: ReadonlyArray<MetafieldDefinition>): ProductRun => {
+    const metaobjects = createMetaobjectReader(catalog);
+    return {
+      ...run,
+      products: { ...run.ctx, metafields: definitions, metaobjects: metaobjects.known },
+      selection: metafieldSelection(definitions),
+      metaobjects,
+    };
+  };
+
+  const refetchProducts = async (
+    run: Run,
+    alias: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<Result<RefetchReport, RefetchError>> => {
+    if (ids.length === 0) {
+      return Result.ok(emptyRefetchReport);
+    }
+    const definitions = await catalog.metafieldDefinitions(run.signal);
+    if (definitions.isErr()) {
+      return definitions;
+    }
+    const products = productRun(run, definitions.value);
+    return inBatches("products", ids, (page) => productBatch(products, alias, page));
+  };
 
   // collections, articles and pages: one document per id, deleted when shopify no longer shows it
   const writeFlat = async <A>(

@@ -288,8 +288,8 @@ export const OrderDeleteMutation = `#graphql
 export const OrderDelete = z.object({ orderDelete: z.object({ userErrors: UserErrors }) });
 
 export const MetafieldDefinitionsQuery = `#graphql
-  query devStoreMetafieldDefinitions($namespace: String!, $after: String) {
-    page: metafieldDefinitions(ownerType: PRODUCT, namespace: $namespace, first: 50, after: $after) {
+  query devStoreMetafieldDefinitions($ownerType: MetafieldOwnerType!, $namespace: String!, $after: String) {
+    page: metafieldDefinitions(ownerType: $ownerType, namespace: $namespace, first: 50, after: $after) {
       nodes { id namespace key }
       pageInfo { hasNextPage endCursor }
     }
@@ -363,6 +363,33 @@ export const MetaobjectDefinitionQuery = `#graphql
 
 export const MetaobjectDefinition = z.object({
   metaobjectDefinitionByType: z.object({ id: z.string() }).nullable(),
+});
+
+export const MetaobjectDefinitionCreateMutation = `#graphql
+  mutation devStoreMetaobjectDefinitionCreate($definition: MetaobjectDefinitionCreateInput!) {
+    metaobjectDefinitionCreate(definition: $definition) {
+      metaobjectDefinition { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const MetaobjectDefinitionCreate = z.object({
+  metaobjectDefinitionCreate: z.object({
+    metaobjectDefinition: z.object({ id: z.string() }).nullable(),
+    userErrors: UserErrors,
+  }),
+});
+
+export const MetaobjectDefinitionDeleteMutation = `#graphql
+  mutation devStoreMetaobjectDefinitionDelete($id: ID!) {
+    metaobjectDefinitionDelete(id: $id) {
+      deletedId
+      userErrors { field message }
+    }
+  }`;
+
+export const MetaobjectDefinitionDelete = z.object({
+  metaobjectDefinitionDelete: z.object({ userErrors: UserErrors }),
 });
 
 export const StandardMetaobjectEnableMutation = `#graphql

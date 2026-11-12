@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { z } from "zod";
+import { LINKED_PRODUCT_HANDLE, PARTIAL_PRODUCT_HANDLE, UNLINKED_PRODUCT_HANDLE } from "../../scripts/dev-store/data";
 import { isSearch, previewUrl, reachLocalTypesense, readSetup } from "./support/storefront";
 
 const setup = readSetup();
@@ -65,3 +67,65 @@ for (const theme of setup.themes.filter((candidate) => candidate.results)) {
     expect(theirs, "product links the theme's own results still show").toBe(0);
   });
 }
+
+const NAVY = "gid://shopify/TaxonomyValue/15";
+const RED = "gid://shopify/TaxonomyValue/13";
+
+const GroupedHandles = z.object({
+  grouped_hits: z.array(z.object({ hits: z.array(z.object({ document: z.object({ handle: z.string() }) })) })),
+});
+
+// the products typesense finds for a filter, one per product as the storefront asks
+const typesenseHandles = async (filterBy: string): Promise<Array<string>> => {
+  const products = setup.products;
+  if (products === null) {
+    throw new Error("the setup found no products index");
+  }
+  const params = new URLSearchParams({
+    q: "*",
+    filter_by: filterBy,
+    group_by: "product_id",
+    group_limit: "1",
+    include_fields: "handle",
+    per_page: "50",
+  });
+  const response = await fetch(`${products.url}/collections/${products.alias}/documents/search?${params}`, {
+    headers: { "X-TYPESENSE-API-KEY": process.env.TYPESENSE_ADMIN_API_KEY ?? "" },
+  });
+  const found = GroupedHandles.parse(await response.json());
+  return found.grouped_hits.flatMap((group) => group.hits.map((hit) => hit.document.handle)).toSorted();
+};
+
+// search & discovery filters a category metafield variant by variant. a variant with a linked option has its own
+// value's colour, and a product with no linked option gives every variant the whole list
+const dawn = setup.themes.find((theme) => theme.name === "Dawn");
+test("Dawn: a category color filter finds the products shopify's own filter shows, variant by variant", async ({
+  page,
+}) => {
+  test.skip(dawn === undefined || setup.products === null, "Dawn or the products index is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const cases = [
+    { color: NAVY, inStock: true, expected: [LINKED_PRODUCT_HANDLE, UNLINKED_PRODUCT_HANDLE] },
+    { color: RED, inStock: false, expected: [UNLINKED_PRODUCT_HANDLE] },
+  ];
+  for (const { color, inStock, expected } of cases) {
+    const filters = new URLSearchParams({
+      "filter.v.t.shopify.color-pattern": color,
+      "filter.v.availability": inStock ? "1" : "0",
+    });
+    await page.goto(previewUrl(`/collections/all?${filters}`, dawn));
+    const shown = await page
+      .locator('#product-grid a[href*="/products/"]')
+      .evaluateAll((links) => [
+        ...new Set(links.map((link) => new URL(link.getAttribute("href") ?? "", location.href).pathname)),
+      ]);
+    const shopify = shown.map((path) => path.split("/products/")[1] ?? "").toSorted();
+    expect(shopify, `shopify's own filter for ${color}, in stock ${inStock}`).toEqual(expected.toSorted());
+    expect(
+      await typesenseHandles(`v.t.shopify.color-pattern.id:=[\`${color}\`] && inventory_available:${inStock}`),
+    ).toEqual(shopify);
+    expect(shopify).not.toContain(PARTIAL_PRODUCT_HANDLE);
+  }
+});

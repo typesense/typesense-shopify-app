@@ -32,7 +32,8 @@
       "values": [
         "Black",
         "Blue"
-      ]
+      ],
+      "linkedMetafield": null
     },
     {
       "name": "Size",
@@ -40,7 +41,8 @@
       "values": [
         "S",
         "M"
-      ]
+      ],
+      "linkedMetafield": null
     }
   ],
   "category": {
@@ -77,11 +79,17 @@
         "selectedOptions": [
           {
             "name": "Color",
-            "value": "Black"
+            "value": "Black",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           },
           {
             "name": "Size",
-            "value": "S"
+            "value": "S",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           }
         ],
         "inventoryItem": {
@@ -124,11 +132,17 @@
         "selectedOptions": [
           {
             "name": "Color",
-            "value": "Black"
+            "value": "Black",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           },
           {
             "name": "Size",
-            "value": "M"
+            "value": "M",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           }
         ],
         "inventoryItem": {
@@ -163,11 +177,17 @@
         "selectedOptions": [
           {
             "name": "Color",
-            "value": "Blue"
+            "value": "Blue",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           },
           {
             "name": "Size",
-            "value": "S"
+            "value": "S",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           }
         ],
         "inventoryItem": {
@@ -202,11 +222,17 @@
         "selectedOptions": [
           {
             "name": "Color",
-            "value": "Blue"
+            "value": "Blue",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           },
           {
             "name": "Size",
-            "value": "M"
+            "value": "M",
+            "optionValue": {
+              "linkedMetafieldValue": null
+            }
           }
         ],
         "inventoryItem": {

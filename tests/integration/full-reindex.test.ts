@@ -59,6 +59,30 @@ const productIdQueries: Array<unknown> = [];
 let bestSelling: ReadonlyArray<ReadonlyArray<number>> | null = [];
 // reads of the order that answer with no data before the rest answer bestSelling
 let bestSellingFailures = 0;
+// the store's metafield definitions, as the admin api lists them for each owner type
+let definitions: ReadonlyArray<Record<string, unknown> & { readonly ownerType: string }> = [];
+// metaobjects by gid, as nodes(ids:) answers them
+const metaobjects = new Map<string, unknown>();
+
+const FABRIC = "gid://shopify/MetaobjectDefinition/5";
+const LINEN = "gid://shopify/Metaobject/21";
+
+const definitionNode = (ownerType: string, key: string, type: string, name = key) => ({
+  ownerType,
+  namespace: "custom",
+  key,
+  name,
+  type: { name: type },
+  validations: type.endsWith("metaobject_reference") ? [{ name: "metaobject_definition_id", value: FABRIC }] : [],
+});
+
+// the selection asks for each definition through an alias named for its place in the sorted list
+const MATERIAL = definitionNode("PRODUCT", "material", "single_line_text_field");
+const FABRICS = definitionNode("PRODUCT", "fabric", "list.metaobject_reference");
+const FINISH = definitionNode("PRODUCTVARIANT", "finish", "single_line_text_field");
+
+const gids = (variables: Record<string, unknown>): ReadonlyArray<string> =>
+  Array.isArray(variables.ids) ? variables.ids.map(String) : [];
 
 const numeric = (gid: unknown) => String(gid).split("/").pop() ?? "";
 
@@ -121,6 +145,19 @@ const responses: FakeResponses = {
   // the reconcile after an articles build finds nothing new
   typesenseArticleIds: { articles: { pageInfo: page, nodes: [] } },
   typesenseBlogIds: { blogs: { pageInfo: page, nodes: [] } },
+  typesenseMetafieldDefinitions: (variables: Record<string, unknown>) => ({
+    metafieldDefinitions: {
+      pageInfo: page,
+      nodes: definitions.filter((d) => d.ownerType === variables.ownerType).map(({ ownerType: _, ...node }) => node),
+    },
+  }),
+  typesenseMetaobjectDefinitionTypes: (variables: Record<string, unknown>) => ({
+    nodes: gids(variables).map((id) => ({ id, type: "fabric" })),
+  }),
+  typesenseMetaobjects: (variables: Record<string, unknown>) => ({
+    nodes: gids(variables).map((id) => metaobjects.get(id) ?? null),
+  }),
+  typesenseTaxonomyValues: (variables: Record<string, unknown>) => ({ nodes: gids(variables).map(() => null) }),
   typesenseBulkRunning: { bulkOperations: { nodes: [] } },
   typesenseBulkRun: async (variables: Record<string, unknown>) => {
     const query = String(variables.query);
@@ -333,6 +370,24 @@ beforeAll(async () => {
   );
   files.set("pages", lines([pageLine("801"), pageLine("802", { title: "Draft [hidden]" })]));
   files.set(
+    "products-metafields",
+    lines([
+      {
+        ...productLine(1),
+        mf0: { value: JSON.stringify([LINEN, "gid://shopify/Metaobject/99"]) },
+        mf1: { value: "Cotton" },
+      },
+      { ...variantLine(1, 1), mf0: { value: "Matte" } },
+      { ...variantLine(1, 2), mf0: null },
+      { ...productLine(2), mf0: null, mf1: null },
+      { ...variantLine(2, 1), mf0: null },
+    ]),
+  );
+  files.set(
+    "products-two-definitions",
+    lines([{ ...productLine(1), mf0: { value: "Cotton" }, mf1: { value: "Soft" } }, variantLine(1, 1)]),
+  );
+  files.set(
     "products-sale",
     lines([productLine(1), variantLine(1, 1), { ...productLine(2), tags: ["synthetic", "Sale"] }, variantLine(2, 1)]),
   );
@@ -350,6 +405,8 @@ afterEach(() => {
   productIdQueries.length = 0;
   bestSelling = [];
   bestSellingFailures = 0;
+  definitions = [];
+  metaobjects.clear();
 });
 
 afterAll(async () => {
@@ -410,6 +467,82 @@ describe("full reindex", () => {
     ]);
     const asked = fresh.admin.calls.filter((c) => c.operation === "typesenseBestSelling");
     expect(asked.map((c) => c.variables.after)).toEqual([null, "1"]);
+  });
+
+  it("builds each metafield definition's values into the products, with a metaobject's name and swatch", async () => {
+    definitions = [MATERIAL, FABRICS, FINISH];
+    metaobjects.set(LINEN, {
+      id: LINEN,
+      type: "fabric",
+      displayName: "Linen",
+      fields: [{ key: "swatch", type: "color", value: "#c8b99a", reference: null }],
+    });
+    productsFile = "products-metafields";
+    const outcome = (await app.reindex.run("products", "manual")).unwrap();
+    expect(outcome?.report).toMatchObject({ written: 3, failed: 0 });
+
+    const product = {
+      m: { custom: { material: ["Cotton"], fabric: [{ id: LINEN, name: "Linen", color: "#c8b99a" }] } },
+    };
+    const docs = new Map((await docsIn(`${NS}_products`)).map((d) => [d.id, d]));
+    expect(docs.get("101")).toMatchObject({ p: product, v: { m: { custom: { finish: ["Matte"] } } } });
+    expect(docs.get("102")).toMatchObject({ p: product });
+    expect(docs.get("102")).not.toHaveProperty("v");
+    expect(docs.get("201")).not.toHaveProperty("p");
+    const fields = (await cluster.client.collections(`${NS}_products`).retrieve()).fields.map((f) => f.name);
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        "p.m.custom.material",
+        "p.m.custom.fabric.id",
+        "p.m.custom.fabric.name",
+        "v.m.custom.finish",
+      ]),
+    );
+    expect(app.admin.calls.filter((c) => c.operation === "typesenseMetaobjects").map((c) => c.variables)).toEqual([
+      { ids: [LINEN, "gid://shopify/Metaobject/99"] },
+    ]);
+  });
+
+  it("rebuilds products after a definition is added or changes type, and not after one is renamed", async () => {
+    definitions = [MATERIAL, FABRICS, FINISH];
+    productsFile = "products-metafields";
+    const built = services({ namespace: "definitions" });
+    (await built.reindex.run("products", "manual")).unwrap();
+    expect((await built.reindex.drift()).unwrap()).toEqual([]);
+
+    definitions = [{ ...MATERIAL, name: "Fabric content" }, FABRICS, FINISH];
+    expect((await built.reindex.drift()).unwrap()).toEqual([]);
+    definitions = [MATERIAL, FABRICS, FINISH, definitionNode("PRODUCT", "care", "single_line_text_field")];
+    expect((await built.reindex.drift()).unwrap()).toEqual([{ resource: "products", reason: "schema_change" }]);
+    definitions = [definitionNode("PRODUCT", "material", "number_integer"), FABRICS, FINISH];
+    expect((await built.reindex.drift()).unwrap()).toEqual([{ resource: "products", reason: "schema_change" }]);
+  });
+
+  // the build swaps with the definitions it read at its start, and the drift check skips a resource while it builds
+  it("rebuilds products again when a definition is added while a products build runs", async () => {
+    const texture = definitionNode("PRODUCT", "texture", "single_line_text_field");
+    definitions = [MATERIAL];
+    productsFile = "products-two-definitions";
+    const racing = services({ namespace: "definitions-race" });
+    onBulkRun = async (kind) => {
+      if (kind === "products") {
+        definitions = [MATERIAL, texture];
+      }
+    };
+    expect((await racing.tasks.run("sync.full-reindex", { resource: "products", reason: "manual" })).isOk()).toBe(true);
+    await vi.waitFor(
+      async () => {
+        const recent = (await racing.builds.recent("products")).unwrap();
+        expect(recent.map((b) => [b.reason, b.status, b.docsFailed])).toEqual([
+          ["schema_change", "DONE", 0],
+          ["manual", "DONE", 0],
+        ]);
+      },
+      { timeout: 20_000, interval: 100 },
+    );
+    expect((await docsIn("definitions-race_products")).map((d) => d.p)).toEqual([
+      { m: { custom: { material: ["Cotton"], texture: ["Soft"] } } },
+    ]);
   });
 
   it("builds products without ranks when the best-selling order cannot be read", async () => {

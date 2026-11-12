@@ -67,12 +67,16 @@ export const createScheduler = ({
   const schedules: ReadonlyArray<readonly [pattern: string, fire: () => void]> = [
     ["0 * * * *", () => tasks.submit("connection.probe", {})],
     ["0 3 * * *", refreshBestSelling],
-    ["30 3 * * *", reconcileTick(["products", "collections"], ["updated_at"])],
+    ["30 3 * * *", reconcileTick(["collections"], ["updated_at"])],
     ["0 4 * * 0", reconcileTick(["products", "collections"], ["id_diff"])],
-    // no webhook tells of a change to content. cron's minute field stops at 59, so an hour is minute 0
+    // no webhook tells of a change to content, of a metaobject edit or of a variant metafield set through the api.
+    // cron's minute field stops at 59, and an hour is minute 0
     [
       contentIntervalMinutes === 60 ? "0 * * * *" : `*/${contentIntervalMinutes} * * * *`,
-      reconcileTick(["articles", "pages"], ["updated_at", "id_diff"]),
+      () => {
+        reconcileTick(["products"], ["updated_at"])();
+        reconcileTick(["articles", "pages"], ["updated_at", "id_diff"])();
+      },
     ],
   ];
 

@@ -48,6 +48,10 @@ import {
   MetafieldsSet,
   MetafieldsSetMutation,
   MetaobjectDefinition,
+  MetaobjectDefinitionCreate,
+  MetaobjectDefinitionCreateMutation,
+  MetaobjectDefinitionDelete,
+  MetaobjectDefinitionDeleteMutation,
   MetaobjectDefinitionQuery,
   MetaobjectDelete,
   MetaobjectDeleteMutation,
@@ -352,8 +356,9 @@ export const deletePage = (admin: ShopifyAdmin, gid: string): Promise<Result<voi
 export const metafieldDefinitions = (
   admin: ShopifyAdmin,
   namespace: string,
+  ownerType: "PRODUCT" | "PRODUCTVARIANT",
 ): Promise<Result<ReadonlyArray<MetafieldDefinitionNode>, ShopifyAdminError>> =>
-  allNodes(admin, MetafieldDefinitionsQuery, MetafieldDefinitionNode, { namespace }).then(
+  allNodes(admin, MetafieldDefinitionsQuery, MetafieldDefinitionNode, { namespace, ownerType }).then(
     Result.map((definitions) => definitions.filter((d) => d.namespace === namespace)),
   );
 
@@ -404,6 +409,64 @@ export const clearSeoHidden = (admin: ShopifyAdmin, gids: ReadonlyArray<string>)
       schema: MetafieldsDelete,
     })
     .then(Result.andThen((data) => accepted("metafieldsDelete seo.hidden", data.metafieldsDelete)))
+    .then(Result.map(() => undefined));
+
+// up to 25 values in each request
+export const setMetafields = async (
+  admin: ShopifyAdmin,
+  metafields: ReadonlyArray<Record<string, unknown>>,
+): Promise<Result<void, HelperError>> => {
+  for (let i = 0; i < metafields.length; i += 25) {
+    const set = await admin
+      .graphql(MetafieldsSetMutation, { variables: { metafields: metafields.slice(i, i + 25) }, schema: MetafieldsSet })
+      .then(Result.andThen((data) => accepted("metafieldsSet", data.metafieldsSet)));
+    if (set.isErr()) {
+      return set;
+    }
+  }
+  return Result.ok(undefined);
+};
+
+// null when the store has no definition of the type
+export const metaobjectDefinitionId = (
+  admin: ShopifyAdmin,
+  type: string,
+): Promise<Result<string | null, ShopifyAdminError>> =>
+  admin
+    .graphql(MetaobjectDefinitionQuery, { variables: { type }, schema: MetaobjectDefinition })
+    .then(Result.map((data) => data.metaobjectDefinitionByType?.id ?? null));
+
+// the id of the type's definition, created when the store has none
+export const ensureMetaobjectDefinition = (
+  admin: ShopifyAdmin,
+  definition: { readonly type: string } & Record<string, unknown>,
+): Promise<Result<string, HelperError>> =>
+  metaobjectDefinitionId(admin, definition.type).then(
+    Result.andThenAsync(async (id: string | null): Promise<Result<string, HelperError>> =>
+      id !== null
+        ? Result.ok(id)
+        : admin
+            .graphql(MetaobjectDefinitionCreateMutation, {
+              variables: { definition },
+              schema: MetaobjectDefinitionCreate,
+            })
+            .then(
+              Result.andThen((data) =>
+                accepted(`metaobjectDefinitionCreate ${definition.type}`, data.metaobjectDefinitionCreate),
+              ),
+            )
+            .then(
+              Result.andThen(({ metaobjectDefinition }) =>
+                createdId("metaobjectDefinitionCreate")(metaobjectDefinition),
+              ),
+            ),
+    ),
+  );
+
+export const deleteMetaobjectDefinition = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(MetaobjectDefinitionDeleteMutation, { variables: { id: gid }, schema: MetaobjectDefinitionDelete })
+    .then(Result.andThen((data) => accepted(`metaobjectDefinitionDelete ${gid}`, data.metaobjectDefinitionDelete)))
     .then(Result.map(() => undefined));
 
 // a definition from shopify's standard list, enabled once per store

@@ -115,19 +115,17 @@ const setup = (
 };
 
 describe("schedules", () => {
-  it("runs the daily reconcile at 03:30 utc and not at start", LONG, async () => {
+  it("runs the daily collections reconcile at 03:30 utc and not at start", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, reconciles } = setup();
     await createScheduler(deps).start();
+    const collections = () => reconciles().filter((r) => r.resource === "collections");
     await advanceTo(Date.UTC(2026, 9, 8, 3, 29, 59));
-    expect(reconciles()).toEqual([]);
+    expect(collections()).toEqual([]);
     await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
-    expect(reconciles()).toEqual([
-      { resource: "products", since: null, mode: "updated_at" },
-      { resource: "collections", since: null, mode: "updated_at" },
-    ]);
+    expect(collections()).toEqual([{ resource: "collections", since: null, mode: "updated_at" }]);
     await vi.advanceTimersByTimeAsync(DAY);
-    expect(reconciles()).toHaveLength(4);
+    expect(collections()).toHaveLength(2);
   });
 
   it("runs the id diff on sunday at 04:00 utc", LONG, async () => {
@@ -144,7 +142,8 @@ describe("schedules", () => {
     ]);
   });
 
-  it("reconciles blog posts and pages both ways every 15 minutes", LONG, async () => {
+  // api edits of variant metafields and metaobject edits send no product webhook
+  it("reconciles product updates, and blog posts and pages both ways, every 15 minutes", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, reconciles } = setup([], { ...defaultIndexSettings, articles: true, pages: true });
     await createScheduler(deps).start();
@@ -152,6 +151,7 @@ describe("schedules", () => {
     expect(reconciles()).toEqual([]);
     await advanceTo(Date.UTC(2026, 9, 8, 3, 15));
     expect(reconciles()).toEqual([
+      { resource: "products", since: null, mode: "updated_at" },
       { resource: "articles", since: null, mode: "updated_at" },
       { resource: "articles", since: null, mode: "id_diff" },
       { resource: "pages", since: null, mode: "updated_at" },
@@ -183,13 +183,14 @@ describe("schedules", () => {
       await createScheduler(deps).start();
       running.push({ resource: "pages", mode: "id_diff", startedAt: "2026-10-08T03:00:00Z" });
       await advanceTo(Date.UTC(2026, 9, 8, 3, 5));
-      expect(reconciles()).toEqual([{ resource: "pages", since: null, mode: "updated_at" }]);
+      const pages = () => reconciles().filter((r) => r.resource === "pages");
+      expect(pages()).toEqual([{ resource: "pages", since: null, mode: "updated_at" }]);
       expect(logs).toContainEqual(
         expect.objectContaining({ msg: "scheduled reconcile skipped, the last run is still going", resource: "pages" }),
       );
       running.length = 0;
       await advanceTo(Date.UTC(2026, 9, 8, 3, 10));
-      expect(reconciles()).toHaveLength(3);
+      expect(pages()).toHaveLength(3);
     },
   );
 
@@ -209,12 +210,18 @@ describe("schedules", () => {
     const { deps, reconciles } = setup([], { ...defaultIndexSettings, collections: false, pages: true });
     await createScheduler(deps).start();
     await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
-    // the 03:30 daily run and the quarter hour fire together, in either order
     expect(
       reconciles()
         .map((r) => `${r.resource} ${r.mode}`)
         .toSorted(),
-    ).toEqual(["pages id_diff", "pages id_diff", "pages updated_at", "pages updated_at", "products updated_at"]);
+    ).toEqual([
+      "pages id_diff",
+      "pages id_diff",
+      "pages updated_at",
+      "pages updated_at",
+      "products updated_at",
+      "products updated_at",
+    ]);
   });
 
   it("probes at the top of every hour", LONG, async () => {
@@ -246,7 +253,7 @@ describe("schedules", () => {
       const { deps, reconciles } = setup();
       await createScheduler(deps).start();
       await advanceTo(Date.UTC(2026, 9, 8, 3, 30));
-      expect(reconciles()).toHaveLength(2);
+      expect(reconciles().filter((r) => r.resource === "collections")).toHaveLength(1);
     } finally {
       process.env.TZ = tz;
     }

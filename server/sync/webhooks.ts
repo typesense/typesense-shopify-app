@@ -40,6 +40,8 @@ export interface WebhooksDeps {
   readonly deleteLog: Pick<DeleteLog, "record">;
   readonly indexer: Pick<Indexer, "removeProducts" | "removeCollection">;
   readonly queueRefetch: QueueRefetch;
+  // collects definition changes into one schema check
+  readonly definitionsChanged: () => void;
   readonly store: Pick<StateStore, "put">;
   readonly log: Logger;
   readonly now: () => number;
@@ -91,6 +93,7 @@ export const createWebhooks = ({
   deleteLog,
   indexer,
   queueRefetch,
+  definitionsChanged,
   store,
   log,
   now,
@@ -127,6 +130,12 @@ export const createWebhooks = ({
     queueRefetch(resource, [id]);
     return done();
   };
+
+  // a delete names only the definition's id, and the check reads every definition again anyway
+  const definitionChanged = on(z.unknown(), () => {
+    definitionsChanged();
+    return done();
+  });
 
   const topics = new Map<string, Topic>([
     ["PRODUCTS_CREATE", on(IdPayload, ({ id }) => refetchLater("products", id))],
@@ -174,6 +183,9 @@ export const createWebhooks = ({
       ),
     ],
     ["SHOP_UPDATE", on(z.unknown(), () => tasks.run("lifecycle.shop-update", {}, SINGLE_ATTEMPT))],
+    ["METAFIELD_DEFINITIONS_CREATE", definitionChanged],
+    ["METAFIELD_DEFINITIONS_UPDATE", definitionChanged],
+    ["METAFIELD_DEFINITIONS_DELETE", definitionChanged],
   ]);
 
   return {

@@ -1,6 +1,7 @@
 import { Result } from "better-result";
 import { z } from "zod";
 import { Gid, gidKind, gidToId } from "../domain/ids";
+import { type IndexedMetafield, indexedMetafields, type MetafieldDefinition } from "../domain/metafields";
 import { decode } from "../lib/decode";
 import type { DecodeFailed } from "../lib/errors";
 
@@ -11,17 +12,44 @@ const SEO_HIDDEN = `seoHidden: metafield(namespace: "seo", key: "hidden") { valu
 const publicationArg = (publicationRef: string) =>
   `onlineStorePublished: publishedOnPublication(publicationId: ${publicationRef})`;
 
-export const productFields = (publicationRef: string) => `
+// the metafields a selection reads, each through an alias named for its place in the list. a bulk query allows five
+// connections and products use all five, aliased fields count as none
+export interface MetafieldSelection {
+  readonly product: ReadonlyArray<IndexedMetafield>;
+  readonly variant: ReadonlyArray<IndexedMetafield>;
+}
+
+export const metafieldSelection = (definitions: ReadonlyArray<MetafieldDefinition>): MetafieldSelection => {
+  const indexed = indexedMetafields(definitions);
+  return {
+    product: indexed.filter((m) => m.scope !== "v.m"),
+    variant: indexed.filter((m) => m.scope === "v.m"),
+  };
+};
+
+const metafieldAlias = (index: number) => `mf${index}`;
+
+const metafieldFields = (metafields: ReadonlyArray<IndexedMetafield>) =>
+  metafields
+    .map(
+      (m, i) =>
+        `${metafieldAlias(i)}: metafield(namespace: ${JSON.stringify(m.namespace)}, key: ${JSON.stringify(m.key)}) { value }`,
+    )
+    .join(" ");
+
+export const productFields = (publicationRef: string, selection: MetafieldSelection) => `
   id handle title descriptionHtml productType vendor tags status isGiftCard publishedAt templateSuffix createdAt updatedAt
   ${publicationArg(publicationRef)}
   ${SEO_HIDDEN}
-  options { name position values }
+  ${metafieldFields(selection.product)}
+  options { name position values linkedMetafield { namespace key } }
   category { fullName }
   featuredMedia { preview { image { url altText } } }`;
 
-export const VARIANT_FIELDS = `
+export const variantFields = (selection: MetafieldSelection) => `
   id title sku barcode price compareAtPrice position taxable availableForSale createdAt updatedAt inventoryQuantity inventoryPolicy
-  selectedOptions { name value }
+  ${metafieldFields(selection.variant)}
+  selectedOptions { name value optionValue { linkedMetafieldValue } }
   inventoryItem { id tracked requiresShipping measurement { weight { value unit } } }`;
 
 export const MEDIA_IMAGE_FIELDS = `id ... on MediaImage { image { url altText } }`;
@@ -49,12 +77,12 @@ export const REFETCH_VARIANTS_PAGE = 100;
 // refetch pages media, bulk returns all of it, both keep the same number of images
 export const MAX_IMAGES = 20;
 
-export const productsBulkQuery = (publicationId: string) => `{
+export const productsBulkQuery = (publicationId: string, selection: MetafieldSelection) => `{
   products {
     edges {
       node {
-        ${productFields(JSON.stringify(publicationId))}
-        variants { edges { node { ${VARIANT_FIELDS} media { edges { node { ${MEDIA_IMAGE_FIELDS} } } } } } }
+        ${productFields(JSON.stringify(publicationId), selection)}
+        variants { edges { node { ${variantFields(selection)} media { edges { node { ${MEDIA_IMAGE_FIELDS} } } } } } }
         media { edges { node { ${MEDIA_IMAGE_FIELDS} } } }
         collections { edges { node { ${COLLECTION_REF_FIELDS} } } }
       }
@@ -78,14 +106,14 @@ export const productIdsBulkQuery = `{
   products(query: "status:active AND published_status:published") { edges { node { id } } }
 }`;
 
-export const ProductsRefetchQuery = `#graphql
+export const productsRefetchQuery = (selection: MetafieldSelection) => `#graphql
   query typesenseProductsRefetch($ids: [ID!]!, $publicationId: ID!) {
     nodes(ids: $ids) {
       ... on Product {
-        ${productFields("$publicationId")}
+        ${productFields("$publicationId", selection)}
         variants(first: ${REFETCH_VARIANTS_PAGE}) {
           pageInfo { hasNextPage endCursor }
-          nodes { ${VARIANT_FIELDS} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
+          nodes { ${variantFields(selection)} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
         }
         media(first: ${MAX_IMAGES}) { nodes { ${MEDIA_IMAGE_FIELDS} } }
         collections(first: 250) { pageInfo { hasNextPage endCursor } nodes { ${COLLECTION_REF_FIELDS} } }
@@ -93,12 +121,12 @@ export const ProductsRefetchQuery = `#graphql
     }
   }`;
 
-export const ProductVariantsPageQuery = `#graphql
+export const productVariantsPageQuery = (selection: MetafieldSelection) => `#graphql
   query typesenseProductVariantsPage($id: ID!, $after: String) {
     product(id: $id) {
       variants(first: 250, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { ${VARIANT_FIELDS} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
+        nodes { ${variantFields(selection)} media(first: 1) { nodes { ${MEDIA_IMAGE_FIELDS} } } }
       }
     }
   }`;
@@ -149,7 +177,8 @@ const SeoHidden = z.object({ value: z.string() }).nullable();
 export const ProductStatus = z.enum(["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]);
 export type ProductStatus = z.infer<typeof ProductStatus>;
 
-export const ProductNode = z.object({
+// loose, the metafield aliases are read after it with the selection that asked for them
+export const ProductNode = z.looseObject({
   id: Gid,
   handle: z.string(),
   title: z.string(),
@@ -165,7 +194,14 @@ export const ProductNode = z.object({
   updatedAt: z.string(),
   onlineStorePublished: z.boolean(),
   seoHidden: SeoHidden,
-  options: z.array(z.object({ name: z.string(), position: z.number(), values: z.array(z.string()) })),
+  options: z.array(
+    z.object({
+      name: z.string(),
+      position: z.number(),
+      values: z.array(z.string()),
+      linkedMetafield: z.object({ namespace: z.string(), key: z.string() }).nullable(),
+    }),
+  ),
   category: z.object({ fullName: z.string() }).nullable(),
   featuredMedia: z.object({ preview: z.object({ image: Image.nullable() }).nullable() }).nullable(),
 });
@@ -174,7 +210,7 @@ export type ProductNode = z.infer<typeof ProductNode>;
 export const WeightUnit = z.enum(["GRAMS", "KILOGRAMS", "OUNCES", "POUNDS"]);
 export type WeightUnit = z.infer<typeof WeightUnit>;
 
-export const VariantNode = z.object({
+export const VariantNode = z.looseObject({
   id: Gid,
   title: z.string(),
   sku: z.string().nullable(),
@@ -188,7 +224,13 @@ export const VariantNode = z.object({
   updatedAt: z.string(),
   inventoryQuantity: z.number().nullable(),
   inventoryPolicy: z.enum(["DENY", "CONTINUE"]),
-  selectedOptions: z.array(z.object({ name: z.string(), value: z.string() })),
+  selectedOptions: z.array(
+    z.object({
+      name: z.string(),
+      value: z.string(),
+      optionValue: z.object({ linkedMetafieldValue: z.string().nullable() }),
+    }),
+  ),
   inventoryItem: z.object({
     id: Gid,
     tracked: z.boolean(),
@@ -226,7 +268,8 @@ export const RefetchProduct = ProductNode.extend({
 });
 export type RefetchProduct = z.infer<typeof RefetchProduct>;
 
-// a node of another type comes back as {}, only an object with an id is decoded, and strictly
+// a node of another type comes back as {}, only an object with an id is decoded. unknown keys stay, the metafield
+// aliases among them
 export const ProductsRefetchResult = z.object({ nodes: z.array(z.unknown()) });
 
 export const ProductVariantsPageResult = z.object({
@@ -297,11 +340,26 @@ export const ContentRefetchResult = z.object({ nodes: z.array(z.unknown()) });
 
 // ---- normalized inputs
 
+// read as the text shopify stores, its definition says how to type it
 export interface MetafieldValue {
   readonly namespace: string;
   readonly key: string;
-  readonly type: string;
   readonly value: string;
+}
+
+export interface TaxonomyValueInput {
+  readonly id: string;
+  readonly name: string;
+}
+
+// a metaobject a metafield references. search & discovery shows its first color field as the swatch
+export interface MetaobjectInput {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string | null;
+  readonly image: string | null;
+  // the taxonomy values a category metafield's metaobject stands for
+  readonly taxonomyValues: ReadonlyArray<TaxonomyValueInput>;
 }
 
 export interface ImageInput {
@@ -317,7 +375,12 @@ export interface VariantInput {
   readonly price: number;
   readonly compareAtPrice: number | null;
   readonly position: number;
-  readonly selectedOptions: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly selectedOptions: ReadonlyArray<{
+    readonly name: string;
+    readonly value: string;
+    // the metaobject this value stands for when its option is linked to a metafield
+    readonly linkedMetafieldValue: string | null;
+  }>;
   readonly inventoryQuantity: number;
   readonly inventoryPolicy: "DENY" | "CONTINUE";
   readonly inventoryItem: {
@@ -361,6 +424,7 @@ export interface ProductInput {
     readonly name: string;
     readonly position: number;
     readonly values: ReadonlyArray<string>;
+    readonly linkedMetafield: { readonly namespace: string; readonly key: string } | null;
   }>;
   readonly category: { readonly fullName: string; readonly ancestors: ReadonlyArray<string> } | null;
   readonly featuredImage: ImageInput | null;
@@ -432,15 +496,35 @@ export interface PageInput {
 
 export interface RawVariant {
   readonly node: VariantNode;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
   readonly media: ReadonlyArray<MediaNode>;
 }
 
 export interface RawProduct {
   readonly node: ProductNode;
+  readonly metafields: ReadonlyArray<MetafieldValue>;
   readonly variants: ReadonlyArray<RawVariant>;
   readonly media: ReadonlyArray<MediaNode>;
   readonly collections: ReadonlyArray<CollectionRef>;
 }
+
+const MetafieldAlias = z.object({ value: z.string() }).nullable();
+
+// an unset metafield comes back null and is left out
+const metafieldValues = (
+  node: Readonly<Record<string, unknown>>,
+  metafields: ReadonlyArray<IndexedMetafield>,
+  source: string,
+): Result<ReadonlyArray<MetafieldValue>, DecodeFailed> =>
+  decode(z.object(Object.fromEntries(metafields.map((_, i) => [metafieldAlias(i), MetafieldAlias]))), node, source).map(
+    (aliases) =>
+      metafields.flatMap((m, i) => {
+        const alias = aliases[metafieldAlias(i)];
+        return alias === null || alias === undefined
+          ? []
+          : [{ namespace: m.namespace, key: m.key, value: alias.value }];
+      }),
+  );
 
 const money = (value: string | null): number | null => {
   if (value === null) {
@@ -478,7 +562,11 @@ const normalizeVariant = (raw: RawVariant): VariantInput => {
     price: money(v.price) ?? 0,
     compareAtPrice: money(v.compareAtPrice),
     position: v.position,
-    selectedOptions: v.selectedOptions.map((o) => ({ name: o.name, value: o.value })),
+    selectedOptions: v.selectedOptions.map((o) => ({
+      name: o.name,
+      value: o.value,
+      linkedMetafieldValue: o.optionValue.linkedMetafieldValue,
+    })),
     inventoryQuantity: v.inventoryQuantity ?? 0,
     inventoryPolicy: v.inventoryPolicy,
     inventoryItem: {
@@ -492,7 +580,7 @@ const normalizeVariant = (raw: RawVariant): VariantInput => {
     availableForSale: v.availableForSale,
     createdAt: v.createdAt,
     updatedAt: v.updatedAt,
-    metafields: [],
+    metafields: raw.metafields,
     inventoryLevels: [],
   };
 };
@@ -523,13 +611,18 @@ export const normalizeProduct = (raw: RawProduct): ShopifyProductInput => {
     templateSuffix: p.templateSuffix === "" ? null : p.templateSuffix,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
-    options: p.options.map((o) => ({ name: o.name, position: o.position, values: [...o.values] })),
+    options: p.options.map((o) => ({
+      name: o.name,
+      position: o.position,
+      values: [...o.values],
+      linkedMetafield: o.linkedMetafield,
+    })),
     category: categoryOf(p.category),
     featuredImage: featured === null ? null : { url: featured.url, altText: featured.altText ?? null },
     images,
     variants: raw.variants.map(normalizeVariant).toSorted((a, b) => a.position - b.position),
     collections: raw.collections.map((c) => ({ id: gidToId(c.id), handle: c.handle, position: null })),
-    metafields: [],
+    metafields: raw.metafields,
     translations: {},
     contextualPricing: {},
   };
@@ -537,21 +630,28 @@ export const normalizeProduct = (raw: RawProduct): ShopifyProductInput => {
 
 export const rawFromRefetch = (
   product: RefetchProduct,
+  selection: MetafieldSelection,
   extra: {
     readonly variants?: ReadonlyArray<RefetchVariant>;
     readonly collections?: ReadonlyArray<CollectionRef>;
   } = {},
-): RawProduct => {
+): Result<RawProduct, DecodeFailed> => {
   const { variants, media, collections, ...node } = product;
-  return {
+  const rawVariants: Array<RawVariant> = [];
+  for (const { media: variantMedia, ...v } of [...variants.nodes, ...(extra.variants ?? [])]) {
+    const metafields = metafieldValues(v, selection.variant, "refetched variant metafields");
+    if (metafields.isErr()) {
+      return Result.err(metafields.error);
+    }
+    rawVariants.push({ node: v, metafields: metafields.value, media: variantMedia.nodes });
+  }
+  return metafieldValues(node, selection.product, "refetched product metafields").map((metafields) => ({
     node,
-    variants: [...variants.nodes, ...(extra.variants ?? [])].map(({ media: variantMedia, ...v }) => ({
-      node: v,
-      media: variantMedia.nodes,
-    })),
+    metafields,
+    variants: rawVariants,
     media: media.nodes,
     collections: [...collections.nodes, ...(extra.collections ?? [])],
-  };
+  }));
 };
 
 const hasId = (node: unknown): boolean => typeof node === "object" && node !== null && "id" in node;
@@ -578,9 +678,14 @@ export interface BulkLine {
 }
 
 // the product decodes first, then the first child that fails in line order is the error
-export const rawFromBulk = (parent: BulkLine, descendants: ReadonlyArray<BulkLine>): Result<RawProduct, DecodeFailed> =>
+export const rawFromBulk = (
+  parent: BulkLine,
+  descendants: ReadonlyArray<BulkLine>,
+  selection: MetafieldSelection,
+): Result<RawProduct, DecodeFailed> =>
   decode(ProductNode, parent.data, "bulk product").andThen((node) => {
-    const variantNodes: Array<VariantNode> = [];
+    const variantNodes: Array<RawVariant["node"]> = [];
+    const variantMetafields = new Map<string, ReadonlyArray<MetafieldValue>>();
     const variantMedia = new Map<string, Array<MediaNode>>();
     const media: Array<MediaNode> = [];
     const collections: Array<CollectionRef> = [];
@@ -588,7 +693,12 @@ export const rawFromBulk = (parent: BulkLine, descendants: ReadonlyArray<BulkLin
       const kind = line.id === null ? null : gidKind(line.id);
       const parentKind = line.parentId === null ? null : gidKind(line.parentId);
       if (kind === "ProductVariant") {
-        return decode(VariantNode, line.data, "bulk variant").map((v) => void variantNodes.push(v));
+        return decode(VariantNode, line.data, "bulk variant").andThen((v) =>
+          metafieldValues(v, selection.variant, "bulk variant metafields").map((metafields) => {
+            variantNodes.push(v);
+            variantMetafields.set(v.id, metafields);
+          }),
+        );
       }
       if (kind === "Collection") {
         return decode(CollectionRef, line.data, "bulk product collection").map((c) => void collections.push(c));
@@ -609,8 +719,18 @@ export const rawFromBulk = (parent: BulkLine, descendants: ReadonlyArray<BulkLin
         return Result.err(added.error);
       }
     }
-    const variants = variantNodes.map((v) => ({ node: v, media: variantMedia.get(v.id) ?? [] }));
-    return Result.ok({ node, variants, media, collections });
+    const variants = variantNodes.map((v) => ({
+      node: v,
+      metafields: variantMetafields.get(v.id) ?? [],
+      media: variantMedia.get(v.id) ?? [],
+    }));
+    return metafieldValues(node, selection.product, "bulk product metafields").map((metafields) => ({
+      node,
+      metafields,
+      variants,
+      media,
+      collections,
+    }));
   });
 
 export const decodeBulkCollection = (line: BulkLine): Result<CollectionNode, DecodeFailed> =>

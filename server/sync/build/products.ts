@@ -3,20 +3,23 @@ import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, ShopifyProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
 import { stripHtml } from "./html";
+import { type MetafieldContext, type MetafieldDocumentFields, metafieldDocumentFields } from "./metafields";
 import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
 import type { ProductSettings } from "./settings";
 
-export interface BuildContext {
+export interface ShopContext {
   readonly shopCurrency: string;
   readonly primaryLocale: string;
   readonly now: number;
 }
 
+export interface BuildContext extends ShopContext, MetafieldContext {}
+
 export const HIDDEN_MARKER = "[hidden]";
 
 const DEFAULT_VARIANT_TITLE = "Default Title";
 
-interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterFields {
+interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterFields, MetafieldDocumentFields {
   readonly id: string;
   readonly product_id: string;
   readonly title: string;
@@ -167,6 +170,7 @@ export const buildProductDocuments = (
     .map((o) => o.name)
     .filter((name) => !(name === "Title" && input.variants.length === 1));
   const category = categoryLevels(input.category);
+  const metafieldsOf = metafieldDocumentFields(ctx)(input);
   const collectionFields = settings.collections
     ? {
         collections: input.collections.map((c) => c.handle),
@@ -247,6 +251,7 @@ export const buildProductDocuments = (
         variant.inventoryPolicy === "CONTINUE" ||
         !variant.inventoryItem.tracked,
       position: variant.position,
+      ...metafieldsOf(variant),
       created_at: epochSeconds(variant.createdAt),
       updated_at: epochSeconds(variant.updatedAt),
     };
