@@ -7,6 +7,7 @@ import { Redacted } from "@server/lib/redacted";
 import { createBulk } from "@server/shopify/bulk";
 import { createCatalog, PUBLISHED } from "@server/shopify/catalog";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
+import { SEARCHABLE_FILTER } from "@typesense-shopify/storefront-config";
 import { RefetchProduct } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
@@ -282,6 +283,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   inventory_quantity: 0,
   inventory_policy: "deny",
   inventory_available: false,
+  seo_hidden: false,
   variants_inventory_count: 0,
   position: 1,
   created_at: 0,
@@ -412,6 +414,30 @@ describe("product refetch", () => {
     const report = (await services().refetch.products(["1001", "2001"])).unwrap();
     expect(report).toMatchObject({ written: 0, deleted: 2 });
     expect(await docsIn(PRODUCTS)).toEqual([]);
+  });
+
+  it("marks a product hidden from search with seo.hidden, and searchable again once the value is removed", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001")]);
+    const flags = async () => (await docsIn(PRODUCTS)).map((d) => [d.id, d.seo_hidden]);
+    shop.products.set("1001", productNode("1001", { seoHidden: { value: "1" } }));
+    expect((await services().refetch.products(["1001"])).unwrap()).toMatchObject({ written: 4, deleted: 0 });
+    expect(await flags()).toEqual([
+      ["10011", true],
+      ["10012", true],
+      ["10013", true],
+      ["10014", true],
+    ]);
+    expect(await productsWhere(SEARCHABLE_FILTER)).toEqual([]);
+
+    shop.products.set("1001", productNode("1001", { seoHidden: null }));
+    expect((await services().refetch.products(["1001"])).unwrap()).toMatchObject({ written: 4, deleted: 0 });
+    expect(await flags()).toEqual([
+      ["10011", false],
+      ["10012", false],
+      ["10013", false],
+      ["10014", false],
+    ]);
+    expect(await productsWhere(SEARCHABLE_FILTER)).toEqual(["1001"]);
   });
 
   it("does nothing before the products are built", async () => {
@@ -805,6 +831,31 @@ describe("reconcile", () => {
       expect.objectContaining({ id: "601", blog: expect.objectContaining({ title: "Notes", handle: "notes" }) }),
       expect.objectContaining({ id: "603", blog: expect.objectContaining({ title: "Journal" }) }),
     ]);
+  });
+
+  it("deletes a blog post and a page hidden with seo.hidden since a time, and writes them once it is removed", async () => {
+    await seed(ARTICLES, [storedArticle("601")]);
+    await seed(PAGES, [storedPage("801")]);
+    shop.articles.set("601", articleLine("601", { seoHidden: { value: "1" } }));
+    shop.pages.set("801", pageLine("801", { seoHidden: { value: "1" } }));
+    shop.changedContent = new Set(["601", "801"]);
+    const app = services({ settings: { articles: true, pages: true } });
+    const reconciled = async (expected: { written: number; deleted: number }) => {
+      for (const resource of ["articles", "pages"] as const) {
+        const report = (await app.reconcile.run(resource, "2026-09-01T00:00:00Z", "updated_at")).unwrap();
+        expect(report).toMatchObject({ resource, ...expected });
+      }
+    };
+
+    await reconciled({ written: 0, deleted: 1 });
+    expect(await docsIn(ARTICLES)).toEqual([]);
+    expect(await docsIn(PAGES)).toEqual([]);
+
+    shop.articles.set("601", articleLine("601", { seoHidden: null }));
+    shop.pages.set("801", pageLine("801", { seoHidden: null }));
+    await reconciled({ written: 1, deleted: 0 });
+    expect((await docsIn(ARTICLES)).map((d) => d.id)).toEqual(["601"]);
+    expect((await docsIn(PAGES)).map((d) => d.id)).toEqual(["801"]);
   });
 
   it("compares published pages with the index: deletes the gone and the unpublished, adds the missing", async () => {

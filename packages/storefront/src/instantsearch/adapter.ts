@@ -1,4 +1,4 @@
-import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
+import { SEARCHABLE_FILTER, type StorefrontConfig } from "@typesense-shopify/storefront-config";
 import TypesenseInstantSearchAdapter from "typesense-instantsearch-adapter";
 import type SearchClient from "typesense/lib/Typesense/SearchClient";
 import { PRODUCT_FIELDS } from "../search";
@@ -41,6 +41,7 @@ export const optionNames = async (
         collection: config.collections.products,
         q: "*",
         facet_by: "option_names",
+        filter_by: SEARCHABLE_FILTER,
         max_facet_values: limit,
         per_page: 0,
         ...grouped(config),

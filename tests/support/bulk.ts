@@ -75,6 +75,7 @@ export const productLine = (id: number, padding = 0) => ({
   createdAt: iso,
   updatedAt: iso,
   onlineStorePublished: true,
+  seoHidden: null,
   options: [{ name: "Size", position: 1, values: ["S", "M", "L"] }],
   category: { fullName: "Sporting Goods > Winter Sports" },
   featuredMedia: null,
@@ -145,6 +146,7 @@ export const articleLine = (id: string, patch: Readonly<Record<string, unknown>>
   updatedAt: iso,
   publishedAt: iso,
   isPublished: true,
+  seoHidden: null,
   image: null,
   author: { name: "Ada" },
   blog: {
@@ -168,6 +170,7 @@ export const pageLine = (id: string, patch: Readonly<Record<string, unknown>> = 
   updatedAt: iso,
   publishedAt: null,
   isPublished: true,
+  seoHidden: null,
   ...patch,
 });
 

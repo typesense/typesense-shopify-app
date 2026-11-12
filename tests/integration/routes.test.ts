@@ -153,6 +153,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   inventory_quantity: 0,
   inventory_policy: "deny",
   inventory_available: false,
+  seo_hidden: false,
   variants_inventory_count: 0,
   position: 1,
   created_at: 0,
@@ -595,6 +596,7 @@ describe("status route", () => {
         title: "Product 11",
         inShopify: true,
         problems: [],
+        hiddenFromSearch: false,
         documents: [
           {
             id: "1101",

@@ -47,6 +47,12 @@ describe("products schema", () => {
     }
   });
 
+  // every product carries it, a filter on a missing value would drop the product from search
+  it("declares seo_hidden as a required boolean the storefront can filter on", () => {
+    const fields = new Map(productsSchema("p", settings, { primaryLocale: "en" }).fields?.map((f) => [f.name, f]));
+    expect(fields.get("seo_hidden")).toEqual({ name: "seo_hidden", type: "bool" });
+  });
+
   // typesense tests a key against every pattern with std::regex_match and keeps the first match in hash order
   it("declares no pattern that also matches another pattern's keys", () => {
     for (const schema of [

@@ -1,4 +1,4 @@
-import type { StorefrontProduct } from "@typesense-shopify/storefront-config";
+import { SEARCHABLE_FILTER, type StorefrontProduct } from "@typesense-shopify/storefront-config";
 import type { InstantSearchOptions, UiState, Widget } from "instantsearch.js";
 import InstantSearch from "instantsearch.js/es/lib/InstantSearch";
 import { history } from "instantsearch.js/es/lib/routers";
@@ -237,7 +237,8 @@ export const startResults = async ({
   });
 
   search.addWidgets([
-    configure({ hitsPerPage: config.instant_search.hits_per_page.products }),
+    // the adapter joins filters to the refinements, its own filter_by would give way to them
+    configure({ hitsPerPage: config.instant_search.hits_per_page.products, filters: SEARCHABLE_FILTER }),
     searchBox({ container: box, placeholder: strings.placeholder }),
     stats({
       container: statsBox,

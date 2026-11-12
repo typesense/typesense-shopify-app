@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 describe("storefront search", () => {
-  it("asks for products grouped by product and for collections in one multi_search", () => {
+  it("asks for products grouped by product, leaving out those seo.hidden hides, and for collections in one multi_search", () => {
     expect(searchesFor(testConfig(), "jack")).toEqual({
       searches: [
         {
@@ -64,6 +64,7 @@ describe("storefront search", () => {
           query_by: "title,vendor",
           query_by_weights: "2,1",
           per_page: 6,
+          filter_by: "seo_hidden:false",
           include_fields: "id,handle,title,vendor,price,variants_min_price,variants_max_price,image,product_image",
           highlight_fields: "title",
           highlight_full_fields: "title",

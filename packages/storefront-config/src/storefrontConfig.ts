@@ -73,6 +73,14 @@ export type StorefrontProduct = {
   readonly product_image?: string;
 };
 
+// the document fields the storefront filters on. the server's documents extend these
+export type StorefrontFilterFields = {
+  readonly seo_hidden: boolean;
+};
+
+// shopify's search leaves out what seo.hidden hides, its collection pages still show it
+export const SEARCHABLE_FILTER = "seo_hidden:false" satisfies `${keyof StorefrontFilterFields}:false`;
+
 export type StorefrontCollection = {
   readonly id: string;
   readonly handle: string;

@@ -16,7 +16,7 @@ import { absentOnNotFound, type TypesenseCluster } from "../typesense/cluster";
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
-import { visibilityProblems } from "./build/products";
+import { isSeoHidden, visibilityProblems } from "./build/products";
 import { resourceEnabled } from "./fullReindex";
 import type { Reconcile } from "./reconcile";
 import { exportWhere, filterIn } from "./write";
@@ -84,6 +84,8 @@ export interface ProductLookup {
   readonly inShopify: boolean;
   // why the product is kept out of the index, empty when it belongs there
   readonly problems: ReadonlyArray<string>;
+  // indexed for collection pages, left out of search
+  readonly hiddenFromSearch: boolean;
   // in variant order
   readonly documents: ReadonlyArray<LookupDocument>;
 }
@@ -126,6 +128,7 @@ const notFound = (query: string): ProductLookup => ({
   title: null,
   inShopify: false,
   problems: [],
+  hiddenFromSearch: false,
   documents: [],
 });
 
@@ -293,6 +296,7 @@ export const createSyncStatus = ({
         title: input?.title ?? null,
         inShopify: input !== null,
         problems: input === null ? [] : visibilityProblems(input, settings, now()),
+        hiddenFromSearch: input !== null && isSeoHidden(input.seoHidden),
         documents,
       })),
     );

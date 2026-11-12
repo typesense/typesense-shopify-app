@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAdapter } from "../../packages/storefront/src/instantsearch/adapter";
 import { startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
 import { testConfig, testPage, testResultsPage } from "./support";
 
 interface Request {
   readonly indexName: string;
-  readonly params?: { readonly query?: string; readonly facetFilters?: unknown };
+  readonly params?: { readonly query?: string; readonly facetFilters?: unknown; readonly filters?: string };
 }
 
 const jacket = {
@@ -250,6 +251,37 @@ describe("results page", () => {
     blue?.querySelector("input")?.click();
     await vi.waitFor(() => expect(window.location.search).toContain("filter.v.option.color=Blue"));
     expect(new URLSearchParams(window.location.search).getAll("options[prefix]")).toEqual(["last"]);
+  });
+
+  it("leaves out the products seo.hidden hides from every search, refined or not", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&options%5Bprefix%5D=last");
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client });
+    await shown(".ts-results__card");
+    const requests = seen.flat();
+    expect(requests.length).toBeGreaterThan(1);
+    expect(requests.map((request) => request.params?.filters)).toEqual(requests.map(() => "seo_hidden:false"));
+  });
+
+  it("sends typesense the filter joined to the refinements, through the adapter", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&options%5Bprefix%5D=last");
+    const adapter = createAdapter(testConfig());
+    const empty = {
+      hits: [],
+      facet_counts: [],
+      found: 0,
+      out_of: 0,
+      page: 1,
+      search_time_ms: 0,
+      request_params: { collection_name: "s1_products", q: "jack", per_page: 24 },
+    };
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
+      results: [empty, empty],
+    });
+    await start({ searchClient: adapter.searchClient });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    const filters = (perform.mock.calls[0]?.[0].searches ?? []).map((search) => search.filter_by?.split(" && "));
+    expect(filters).toEqual([["seo_hidden:false", expect.stringMatching(/^vendor:/)], ["seo_hidden:false"]]);
   });
 
   it("shows the theme's results when the first search fails", async () => {

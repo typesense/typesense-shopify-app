@@ -30,6 +30,8 @@ import {
   CollectionDeleteMutation,
   CollectionNode,
   CollectionsQuery,
+  ContentPublished,
+  ContentPublishedQuery,
   Counts,
   CountsQuery,
   HandleNode,
@@ -41,6 +43,10 @@ import {
   MetafieldDefinitionDeleteMutation,
   MetafieldDefinitionNode,
   MetafieldDefinitionsQuery,
+  MetafieldsDelete,
+  MetafieldsDeleteMutation,
+  MetafieldsSet,
+  MetafieldsSetMutation,
   MetaobjectDefinition,
   MetaobjectDefinitionQuery,
   MetaobjectDelete,
@@ -364,6 +370,40 @@ export const deleteMetafieldDefinition = (admin: ShopifyAdmin, gid: string): Pro
   admin
     .graphql(MetafieldDefinitionDeleteMutation, { variables: { id: gid }, schema: MetafieldDefinitionDelete })
     .then(Result.andThen((data) => accepted(`metafieldDefinitionDelete ${gid}`, data.metafieldDefinitionDelete)))
+    .then(Result.map(() => undefined));
+
+export const publishedContent = (
+  admin: ShopifyAdmin,
+  gids: ReadonlyArray<string>,
+): Promise<Result<ReadonlyMap<string, boolean>, ShopifyAdminError>> =>
+  admin
+    .graphql(ContentPublishedQuery, { variables: { ids: gids }, schema: ContentPublished })
+    .then(
+      Result.map((data) => new Map(data.nodes.flatMap((n) => (n === null ? [] : [[n.id, n.isPublished] as const])))),
+    );
+
+const SEO_HIDDEN = { namespace: "seo", key: "hidden" } as const;
+
+// what the admin writes under the integer definition shopify's help recommends
+export const setSeoHidden = (admin: ShopifyAdmin, gids: ReadonlyArray<string>): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(MetafieldsSetMutation, {
+      variables: {
+        metafields: gids.map((ownerId) => ({ ownerId, ...SEO_HIDDEN, type: "number_integer", value: "1" })),
+      },
+      schema: MetafieldsSet,
+    })
+    .then(Result.andThen((data) => accepted("metafieldsSet seo.hidden", data.metafieldsSet)))
+    .then(Result.map(() => undefined));
+
+// clearing the value in the admin deletes the metafield
+export const clearSeoHidden = (admin: ShopifyAdmin, gids: ReadonlyArray<string>): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(MetafieldsDeleteMutation, {
+      variables: { metafields: gids.map((ownerId) => ({ ownerId, ...SEO_HIDDEN })) },
+      schema: MetafieldsDelete,
+    })
+    .then(Result.andThen((data) => accepted("metafieldsDelete seo.hidden", data.metafieldsDelete)))
     .then(Result.map(() => undefined));
 
 // a definition from shopify's standard list, enabled once per store

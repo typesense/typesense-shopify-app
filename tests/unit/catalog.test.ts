@@ -59,6 +59,7 @@ const article = (id: number) => ({
   updatedAt: null,
   publishedAt: "2026-10-01T00:00:00Z",
   isPublished: true,
+  seoHidden: null,
   image: null,
   author: null,
   blog: {
@@ -81,6 +82,7 @@ const contentPage = (id: number) => ({
   updatedAt: "2026-10-02T00:00:00Z",
   publishedAt: null,
   isPublished: false,
+  seoHidden: null,
 });
 
 const productGid = (id: number) => ({ id: `gid://shopify/Product/${id}` });

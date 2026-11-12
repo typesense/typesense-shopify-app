@@ -62,6 +62,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   inventory_quantity: 0,
   inventory_policy: "deny",
   inventory_available: false,
+  seo_hidden: false,
   variants_inventory_count: 0,
   position: 1,
   created_at: 0,
@@ -262,6 +263,7 @@ describe("product lookup", () => {
       title: "Alpine Jacket",
       inShopify: true,
       problems: ["status is draft"],
+      hiddenFromSearch: false,
       documents: [
         {
           id: "2001",
@@ -309,6 +311,13 @@ describe("product lookup", () => {
     expect(renamed.documents.map((d) => d.id)).toEqual(["4001"]);
   });
 
+  it("says an indexed product is left out of search when seo.hidden hides it", async () => {
+    const { status } = await setup();
+    shop.set("1004", { ...draft, id: "gid://shopify/Product/1004", status: "ACTIVE", seoHidden: { value: "1" } });
+    const lookup = (await status.lookupProduct("1004")).unwrap();
+    expect(lookup).toMatchObject({ productId: "1004", inShopify: true, problems: [], hiddenFromSearch: true });
+  });
+
   it("stops at a handle no product has", async () => {
     const { status, calls } = await setup();
     expect((await status.lookupProduct("no-such-handle")).unwrap()).toEqual({
@@ -317,6 +326,7 @@ describe("product lookup", () => {
       title: null,
       inShopify: false,
       problems: [],
+      hiddenFromSearch: false,
       documents: [],
     });
     expect(calls("typesenseProductsRefetch")).toEqual([]);

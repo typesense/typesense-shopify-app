@@ -445,6 +445,10 @@ function LookupResult({ lookup }: { readonly lookup: ProductLookup }) {
             ))}
           </s-unordered-list>
         </s-banner>
+      ) : lookup.hiddenFromSearch ? (
+        <s-banner tone="info" heading="Hidden from search">
+          Its seo.hidden metafield is 1. Search and the autocomplete leave it out, as Shopify's search does.
+        </s-banner>
       ) : null}
       {lookup.documents.length === 0 ? (
         <s-paragraph>No documents in the index.</s-paragraph>

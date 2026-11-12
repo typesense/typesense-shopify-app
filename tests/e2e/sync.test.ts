@@ -1,14 +1,21 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
+import { articles, pages, type PlannedContent } from "../../scripts/dev-store/data";
 import { forEachLimit } from "../../scripts/dev-store/helper";
+import type { HandleNode } from "../../scripts/dev-store/queries";
 import { gidToId, idToGid } from "@server/domain/ids";
 import {
+  clearSeoHidden,
   createArticle,
   createBlog,
   createPage,
   deletePage,
   deleteProduct,
+  markedArticles,
+  markedPages,
+  publishedContent,
   setAvailable,
+  setSeoHidden,
   updatePage,
 } from "../../scripts/dev-store/store";
 import { ignoreMoreTags } from "./support/config";
@@ -58,6 +65,28 @@ const nextRun = (at: number, intervalMs: number) => Math.ceil(at / intervalMs) *
 const contentRunAfter = (at: number, intervalMs: number) => {
   const next = nextRun(at, intervalMs);
   return next - at < SEARCH_LAG_MS ? next + intervalMs : next;
+};
+
+const POPULATE_MISSING = "store:populate's first page or post is missing or unpublished, run pnpm store:populate";
+
+const populatedGid = (nodes: ReadonlyArray<HandleNode>, planned: PlannedContent | undefined) => {
+  const node = nodes.find((n) => n.handle === planned?.handle);
+  if (node === undefined) {
+    throw new Error(POPULATE_MISSING);
+  }
+  return node.id;
+};
+
+const populated = async (admin: E2eEnvironment["admin"]): Promise<readonly [string, string]> => {
+  const gids = [
+    populatedGid((await markedPages(admin)).unwrap(), pages()[0]),
+    populatedGid((await markedArticles(admin)).unwrap(), articles()[0]),
+  ] as const;
+  const published = (await publishedContent(admin, gids)).unwrap();
+  if (!gids.every((gid) => published.get(gid) === true)) {
+    throw new Error(POPULATE_MISSING);
+  }
+  return [gidToId(gids[0]), gidToId(gids[1])];
 };
 
 const pre = await preflight(process.env);
@@ -231,6 +260,33 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
     expect(outOfStock.value.map((d) => d.inventory_available)).toEqual([false]);
   });
 
+  it("marks a product hidden from search with seo.hidden, and searchable again once the value is removed", async () => {
+    const product = await newProduct("seo-hidden");
+    await indexed(product, Date.now());
+    // a refetch the create left pending would read the metafield without its webhook
+    await refetchesSettled();
+    const flagged = (hidden: boolean) =>
+      waitFor(
+        `seo_hidden ${hidden}`,
+        docsOf(product),
+        allVariants(product, (d) => d.seo_hidden === hidden),
+        {
+          timeoutMs: VISIBLE_TIMEOUT,
+          from: Date.now(),
+        },
+      );
+
+    (await setSeoHidden(env().admin, [product.gid])).unwrap();
+    const hidden = await flagged(true);
+    recordTiming("seoHiddenVisibleMs", hidden.elapsedMs);
+    expect(hidden.value.map((d) => d.seo_hidden)).toEqual(product.variantIds.map(() => true));
+
+    (await clearSeoHidden(env().admin, [product.gid])).unwrap();
+    const shown = await flagged(false);
+    recordTiming("seoShownVisibleMs", shown.elapsedMs);
+    expect(shown.value.map((d) => d.seo_hidden)).toEqual(product.variantIds.map(() => false));
+  });
+
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
     "reconciles blog posts and pages on a scheduled run",
     async () => {
@@ -239,6 +295,10 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       (await sweepContent(admin)).unwrap();
       const page = async (label: string) =>
         gidToId((await createPage(admin, { ...name(label), isPublished: true })).unwrap().id);
+      // published long before this run, and only the seo.hidden write puts them in it
+      const [hiddenPage, hiddenPost] = await populated(admin);
+      const hidden = [idToGid("Page", hiddenPage), idToGid("Article", hiddenPost)];
+      (await clearSeoHidden(admin, hidden)).unwrap();
       try {
         const blog = (
           await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("blog").handle })
@@ -259,12 +319,17 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         const draft = await article("draft", { isPublished: false });
         const scheduled = await article("scheduled", { isPublished: false, publishDate: "2099-01-01T00:00:00Z" });
 
-        (await index.seedContent("pages", [seeded(edited), seeded(unpublished), seeded(deleted)])).unwrap();
+        (
+          await index.seedContent("pages", [seeded(edited), seeded(unpublished), seeded(deleted), seeded(hiddenPage)])
+        ).unwrap();
+        const seededBlog = { tags: [], blog: { id: "0", title: "seeded", handle: "seeded" } };
+        (await index.seedContent("articles", [{ ...seeded(hiddenPost), ...seededBlog }])).unwrap();
 
         const editedTitle = `${TEST_TAG} edited again ${stamp}`;
         (await updatePage(admin, idToGid("Page", edited), { title: editedTitle })).unwrap();
         (await updatePage(admin, idToGid("Page", unpublished), { isPublished: false })).unwrap();
         (await deletePage(admin, idToGid("Page", deleted))).unwrap();
+        (await setSeoHidden(admin, hidden)).unwrap();
 
         const changedAt = Date.now();
         const runAt = contentRunAfter(changedAt, contentIntervalMs);
@@ -279,8 +344,8 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         const reconciled = await waitFor(
           "the content run",
           async () => ({
-            pages: (await index.contentDocs("pages", [edited, unpublished, deleted, added])).unwrap(),
-            articles: (await index.contentDocs("articles", [posted, draft, scheduled])).unwrap(),
+            pages: (await index.contentDocs("pages", [edited, unpublished, deleted, added, hiddenPage])).unwrap(),
+            articles: (await index.contentDocs("articles", [posted, draft, scheduled, hiddenPost])).unwrap(),
           }),
           (docs) => JSON.stringify(docs) === JSON.stringify(expected),
           { timeoutMs: runAt - changedAt + RUN_MS, intervalMs: 5_000, from: changedAt },
@@ -288,6 +353,7 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         recordTiming("contentVisibleMs", reconciled.elapsedMs);
         expect(reconciled.value).toEqual(expected);
       } finally {
+        (await clearSeoHidden(admin, hidden)).unwrap();
         (await sweepContent(admin)).unwrap();
       }
     },
@@ -295,15 +361,19 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
   );
 
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
-    "rebuilds products and posts when the ignore tags change, and again when they change back",
+    "rebuilds products and posts when the ignore tags change, and again when they change back, seo.hidden read from the bulk export",
     async () => {
       const { admin, index, configPath } = env();
       // a run that stopped before restoring the config file leaves its own tag ignored, never the next run's
       const ignoredTag = `${TEST_TAG}-ignored-${stamp}`;
       (await sweepContent(admin)).unwrap();
+      const [, hiddenPost] = await populated(admin);
+      const hiddenPostGid = idToGid("Article", hiddenPost);
+      (await clearSeoHidden(admin, [hiddenPostGid])).unwrap();
       try {
         const createdAt = Date.now();
         const product = await newProduct("ignored", { sizes: ["One"], tags: [ignoredTag] });
+        const hiddenProduct = await newProduct("seo-hidden-rebuild", { sizes: ["One"] });
         const blog = (
           await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("ignored-blog").handle })
         ).unwrap();
@@ -319,21 +389,41 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
           ).unwrap().id,
         );
         await indexed(product, createdAt);
+        await indexed(hiddenProduct, createdAt);
+        (await setSeoHidden(admin, [hiddenProduct.gid, hiddenPostGid])).unwrap();
+        // the write's own refetch lands before the build, one after the swap would carry the flag into the new collection
+        await waitFor(
+          "seo_hidden true",
+          docsOf(hiddenProduct),
+          allVariants(hiddenProduct, (d) => d.seo_hidden),
+          {
+            timeoutMs: VISIBLE_TIMEOUT,
+            from: Date.now(),
+          },
+        );
+        await refetchesSettled();
         // the post would wait for the next content run, so it starts as an earlier run would have indexed it
         const blogFields = { tags: [ignoredTag], blog: { id: "0", title: "seeded", handle: "seeded" } };
         (await index.seedContent("articles", [{ ...seeded(post), ...blogFields }])).unwrap();
         const posts = async () => (await index.contentDocs("articles", [post])).unwrap();
         expect(await posts()).toEqual([{ id: post, title: "seeded" }]);
 
+        // pnpm dev loads the edited app on its next request, which a webhook for this product sends
+        const nudge = async () => (await updateTitle(admin, product.gid, `${TEST_TAG} ignored ${Date.now()}`)).unwrap();
         const changedAt = Date.now();
         const config = ignoreMoreTags(configPath, [ignoredTag]);
         try {
+          await nudge();
           recordTiming("settingsRebuildMs", (await rebuiltForSettings(changedAt)).elapsedMs);
           expect(await docsOf(product)()).toEqual([]);
           expect(await posts()).toEqual([]);
+          // a rebuilt collection starts empty and only the bulk export put these in it
+          expect((await docsOf(hiddenProduct)()).map((d) => d.seo_hidden)).toEqual([true]);
+          expect((await index.contentDocs("articles", [hiddenPost])).unwrap()).toEqual([]);
 
           const restoredAt = Date.now();
           config.restore();
+          await nudge();
           await rebuiltForSettings(restoredAt);
           expect((await docsOf(product)()).map((d) => d.id)).toEqual(product.variantIds);
           expect(await posts()).toEqual([{ id: post, title: name("ignored-post").title }]);
@@ -341,10 +431,11 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
           config.restore();
         }
       } finally {
+        (await clearSeoHidden(admin, [hiddenPostGid])).unwrap();
         (await sweepContent(admin)).unwrap();
       }
     },
-    VISIBLE_TIMEOUT + 2 * REBUILD_TIMEOUT + 60_000,
+    2 * VISIBLE_TIMEOUT + 2 * REBUILD_TIMEOUT + 90_000,
   );
 
   it("removes every variant document when the product is deleted", async () => {

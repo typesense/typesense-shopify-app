@@ -23,6 +23,11 @@ const raw = (name: string): unknown =>
 
 const fixture = (name: string) => normalizeProduct(rawFromRefetch(RefetchProduct.parse(raw(name))));
 
+const withSeoHidden = (value: string) =>
+  normalizeProduct(
+    rawFromRefetch(RefetchProduct.parse(Object.assign({}, raw("multi-variant"), { seoHidden: { value } }))),
+  );
+
 const settings = (overrides: Partial<IndexSettings> = {}): IndexSettings => ({
   ...defaultIndexSettings,
   ...overrides,
@@ -299,5 +304,20 @@ describe("visibility problems", () => {
     expect(visibilityProblems(allHidden, settings(), ctx.now)).toEqual(["every variant title contains [hidden]"]);
     expect(buildProductDocuments(allHidden, settings(), ctx)).toEqual([]);
     expect(visibilityProblems(fixture("hidden-variant"), settings(), ctx.now)).toEqual([]);
+  });
+});
+
+const flags = (value: string) => buildProductDocuments(withSeoHidden(value), settings(), ctx).map((d) => d.seo_hidden);
+
+describe("seo.hidden", () => {
+  // integer 1 from the admin, decimal 1.0, both hidden by shopify's own storefront
+  it.each(["1", "1.0"])("indexes every variant of a product whose seo.hidden is %j as hidden from search", (value) => {
+    expect(visibilityProblems(withSeoHidden(value), settings(), ctx.now)).toEqual([]);
+    expect(flags(value)).toEqual([true, true, true, true]);
+  });
+
+  // 0 shows the product again in shopify's help, 2 and boolean true were shown by shopify's storefront
+  it.each(["0", "2", "true"])("indexes a product whose seo.hidden is %j as searchable", (value) => {
+    expect(flags(value)).toEqual([false, false, false, false]);
   });
 });

@@ -1,8 +1,9 @@
-import type {
-  StorefrontCollection,
-  StorefrontConfig,
-  StorefrontNode,
-  StorefrontProduct,
+import {
+  SEARCHABLE_FILTER,
+  type StorefrontCollection,
+  type StorefrontConfig,
+  type StorefrontNode,
+  type StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
 import type { SearchResponse } from "typesense/lib/Typesense/Documents";
 
@@ -54,6 +55,7 @@ export const searchesFor = (config: StorefrontConfig, q: string) => ({
       query_by: config.query.query_by.join(","),
       query_by_weights: config.query.query_by_weights.join(","),
       per_page: config.autocomplete.hits_per_page.products,
+      filter_by: SEARCHABLE_FILTER,
       include_fields: Object.keys(PRODUCT_FIELDS).join(","),
       ...highlighted,
       ...(config.show_products ? { group_by: "product_id", group_limit: 1 } : {}),

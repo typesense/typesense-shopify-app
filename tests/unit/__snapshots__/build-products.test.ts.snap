@@ -31,6 +31,7 @@ exports[`product documents > builds a single default variant without a variant t
   "published_at": 1788253200,
   "recently_ordered_count": 0,
   "requires_shipping": true,
+  "seo_hidden": false,
   "tags": [
     "outdoor",
     "winter",
@@ -95,6 +96,7 @@ exports[`product documents > builds one document per variant 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2001",
     "tags": [
       "outdoor",
@@ -157,6 +159,7 @@ exports[`product documents > builds one document per variant 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2002",
     "tags": [
       "outdoor",
@@ -221,6 +224,7 @@ exports[`product documents > builds one document per variant 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2003",
     "tags": [
       "outdoor",
@@ -283,6 +287,7 @@ exports[`product documents > builds one document per variant 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2004",
     "tags": [
       "outdoor",
@@ -374,6 +379,7 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2001",
     "tags": [
       "outdoor",
@@ -456,6 +462,7 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2002",
     "tags": [
       "outdoor",
@@ -544,6 +551,7 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2003",
     "tags": [
       "outdoor",
@@ -626,6 +634,7 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
     "published_at": 1788253200,
     "recently_ordered_count": 0,
     "requires_shipping": true,
+    "seo_hidden": false,
     "sku": "SKU-2004",
     "tags": [
       "outdoor",

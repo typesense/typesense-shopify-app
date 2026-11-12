@@ -1,4 +1,4 @@
-import { optionKey, type StorefrontProduct } from "@typesense-shopify/storefront-config";
+import { optionKey, type StorefrontFilterFields, type StorefrontProduct } from "@typesense-shopify/storefront-config";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
@@ -16,7 +16,7 @@ export const HIDDEN_MARKER = "[hidden]";
 
 const DEFAULT_VARIANT_TITLE = "Default Title";
 
-interface ProductDocumentFields extends StorefrontProduct {
+interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterFields {
   readonly id: string;
   readonly product_id: string;
   readonly title: string;
@@ -73,6 +73,9 @@ export const hasIgnoredTag = (tags: ReadonlyArray<string>, ignore: ReadonlyArray
   const wanted = new Set(ignore.map((t) => t.trim().toLowerCase()));
   return tags.some((t) => wanted.has(t.trim().toLowerCase()));
 };
+
+// shopify's search leaves the item out when seo.hidden is 1, whatever the metafield's type
+export const isSeoHidden = (value: string | null): boolean => value !== null && Number(value) === 1;
 
 // every rule that keeps the product out of the index, empty when it is indexed
 export const visibilityProblems = (input: ProductInput, settings: ProductSettings, now: number): ReadonlyArray<string> => [
@@ -193,6 +196,7 @@ export const buildProductDocuments = (
     ...(productImage !== undefined ? { product_image: productImage } : {}),
     ...(category !== undefined ? { category } : {}),
     ...collectionFields,
+    seo_hidden: isSeoHidden(input.seoHidden),
     // the default sort field is required, order counts replace the 0 once they are tracked
     recently_ordered_count: 0,
     popularity: 0,

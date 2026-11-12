@@ -1,3 +1,4 @@
+import type { StorefrontFilterFields } from "@typesense-shopify/storefront-config";
 import type { CollectionFieldSchema } from "typesense/lib/Typesense/Collection";
 import type { CollectionCreateSchema } from "typesense/lib/Typesense/Collections";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
@@ -117,6 +118,7 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("inventory_quantity", "int32"),
   field("inventory_policy", "string", facet),
   field("inventory_available", "bool", facet),
+  field("seo_hidden" satisfies keyof StorefrontFilterFields, "bool"),
   field("variants_inventory_count", "int32"),
   field("locations_inventory.*", "int32", optional),
   field("position", "int32"),

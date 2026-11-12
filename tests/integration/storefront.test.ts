@@ -372,7 +372,7 @@ describe("storefront config", () => {
     expect(small.hits.map((hit) => hit.handle)).toEqual(["canvas-tote"]);
   });
 
-  it("ranks the option names by the products that have them", async () => {
+  it("ranks the option names by the products search shows that have them", async () => {
     const shop = publisherFor("990209");
     const physical = `${shop.ns}_products__1`;
     await cluster.client.collections().create({
@@ -380,18 +380,20 @@ describe("storefront config", () => {
       fields: [
         { name: "product_id", type: "string", facet: true },
         { name: "option_names", type: "string[]", facet: true },
+        { name: "seo_hidden", type: "bool" },
       ],
     });
     await cluster.client.aliases().upsert(`${shop.ns}_products`, { collection_name: physical });
-    // one product with three sizes, two products with a color
+    // one product with three sizes, two products with a color, three hidden by seo.hidden with a material
     await cluster.client
       .collections(physical)
       .documents()
       .import(
         [
-          ...["1", "2", "3"].map((id) => ({ id, product_id: "a", option_names: ["Size"] })),
-          { id: "4", product_id: "b", option_names: ["Color"] },
-          { id: "5", product_id: "c", option_names: ["Color"] },
+          ...["1", "2", "3"].map((id) => ({ id, product_id: "a", option_names: ["Size"], seo_hidden: false })),
+          { id: "4", product_id: "b", option_names: ["Color"], seo_hidden: false },
+          { id: "5", product_id: "c", option_names: ["Color"], seo_hidden: false },
+          ...["d", "e", "f"].map((id) => ({ id, product_id: id, option_names: ["Material"], seo_hidden: true })),
         ],
         { action: "create" },
       );

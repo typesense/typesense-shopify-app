@@ -6,12 +6,15 @@ import type { DecodeFailed } from "../lib/errors";
 
 // selections shared by the bulk export and the nodes refetch, both paths must decode to the same shapes
 
+const SEO_HIDDEN = `seoHidden: metafield(namespace: "seo", key: "hidden") { value }`;
+
 const publicationArg = (publicationRef: string) =>
   `onlineStorePublished: publishedOnPublication(publicationId: ${publicationRef})`;
 
 export const productFields = (publicationRef: string) => `
   id handle title descriptionHtml productType vendor tags status isGiftCard publishedAt templateSuffix createdAt updatedAt
   ${publicationArg(publicationRef)}
+  ${SEO_HIDDEN}
   options { name position values }
   category { fullName }
   featuredMedia { preview { image { url altText } } }`;
@@ -34,11 +37,12 @@ export const collectionFields = (publicationRef: string) => `
 // isPublished is the online store's flag for content, there is no publication to ask
 export const ARTICLE_FIELDS = `
   id title handle body tags templateSuffix createdAt updatedAt publishedAt isPublished
+  ${SEO_HIDDEN}
   image { url altText }
   author { name }
   blog { id title handle commentPolicy createdAt updatedAt }`;
 
-export const PAGE_FIELDS = `id title handle body templateSuffix createdAt updatedAt publishedAt isPublished`;
+export const PAGE_FIELDS = `id title handle body templateSuffix createdAt updatedAt publishedAt isPublished ${SEO_HIDDEN}`;
 
 export const REFETCH_VARIANTS_PAGE = 100;
 
@@ -140,6 +144,8 @@ export const MediaNode = z.object({
 });
 export type MediaNode = z.infer<typeof MediaNode>;
 
+const SeoHidden = z.object({ value: z.string() }).nullable();
+
 export const ProductStatus = z.enum(["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]);
 export type ProductStatus = z.infer<typeof ProductStatus>;
 
@@ -158,6 +164,7 @@ export const ProductNode = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   onlineStorePublished: z.boolean(),
+  seoHidden: SeoHidden,
   options: z.array(z.object({ name: z.string(), position: z.number(), values: z.array(z.string()) })),
   category: z.object({ fullName: z.string() }).nullable(),
   featuredMedia: z.object({ preview: z.object({ image: Image.nullable() }).nullable() }).nullable(),
@@ -258,6 +265,7 @@ export const ArticleNode = z.object({
   updatedAt: z.string().nullable(),
   publishedAt: z.string().nullable(),
   isPublished: z.boolean(),
+  seoHidden: SeoHidden,
   image: Image.nullable(),
   author: z.object({ name: z.string() }).nullable(),
   blog: z.object({
@@ -281,6 +289,7 @@ export const PageNode = z.object({
   updatedAt: z.string(),
   publishedAt: z.string().nullable(),
   isPublished: z.boolean(),
+  seoHidden: SeoHidden,
 });
 export type PageNode = z.infer<typeof PageNode>;
 
@@ -344,6 +353,7 @@ export interface ProductInput {
   readonly isGiftCard: boolean;
   readonly publishedAt: string | null;
   readonly onlineStorePublished: boolean;
+  readonly seoHidden: string | null;
   readonly templateSuffix: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -393,6 +403,7 @@ export interface ArticleInput {
     readonly updatedAt: string | null;
   };
   readonly isPublished: boolean;
+  readonly seoHidden: string | null;
   readonly templateSuffix: string | null;
   readonly createdAt: string;
   readonly updatedAt: string | null;
@@ -407,6 +418,7 @@ export interface PageInput {
   readonly handle: string;
   readonly bodyHtml: string;
   readonly isPublished: boolean;
+  readonly seoHidden: string | null;
   readonly templateSuffix: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -502,6 +514,7 @@ export const normalizeProduct = (raw: RawProduct): ProductInput => {
     isGiftCard: p.isGiftCard,
     publishedAt: p.publishedAt,
     onlineStorePublished: p.onlineStorePublished,
+    seoHidden: p.seoHidden?.value ?? null,
     templateSuffix: p.templateSuffix === "" ? null : p.templateSuffix,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
@@ -637,6 +650,7 @@ export const normalizeArticle = (a: ArticleNode): ArticleInput => ({
     updatedAt: a.blog.updatedAt,
   },
   isPublished: a.isPublished,
+  seoHidden: a.seoHidden?.value ?? null,
   templateSuffix: blankToNull(a.templateSuffix),
   createdAt: a.createdAt,
   updatedAt: a.updatedAt,
@@ -650,6 +664,7 @@ export const normalizePage = (p: PageNode): PageInput => ({
   handle: p.handle,
   bodyHtml: p.body,
   isPublished: p.isPublished,
+  seoHidden: p.seoHidden?.value ?? null,
   templateSuffix: blankToNull(p.templateSuffix),
   createdAt: p.createdAt,
   updatedAt: p.updatedAt,

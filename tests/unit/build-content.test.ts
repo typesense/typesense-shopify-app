@@ -22,6 +22,7 @@ const articleNode = (patch: Partial<ArticleNode> = {}): ArticleNode =>
     updatedAt: "2026-10-02T09:00:00Z",
     publishedAt: "2026-10-01T10:00:00Z",
     isPublished: true,
+    seoHidden: null,
     image: { url: "https://cdn.shopify.com/a.jpg", altText: null },
     author: { name: "Ada" },
     blog: {
@@ -46,6 +47,7 @@ const pageNode = (patch: Partial<PageNode> = {}): PageNode =>
     updatedAt: "2026-10-05T00:00:00Z",
     publishedAt: null,
     isPublished: true,
+    seoHidden: null,
     ...patch,
   });
 
@@ -118,6 +120,11 @@ describe("article documents", () => {
     }
   });
 
+  it("leaves out an article whose seo.hidden is 1", () => {
+    expect(buildArticleDocument(article({ seoHidden: { value: "1" } }), settings(), ctx)).toBeNull();
+    expect(buildArticleDocument(article({ seoHidden: { value: "0" } }), settings(), ctx)).not.toBeNull();
+  });
+
   it("keeps a blank template suffix out of the document", () => {
     expect(buildArticleDocument(article(), settings(), ctx)).not.toHaveProperty("template_suffix");
     expect(buildArticleDocument(article({ templateSuffix: "long" }), settings(), ctx)?.template_suffix).toBe("long");
@@ -145,5 +152,10 @@ describe("page documents", () => {
     ]) {
       expect(buildPageDocument(input, ctx)).toBeNull();
     }
+  });
+
+  it("leaves out a page whose seo.hidden is 1", () => {
+    expect(buildPageDocument(page({ seoHidden: { value: "1" } }), ctx)).toBeNull();
+    expect(buildPageDocument(page({ seoHidden: { value: "0" } }), ctx)).not.toBeNull();
   });
 });

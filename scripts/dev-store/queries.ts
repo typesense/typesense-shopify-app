@@ -323,6 +323,39 @@ export const MetafieldDefinitionDelete = z.object({
   metafieldDefinitionDelete: z.object({ userErrors: UserErrors }),
 });
 
+export const ContentPublishedQuery = `#graphql
+  query devStoreContentPublished($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Page { id isPublished }
+      ... on Article { id isPublished }
+    }
+  }`;
+
+// a deleted page or post comes back as null
+export const ContentPublished = z.object({
+  nodes: z.array(z.object({ id: z.string(), isPublished: z.boolean() }).nullable()),
+});
+
+export const MetafieldsSetMutation = `#graphql
+  mutation devStoreMetafieldsSet($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const MetafieldsSet = z.object({ metafieldsSet: z.object({ userErrors: UserErrors }) });
+
+export const MetafieldsDeleteMutation = `#graphql
+  mutation devStoreMetafieldsDelete($metafields: [MetafieldIdentifierInput!]!) {
+    metafieldsDelete(metafields: $metafields) {
+      deletedMetafields { ownerId }
+      userErrors { field message }
+    }
+  }`;
+
+export const MetafieldsDelete = z.object({ metafieldsDelete: z.object({ userErrors: UserErrors }) });
+
 export const MetaobjectDefinitionQuery = `#graphql
   query devStoreMetaobjectDefinition($type: String!) {
     metaobjectDefinitionByType(type: $type) { id }
