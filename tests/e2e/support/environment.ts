@@ -17,8 +17,6 @@ export interface E2eEnvironment {
   readonly publicationId: string;
   // why the content test cannot run, null when it can. a failed content build fails it, not skips it
   readonly contentSkip: string | null;
-  // how often the app reconciles content, from its config file
-  readonly contentIntervalMs: number;
   // the config file pnpm dev reads
   readonly configPath: string;
 }
@@ -107,7 +105,6 @@ export const preflight = async (env: Readonly<Record<string, string | undefined>
       index,
       publicationId: publicationId.value,
       contentSkip,
-      contentIntervalMs: config.value.shopify.reconcile.content_interval_minutes * 60_000,
       configPath,
     },
   };

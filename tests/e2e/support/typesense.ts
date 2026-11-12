@@ -12,6 +12,7 @@ import type { TypesenseRequestError } from "@server/typesense/errors";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { resourceName } from "@server/typesense/naming";
 import type { DecodeFailed } from "@server/lib/errors";
+import type { ReconcileMode, SyncResource } from "@server/tasks/contracts";
 
 export const ContentDoc = z.object({ id: z.string(), title: z.string() });
 export type ContentDoc = z.infer<typeof ContentDoc>;
@@ -48,6 +49,8 @@ export interface TypesenseIndex {
   ): Promise<Result<ReadonlyMap<string, number | null>, TypesenseRequestError | DecodeFailed>>;
   setBestSellingRanks(ranks: ReadonlyMap<string, number>): Promise<Result<void, TypesenseRequestError>>;
   refetchRecord(): Promise<Result<RefetchState | null, StateStoreError>>;
+  // when the last finished run of a resource and mode started, null before the first
+  reconcileStartedAt(resource: SyncResource, mode: ReconcileMode): Promise<Result<string | null, StateStoreError>>;
   latestBuild(resource: string): Promise<Result<LatestBuild | null, StateStoreError>>;
   contentDocs(
     resource: ContentResource,
@@ -134,6 +137,10 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
       return Result.ok(undefined);
     },
     refetchRecord: () => store.get("refetch", stateIds.refetch("products")),
+    reconcileStartedAt: (resource, mode) =>
+      store
+        .get("reconcile", stateIds.reconcile(resource, mode))
+        .then(Result.map((state) => state?.lastStartedAt ?? null)),
     // build ids are start times in milliseconds
     latestBuild: (resource) =>
       store.list("build").then(

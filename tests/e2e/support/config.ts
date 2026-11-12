@@ -1,5 +1,6 @@
 import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { fromFile } from "@server/config/toolConfig";
 import { defaultIndexSettings } from "@server/domain/indexSettings";
 
 // pnpm dev loads the app again after an edit to a module it imports, and the new app reads the config file and runs
@@ -12,30 +13,29 @@ export const reloadApp = () => {
 };
 
 const ConfigFile = z.looseObject({
+  shopify: z.looseObject({ reconcile: z.looseObject({}).optional() }).optional(),
   settings: z
     .looseObject({ indexing: z.looseObject({ ignoreTags: z.array(z.string()).optional() }).optional() })
     .optional(),
 });
+type ConfigFile = z.infer<typeof ConfigFile>;
 
 export interface EditedConfig {
   // puts the file back as it was and reloads the app, once
   restore(): void;
 }
 
-// adds to the ignore tags of the config file pnpm dev reads, and reloads the app
-export const ignoreMoreTags = (path: string, tags: ReadonlyArray<string>): EditedConfig => {
+// writes the config file pnpm dev reads and reloads the app
+const editConfig = (path: string, edit: (file: ConfigFile) => ConfigFile): EditedConfig => {
   const original = readFileSync(path, "utf8");
-  const file = ConfigFile.parse(JSON.parse(original));
-  const indexing = file.settings?.indexing;
-  const edited = {
-    ...file,
-    settings: {
-      ...file.settings,
-      indexing: { ...indexing, ignoreTags: [...(indexing?.ignoreTags ?? defaultIndexSettings.ignoreTags), ...tags] },
-    },
-  };
+  const edited = `${JSON.stringify(edit(ConfigFile.parse(JSON.parse(original))), null, 2)}\n`;
+  // a bad edit fails here and names the key, not later as an app that never loads
+  const checked = fromFile(path, edited);
+  if (checked.isErr()) {
+    throw checked.error;
+  }
   try {
-    writeFileSync(path, `${JSON.stringify(edited, null, 2)}\n`);
+    writeFileSync(path, edited);
     reloadApp();
   } catch (cause) {
     writeFileSync(path, original);
@@ -53,3 +53,21 @@ export const ignoreMoreTags = (path: string, tags: ReadonlyArray<string>): Edite
     },
   };
 };
+
+export const ignoreMoreTags = (path: string, tags: ReadonlyArray<string>): EditedConfig =>
+  editConfig(path, (file) => {
+    const indexing = file.settings?.indexing;
+    return {
+      ...file,
+      settings: {
+        ...file.settings,
+        indexing: { ...indexing, ignoreTags: [...(indexing?.ignoreTags ?? defaultIndexSettings.ignoreTags), ...tags] },
+      },
+    };
+  });
+
+export const setContentInterval = (path: string, minutes: number): EditedConfig =>
+  editConfig(path, (file) => ({
+    ...file,
+    shopify: { ...file.shopify, reconcile: { ...file.shopify?.reconcile, content_interval_minutes: minutes } },
+  }));

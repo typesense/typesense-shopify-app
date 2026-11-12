@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { REFETCH_VARIANTS_PAGE } from "@server/shopify/normalize";
 import { articles, pages, type PlannedContent, rankedCollections } from "../../scripts/dev-store/data";
 import { forEachLimit } from "../../scripts/dev-store/helper";
@@ -18,7 +18,7 @@ import {
   setSeoHidden,
   updatePage,
 } from "../../scripts/dev-store/store";
-import { ignoreMoreTags, reloadApp } from "./support/config";
+import { ignoreMoreTags, reloadApp, setContentInterval } from "./support/config";
 import { type E2eEnvironment, preflight } from "./support/environment";
 import { recordTiming, writeResults } from "./support/results";
 import {
@@ -47,6 +47,9 @@ const BURST_CONCURRENCY = 5;
 // shopify's search yet, so the test waits for the run after that one, and gives a run two minutes
 const SEARCH_LAG_MS = 60_000;
 const RUN_MS = 2 * 60_000;
+// the shortest interval the config file allows, set while the content test runs
+const CONTENT_INTERVAL_MINUTES = 1;
+const CONTENT_INTERVAL_MS = CONTENT_INTERVAL_MINUTES * 60_000;
 // a reload, the startup steps and the builds of the dev store's catalog take well under a minute
 const REBUILD_TIMEOUT = 3 * 60_000;
 
@@ -60,13 +63,6 @@ const seeded = (id: string) => ({
   created_at: 0,
   updated_at: 0,
 });
-
-const nextRun = (at: number, intervalMs: number) => Math.ceil(at / intervalMs) * intervalMs;
-
-const contentRunAfter = (at: number, intervalMs: number) => {
-  const next = nextRun(at, intervalMs);
-  return next - at < SEARCH_LAG_MS ? next + intervalMs : next;
-};
 
 const POPULATE_MISSING = "store:populate's first page or post is missing or unpublished, run pnpm store:populate";
 
@@ -110,13 +106,13 @@ const docsOf = (product: TestProduct) => async () => (await env().index.productD
 const allVariants = (product: TestProduct, check: (doc: ProductDoc) => boolean) => (docs: ReadonlyArray<ProductDoc>) =>
   docs.map((d) => d.id).join(",") === product.variantIds.join(",") && docs.every(check);
 
-const indexed = (product: TestProduct, from: number) =>
+const indexed = (product: TestProduct, from: number, timeoutMs = VISIBLE_TIMEOUT) =>
   waitFor(
     "variant documents",
     docsOf(product),
     allVariants(product, () => true),
     {
-      timeoutMs: VISIBLE_TIMEOUT,
+      timeoutMs,
       from,
     },
   );
@@ -291,7 +287,7 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
     "reconciles blog posts and pages on a scheduled run",
     async () => {
-      const { admin, index, contentIntervalMs } = env();
+      const { admin, index, configPath } = env();
       // leftovers of a run that stopped before its teardown
       (await sweepContent(admin)).unwrap();
       const page = async (label: string) =>
@@ -300,7 +296,18 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       const [hiddenPage, hiddenPost] = await populated(admin);
       const hidden = [idToGid("Page", hiddenPage), idToGid("Article", hiddenPost)];
       (await clearSeoHidden(admin, hidden)).unwrap();
+      const contentBuilds = () =>
+        Promise.all(
+          ["pages", "articles"].map(async (resource) => (await index.latestBuild(resource)).unwrap()?.buildId),
+        );
+      const builtBefore = await contentBuilds();
+      const interval = setContentInterval(configPath, CONTENT_INTERVAL_MINUTES);
+      // after a hard timeout too, which the body's finally would miss while a request hangs
+      onTestFinished(() => interval.restore());
       try {
+        // pnpm dev loads the edited app on its next request, which this product's webhook sends
+        const createdAt = Date.now();
+        await indexed(await newProduct("content-interval", { sizes: ["One"] }), createdAt, REBUILD_TIMEOUT);
         const blog = (
           await createBlog(admin, { title: `${TEST_TAG} blog ${stamp}`, handle: name("blog").handle })
         ).unwrap();
@@ -333,7 +340,6 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
         (await setSeoHidden(admin, hidden)).unwrap();
 
         const changedAt = Date.now();
-        const runAt = contentRunAfter(changedAt, contentIntervalMs);
         const expected = {
           pages: [
             { id: edited, title: editedTitle },
@@ -341,7 +347,7 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
           ].toSorted((a, b) => a.id.localeCompare(b.id)),
           articles: [{ id: posted, title: name("posted").title }],
         };
-        // content has no webhook and the test starts no build or reconcile, so only a scheduled run writes it
+        // content has no webhook, and with no build started since the reload only a scheduled run writes it
         const reconciled = await waitFor(
           "the content run",
           async () => ({
@@ -349,16 +355,38 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
             articles: (await index.contentDocs("articles", [posted, draft, scheduled, hiddenPost])).unwrap(),
           }),
           (docs) => JSON.stringify(docs) === JSON.stringify(expected),
-          { timeoutMs: runAt - changedAt + RUN_MS, intervalMs: 5_000, from: changedAt },
+          { timeoutMs: CONTENT_INTERVAL_MS + SEARCH_LAG_MS + RUN_MS, intervalMs: 5_000, from: changedAt },
         );
         recordTiming("contentVisibleMs", reconciled.elapsedMs);
         expect(reconciled.value).toEqual(expected);
+        expect(await contentBuilds()).toEqual(builtBefore);
+        // two runs starting less than an interval and a half apart show the app runs on the edited one. a skipped tick, or
+        // a last start read from before the reload, only makes the test wait for the next pair
+        const lastStart = async () => (await index.reconcileStartedAt("pages", "updated_at")).unwrap();
+        let previous = await lastStart();
+        const gapBetweenStarts = async () => {
+          const current = await lastStart();
+          if (current === previous || current === null || previous === null) {
+            previous = current;
+            return null;
+          }
+          const gap = Date.parse(current) - Date.parse(previous);
+          previous = current;
+          return gap;
+        };
+        const paired = await waitFor(
+          "two content runs an interval apart",
+          gapBetweenStarts,
+          (gap) => gap !== null && gap < 1.5 * CONTENT_INTERVAL_MS,
+          { timeoutMs: 3 * CONTENT_INTERVAL_MS + RUN_MS, intervalMs: 2_000 },
+        );
+        expect(paired.value).toBeLessThan(1.5 * CONTENT_INTERVAL_MS);
       } finally {
         (await clearSeoHidden(admin, hidden)).unwrap();
         (await sweepContent(admin)).unwrap();
       }
     },
-    (pre.ok ? pre.env.contentIntervalMs : 0) + SEARCH_LAG_MS + RUN_MS + 120_000,
+    REBUILD_TIMEOUT + CONTENT_INTERVAL_MS + SEARCH_LAG_MS + RUN_MS + 3 * CONTENT_INTERVAL_MS + RUN_MS + 120_000,
   );
 
   it.skipIf(!pre.ok || pre.env.contentSkip !== null)(
