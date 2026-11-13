@@ -90,7 +90,30 @@ export type MetafieldKind = "text" | "integer" | "decimal" | "boolean" | "metaob
 export type StorefrontFilterFields = {
   readonly seo_hidden: boolean;
   readonly collection_ids?: ReadonlyArray<string>;
+  readonly vendor: string;
+  readonly product_type: string;
+  readonly tags: ReadonlyArray<string>;
+  readonly price: number;
+  readonly inventory_available: boolean;
+  readonly category?: { readonly id: string; readonly name: string };
 };
+
+type CategoryIdField =
+  `${"category" & keyof StorefrontFilterFields}.${"id" & keyof NonNullable<StorefrontFilterFields["category"]>}`;
+
+// search & discovery's standard filters by their url parameter, and the field each one filters
+export const STANDARD_FILTERS = {
+  "filter.v.availability": "inventory_available",
+  "filter.v.price": "price",
+  "filter.p.vendor": "vendor",
+  "filter.p.product_type": "product_type",
+  "filter.p.tag": "tags",
+  // the taxonomy id without its gid prefix
+  "filter.p.t.category": "category.id",
+} as const satisfies Readonly<Record<string, keyof StorefrontFilterFields | CategoryIdField>>;
+
+// an option filter's parameter is this and the option's name lowercased, spaces and accents kept
+export const OPTION_FILTER_PREFIX = "filter.v.option.";
 
 // the document fields collection pages sort on. the server's documents extend these
 export type StorefrontSortFields = Pick<StorefrontProduct, "title" | "variants_min_price"> & {

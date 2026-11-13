@@ -53,6 +53,8 @@ export const HELPER_SCOPES = [
   "write_locales",
   "read_markets",
   "write_markets",
+  "read_translations",
+  "write_translations",
 ] as const;
 
 export const connectHelper = (env: Readonly<Record<string, string | undefined>>): Result<Helper, DecodeFailed> =>

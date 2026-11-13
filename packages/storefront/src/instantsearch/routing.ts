@@ -5,12 +5,26 @@ export type Route = Readonly<Record<string, ReadonlyArray<string>>>;
 
 type Address = Pick<Location, "href" | "search">;
 
+// how a list's values read in shopify's url and in the index
+export interface ValueCodec {
+  // null for a value the index cannot match
+  readonly toIndex: (url: string) => string | null;
+  readonly toUrl: (value: string) => string;
+}
+
+const SAME: ValueCodec = { toIndex: (url) => url, toUrl: (value) => value };
+
+// instantsearch's state holds a value that starts with a hyphen escaped, and shopify's url and the index hold it whole
+export const unescapeValue = (value: string): string => value.replace(/^\\-/, "-");
+
+export const escapeValue = (value: string): string => value.replace(/^-/, "\\-");
+
 export interface RouteParams {
   readonly indexName: string;
   // whether the page takes a query from the url
   readonly query: boolean;
   // a refinement list's attribute and the url parameter that holds its values
-  readonly lists: ReadonlyArray<{ readonly attribute: string; readonly param: string }>;
+  readonly lists: ReadonlyArray<{ readonly attribute: string; readonly param: string; readonly codec?: ValueCodec }>;
   // a slider's attribute and the parameter its bounds go under as gte and lte
   readonly ranges: ReadonlyArray<{ readonly attribute: string; readonly param: string }>;
   // a sort order's sort_by value and its index name in the adapter
@@ -48,10 +62,10 @@ export const stateToRoute = (params: RouteParams, uiState: UiState): Route => {
   if (sort !== undefined) {
     route[SORT] = [sort.key];
   }
-  for (const { attribute, param } of params.lists) {
+  for (const { attribute, param, codec = SAME } of params.lists) {
     const values = state.refinementList?.[attribute] ?? [];
     if (values.length > 0) {
-      route[param] = values;
+      route[param] = values.map((value) => codec.toUrl(unescapeValue(value)));
     }
   }
   for (const { attribute, param } of params.ranges) {
@@ -70,9 +84,12 @@ export const routeToState = (params: RouteParams, route: Route): UiState => {
   const [query] = route[QUERY] ?? [];
   const page = Number(route[PAGE]?.[0]);
   const sort = params.sorts.find((s) => s.key === route[SORT]?.[0]);
-  const lists = params.lists.flatMap(({ attribute, param }): ReadonlyArray<[string, Array<string>]> => {
-    const values = route[param] ?? [];
-    return values.length === 0 ? [] : [[attribute, [...values]]];
+  const lists = params.lists.flatMap(({ attribute, param, codec = SAME }): ReadonlyArray<[string, Array<string>]> => {
+    const values = (route[param] ?? []).flatMap((url) => {
+      const value = codec.toIndex(url);
+      return value === null ? [] : [escapeValue(value)];
+    });
+    return values.length === 0 ? [] : [[attribute, values]];
   });
   const ranges = params.ranges.flatMap(({ attribute, param }) => {
     const [min = ""] = route[`${param}.gte`] ?? [];

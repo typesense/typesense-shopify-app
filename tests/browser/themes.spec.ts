@@ -5,6 +5,7 @@ import {
   PARTIAL_PRODUCT_HANDLE,
   rankedCollections,
   SORTS_COLLECTION,
+  TRANSLATED_NAMES,
   UNLINKED_PRODUCT_HANDLE,
 } from "../../scripts/dev-store/data";
 import { MARKER } from "../../scripts/dev-store/helper";
@@ -159,12 +160,12 @@ const themeProducts = (page: Page) =>
 
 const toTypesense = (url: URL) => isSearch(url.href, setup.nodes);
 
-// opens a page and reads the products the theme lists before typesense's first answer, which takes them out of the
-// page, then waits for typesense's results
-const openResults = async (page: Page, path: string, theme: Theme): Promise<Array<string>> => {
-  let shopify: Promise<Array<string>> | undefined;
+// opens a page and reads what the theme shows before typesense's first answer, which takes it out of the page, then
+// waits for typesense's results
+const openReading = async <T>(page: Page, path: string, theme: Theme, read: (page: Page) => Promise<T>): Promise<T> => {
+  let shopify: Promise<T> | undefined;
   const readFirst = async (route: Route) => {
-    shopify ??= handlesOf(themeProducts(page));
+    shopify ??= read(page);
     await shopify;
     await route.fallback();
   };
@@ -177,6 +178,9 @@ const openResults = async (page: Page, path: string, theme: Theme): Promise<Arra
   }
   return shopify;
 };
+
+const openResults = (page: Page, path: string, theme: Theme): Promise<Array<string>> =>
+  openReading(page, path, theme, (opened) => handlesOf(themeProducts(opened)));
 
 // the page as the theme shows it when typesense cannot be reached, in a tab of its own
 const themePage = async (page: Page, path: string, theme: Theme): Promise<Page> => {
@@ -287,4 +291,111 @@ test("Dawn: a collection filtered by a tag in its path keeps the theme's results
   await expect(page.locator('a[href*="/products/"]').filter({ visible: true }).first()).toBeVisible();
   // the block writes nothing for the page, rather than giving way after a search
   await expect(page.locator("#typesense-shopify-instantsearch")).toHaveCount(0);
+});
+
+interface ShownFilter {
+  readonly label: string;
+  readonly values: ReadonlyArray<string>;
+}
+
+// dawn draws search & discovery's list in its product grid, one disclosure for each filter on a wide screen
+const dawnFilters = (page: Page): Promise<Array<ShownFilter>> =>
+  page.locator('details[id^="Details-filter."]').evaluateAll((filters) =>
+    filters.map((filter) => ({
+      label: filter.querySelector(".facets__summary span")?.textContent?.trim() ?? "",
+      values: [...filter.querySelectorAll(".facet-checkbox__text-label")].map(
+        (value) => value.textContent?.trim() ?? "",
+      ),
+    })),
+  );
+
+// the filters the results page shows, a filter with no value left out as instantsearch hides it
+const ourFilters = (page: Page): Promise<Array<ShownFilter>> =>
+  page.locator("#typesense-shopify-results .ais-Panel").evaluateAll((panels) =>
+    panels
+      .filter((panel) => !panel.classList.contains("ais-Panel--noRefinement"))
+      .map((panel) => ({
+        label: panel.querySelector(".ais-Panel-header")?.textContent?.trim() ?? "",
+        values: [...panel.querySelectorAll(".ais-RefinementList-labelText")].map(
+          (value) => value.textContent?.trim() ?? "",
+        ),
+      })),
+  );
+
+const valuesOf = (filters: ReadonlyArray<ShownFilter>, label: string) =>
+  filters.find((filter) => filter.label === label)?.values;
+
+// the dev store's filters are set up in search & discovery, care's values sorted by hand with wool first
+test("Dawn: a collection lists search & discovery's filters as the theme does, a metafield's values in the merchant's order", async ({
+  page,
+}) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const shopify = await openReading(page, "/collections/all", dawn, dawnFilters);
+  expect(shopify.length, "filters the theme lists").toBeGreaterThan(2);
+  const ours = await ourFilters(page);
+  expect(ours.map((filter) => filter.label)).toEqual(shopify.map((filter) => filter.label));
+  expect(valuesOf(shopify, "Care")?.[0]).toBe("Wool, wash cold");
+  expect(valuesOf(ours, "Care")).toEqual(valuesOf(shopify, "Care"));
+
+  // the category metafield's color comes second in search & discovery's list, after the option's, and its values are
+  // taxonomy gids, whose colons the adapter keeps
+  const category = page
+    .locator("#typesense-shopify-results .ais-Panel")
+    .filter({ has: page.locator(".ais-Panel-header", { hasText: /^Color$/ }) })
+    .nth(1);
+  await category.locator(".ais-RefinementList-label", { hasText: "Navy" }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("filter.v.t.shopify.color-pattern")).toBe(NAVY);
+  await expect
+    .poll(async () => (await handlesOf(ourCards(page))).toSorted())
+    .toEqual([LINKED_PRODUCT_HANDLE, PARTIAL_PRODUCT_HANDLE, UNLINKED_PRODUCT_HANDLE].toSorted());
+
+  // a page loaded with a filter in its url still lists the values in the merchant's order once it is cleared
+  const care = new URLSearchParams({ "filter.p.m.ts_populate.care": "Wool, wash cold" });
+  await page.goto(previewUrl(`/collections/all?${care}`, dawn));
+  await expect(ourCards(page).first()).toBeVisible();
+  await page.locator("#typesense-shopify-results .ais-RefinementList-label", { hasText: "Wool, wash cold" }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.has("filter.p.m.ts_populate.care")).toBe(false);
+  await expect
+    .poll(async () => valuesOf(await ourFilters(page), "Weight in grams"))
+    .toEqual(valuesOf(shopify, "Weight in grams")?.slice(0, 10));
+});
+
+// on /fr shopify gives an option value its french name, which matches nothing in the index
+test("Dawn: in another language an option filter lists the store's own names and ignores a translated value in the url", async ({
+  page,
+}) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const { option, value } = TRANSLATED_NAMES;
+  const searches: Array<{ readonly filter_by?: string; readonly query_by?: string }> = [];
+  page.on("request", (request) => {
+    if (toTypesense(new URL(request.url()))) {
+      searches.push(...(JSON.parse(request.postData() ?? "{}").searches ?? []));
+    }
+  });
+  await openResults(
+    page,
+    `/fr/collections/all?filter.v.option.${option.name.toLowerCase()}=${value.translation}`,
+    dawn,
+  );
+  // the store's own name follows the values liquid lists, past the ten shown first
+  for (const more of await page
+    .locator("#typesense-shopify-results .ais-RefinementList-showMore:not([disabled])")
+    .filter({ visible: true })
+    .all()) {
+    await more.click();
+  }
+  const colours = (await ourFilters(page)).find((filter) => filter.values.includes(value.name));
+  expect(colours?.values).toContain(value.name);
+  expect(colours?.values).not.toContain(value.translation);
+  const results = searches.filter((search) => search.query_by !== undefined);
+  expect(results.length).toBeGreaterThan(0);
+  expect(
+    results.map((search) => search.filter_by ?? "").filter((filter) => filter.includes(value.translation)),
+  ).toEqual([]);
 });

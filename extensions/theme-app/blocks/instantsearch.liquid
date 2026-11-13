@@ -24,6 +24,19 @@
   {%- endif -%}
 {%- endif -%}
 {%- if runs -%}
+  {%- comment -%}
+    search & discovery's filters. a page's own list follows the filters in its url, and the global lookup gives the
+    list before them. the search page takes the store's list, which does not depend on the query either. shopify
+    empties it on a store past 5,000 products, which then gets the first query's list
+  {%- endcomment -%}
+  {%- if on_collection -%}
+    {%- assign filters = collections[collection.handle].filters -%}
+  {%- else -%}
+    {%- assign filters = collections.all.filters -%}
+    {%- if filters.size == 0 -%}
+      {%- assign filters = search.filters -%}
+    {%- endif -%}
+  {%- endif -%}
   {%- comment -%} the theme's results stay hidden while the results page loads, and come back if it cannot run {%- endcomment -%}
   <style id="typesense-shopify-hide">
     {%- if block.settings.results_selector != blank -%}
@@ -39,6 +52,26 @@
     {
       "facets": {{ facets | json }},
       "sort_orders": {{ sort_orders | json }},
+      "filters": [
+        {%- for filter in filters -%}
+          {
+            "label": {{ filter.label | json }},
+            "param_name": {{ filter.param_name | json }},
+            "type": {{ filter.type | json }},
+            "operator": {{ filter.operator | json }},
+            "values": [
+              {%- for value in filter.values -%}
+                { "label": {{ value.label | json }}, "value": {{ value.value | json }} }
+                {%- unless forloop.last -%},{%- endunless -%}
+              {%- endfor -%}
+            ]
+          }
+          {%- unless forloop.last -%},{%- endunless -%}
+        {%- endfor -%}
+      ],
+      "metafield_filters": {{ app.metafields.storefront.metafield_filters.value | json }},
+      "empty_values": {{ block.settings.empty_values | json }},
+      "primary_locale": {{ request.locale.primary | json }},
       "collection":
       {%- if on_collection -%}
         {
@@ -106,6 +139,18 @@
       "id": "results_selector",
       "label": "Theme results to hide",
       "info": "CSS selector of the theme's own results. Leave empty to hide the other sections of a search page, or the section above this one on a collection page"
+    },
+    {
+      "type": "select",
+      "id": "empty_values",
+      "label": "Empty filter values",
+      "options": [
+        { "value": "last", "label": "Show at the end" },
+        { "value": "hide", "label": "Hide" },
+        { "value": "show", "label": "Show in default order" }
+      ],
+      "default": "last",
+      "info": "Match Search & Discovery's Empty values setting, which the block cannot read. Applies to collection pages"
     }
   ]
 }

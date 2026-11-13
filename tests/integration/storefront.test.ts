@@ -534,6 +534,29 @@ describe("storefront config", () => {
     ]);
   });
 
+  // instantsearch escapes a value that starts with a hyphen, and the adapter keeps the backslash, which typesense cannot
+  // read as a number
+  it("filters on a negative number, as instantsearch escapes it", async () => {
+    const shop = publisherFor("990216");
+    const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });
+    for (const document of documents) {
+      await cluster.client
+        .collections(`${shop.ns}_products`)
+        .documents(document.id)
+        .update({ named_numbers: { rating: document.handle === "canvas-tote" ? -10 : -1_000_000 } });
+    }
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const cold = await searcherFor(shop.config(0), ["named_numbers.rating", "price"])({
+      facetFilters: [["named_numbers.rating:\\-10"]],
+    });
+    expect(cold.hits.map((hit) => hit.handle)).toEqual(["canvas-tote"]);
+    // typesense can give a float facet value in exponent notation
+    const colder = await searcherFor(shop.config(0), ["named_numbers.rating", "price"])({
+      facetFilters: [["named_numbers.rating:\\-1e+06"]],
+    });
+    expect(colder.hits.map((hit) => hit.handle)).toEqual(["alpine-jacket"]);
+  });
+
   it("filters on a value that holds a colon, as structured tags do", async () => {
     const shop = publisherFor("990210");
     const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });

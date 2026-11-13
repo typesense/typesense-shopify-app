@@ -1,5 +1,11 @@
-import { SEARCHABLE_FILTER, type StorefrontProduct } from "@typesense-shopify/storefront-config";
+import {
+  OPTION_FILTER_PREFIX,
+  SEARCHABLE_FILTER,
+  optionKey,
+  type StorefrontProduct,
+} from "@typesense-shopify/storefront-config";
 import type { InstantSearchOptions, UiState, Widget } from "instantsearch.js";
+import type { RefinementListItem } from "instantsearch.js/es/connectors/refinement-list/connectRefinementList";
 import InstantSearch from "instantsearch.js/es/lib/InstantSearch";
 import { history } from "instantsearch.js/es/lib/routers";
 import { isSpecialClick } from "instantsearch.js/es/lib/utils/isSpecialClick";
@@ -20,13 +26,26 @@ import { formatMoney, sizedImage, textOf, withTerms } from "../format";
 import type { Page } from "../page";
 import { productImage, productPrice, productUrl } from "../product";
 import { collectionFilter, collectionSort } from "./collection";
-import { filtersFor, sortIndexName, type Filter } from "./filters";
-import { hidesHtml, type ResultsPage } from "./page";
-import { createURL, parseURL, routeToState, stateToRoute, type Route, type RouteParams } from "./routing";
+import { filtersFor, liquidFilters, sortIndexName, type Filter, type FilterValue } from "./filters";
+import { hidesHtml, type EmptyValues, type ResultsPage } from "./page";
+import type { Held } from "./adapter";
+import {
+  createURL,
+  parseURL,
+  routeToState,
+  stateToRoute,
+  escapeValue,
+  unescapeValue,
+  type Route,
+  type RouteParams,
+} from "./routing";
 import { keepInView } from "./sticky";
 
 // option lists the results page shows at most
 export const OPTION_LISTS = 10;
+
+// option names read from the index to check search & discovery's option filters against
+const INDEXED_OPTIONS = 250;
 
 // css pixels of a card's image at its widest, requested at twice the size for dense screens
 const IMAGE_WIDTH = 300;
@@ -89,12 +108,135 @@ const hiddenDescription = (html: string): HTMLElement | null => {
   return description;
 };
 
+// values typesense is asked for, past search & discovery's 100. an answer below this holds every value the products
+// have, and only then is a value it lacks empty
+const FACET_VALUES = 250;
+
+// whether a list shows past its limit, and how many values it has once a collection's empty ones join
+interface ListState {
+  open: boolean;
+  total: number;
+}
+
+// the merchant's values first in their order and under their labels, then those only typesense finds by count. a
+// value no product has is placed as search & discovery's setting asks, null where it does not apply. the list is cut
+// here and not by instantsearch, as an empty value counts toward the limit as on dawn
+const merchantOrder = (
+  values: ReadonlyArray<FilterValue>,
+  empties: EmptyValues | null,
+  limit: number,
+  state: ListState,
+  // the values the shopper picked. instantsearch drops a picked value of an and list that no product has
+  refined: () => ReadonlySet<string>,
+) => {
+  const positions = new Map(values.map(({ value }, i) => [value, i]));
+  const labels = new Map(values.map(({ value, label }) => [value, label]));
+  const position = (value: string) => positions.get(value) ?? values.length;
+  // each found item with its value as typesense has it. instantsearch escapes a value that starts with a hyphen in the
+  // item's value and keeps it whole in its label
+  const merged = (
+    found: ReadonlyArray<{ readonly name: string; readonly item: RefinementListItem }>,
+  ): ReadonlyArray<RefinementListItem> => {
+    const picked = refined();
+    const byName = new Map(found.map(({ name, item }) => [name, item]));
+    // the item's value is what refine takes, escaped as instantsearch holds it
+    const missing = ({ value, label }: FilterValue): RefinementListItem => ({
+      value: escapeValue(value),
+      label,
+      highlighted: label,
+      count: 0,
+      isRefined: picked.has(value),
+    });
+    // a picked value liquid does not list, as a group's member, under its index value
+    const extra = [...picked]
+      .filter((value) => !byName.has(value) && !positions.has(value))
+      .map((value) => missing({ value, label: value }));
+    const complete = found.length < FACET_VALUES;
+    if (empties === null || empties === "hide" || !complete) {
+      return [
+        ...found.map(({ item }) => item),
+        ...values.filter((v) => picked.has(v.value) && !byName.has(v.value)).map(missing),
+        ...extra,
+      ];
+    }
+    const merchant = values.map((value) => byName.get(value.value) ?? missing(value));
+    const unlisted = [...found.filter(({ name }) => !positions.has(name)).map(({ item }) => item), ...extra];
+    if (empties === "show") {
+      return [...merchant, ...unlisted];
+    }
+    return [
+      ...merchant.filter((item) => item.count > 0 || item.isRefined),
+      ...unlisted,
+      ...merchant.filter((item) => item.count === 0 && !item.isRefined),
+    ];
+  };
+  return {
+    sortBy: (a: { name: string; count: number }, b: { name: string; count: number }) =>
+      position(a.name) - position(b.name) || b.count - a.count || a.name.localeCompare(b.name),
+    transformItems: (items: Array<RefinementListItem>) => {
+      const all = merged(
+        items.map((item) => {
+          const label = labels.get(item.label) ?? item.label;
+          return { name: item.label, item: { ...item, label, highlighted: label } };
+        }),
+      );
+      state.total = all.length;
+      return state.open ? [...all] : all.slice(0, limit);
+    },
+  };
+};
+
+// in another language shopify's url can hold a translated value, which would empty the page. the index is asked which
+// of the url's values it holds, and the rest leave the url before the search reads it. false when the index cannot
+// answer
+const dropUnheld = async (
+  filters: ReadonlyArray<Filter>,
+  heldValues: ResultsContext["heldValues"],
+  scope: string | null,
+): Promise<boolean> => {
+  const url = new URL(window.location.href);
+  const asked = filters.flatMap((filter) => {
+    const { codec } = filter;
+    if (filter.translatable !== true || codec === undefined) {
+      return [];
+    }
+    const values = url.searchParams.getAll(filter.param).flatMap((value) => {
+      const indexed = codec.toIndex(value);
+      return indexed === null ? [] : [indexed];
+    });
+    return values.length === 0 ? [] : [{ filter, codec, values }];
+  });
+  if (asked.length === 0) {
+    return true;
+  }
+  const answer = await heldValues(new Map(asked.map(({ filter, values }) => [filter.attribute, values])), scope);
+  if (!answer.ok) {
+    console.error(answer.error);
+    return false;
+  }
+  for (const { filter, codec } of asked) {
+    const known = answer.held.get(filter.attribute);
+    const kept = url.searchParams.getAll(filter.param).filter((value) => {
+      const indexed = codec.toIndex(value);
+      return indexed !== null && known?.has(indexed) === true;
+    });
+    url.searchParams.delete(filter.param);
+    for (const value of kept) {
+      url.searchParams.append(filter.param, value);
+    }
+  }
+  window.history.replaceState(window.history.state, "", url.href);
+  return true;
+};
+
 export interface ResultsContext {
   readonly root: HTMLElement;
   readonly page: Page;
   readonly results: ResultsPage;
   readonly searchClient: InstantSearchOptions["searchClient"];
   readonly optionNames: (limit: number, filterBy: string | null) => Promise<ReadonlyArray<string>>;
+  // which of the wanted values the products the page shows hold, by attribute
+  readonly heldValues: (wanted: ReadonlyMap<string, ReadonlyArray<string>>, filterBy: string | null) => Promise<Held>;
   // shows the theme's own results
   readonly fail: () => void;
   // the first results are on screen in place of the theme's
@@ -107,6 +249,7 @@ export const startResults = async ({
   results,
   searchClient,
   optionNames,
+  heldValues,
   fail,
   replaced,
 }: ResultsContext): Promise<{ readonly dispose: () => void } | null> => {
@@ -125,22 +268,40 @@ export const startResults = async ({
   const rootUrl = page.root_url.endsWith("/") ? page.root_url : `${page.root_url}/`;
   const moneyFormat = textOf(page.money_format);
 
+  const fromLiquid = results.filters.length > 0;
+  // liquid lists an option some unindexed product has, as gift cards, and a facet on a field the index lacks fails the
+  // whole search. the published facets list the options of the page's products
+  const options = fromLiquid
+    ? results.filters.some((filter) => filter.param_name.startsWith(OPTION_FILTER_PREFIX))
+    : results.facets.some((facet) => facet.source === "option");
   let names: ReadonlyArray<string> = [];
-  if (results.facets.some((facet) => facet.source === "option")) {
+  if (options) {
     try {
-      names = await optionNames(OPTION_LISTS, scope);
+      names = fromLiquid ? await optionNames(INDEXED_OPTIONS, null) : await optionNames(OPTION_LISTS, scope);
     } catch (error) {
       console.error(error);
       fail();
       return null;
     }
   }
-  const filters = filtersFor(results.facets, names, strings.facets);
+  const indexedOptions = new Set(names.map((name) => `options.${optionKey(name)}`));
+  // an answer at its limit may have left out an option the index has
+  const allOptions = names.length < INDEXED_OPTIONS;
+  const filters = fromLiquid
+    ? liquidFilters(results.filters, results.metafield_filters).filter(
+        (filter) =>
+          !allOptions || !filter.param.startsWith(OPTION_FILTER_PREFIX) || indexedOptions.has(filter.attribute),
+      )
+    : filtersFor(results.facets, names, strings.facets);
+  if (!results.primary_locale && !(await dropUnheld(filters, heldValues, scope))) {
+    fail();
+    return null;
+  }
   const params: RouteParams = {
     indexName,
     // shopify's collection pages search nothing
     query: collection === null,
-    lists: filters.filter((filter) => filter.type === "disjunctive"),
+    lists: filters.filter((filter) => filter.type !== "slider"),
     ranges: filters.filter((filter) => filter.type === "slider"),
     sorts,
   };
@@ -238,6 +399,14 @@ export const startResults = async ({
     }
   });
 
+  // the search page shows only the query's values. in another language a translated value matches nothing in the
+  // index and would read as empty
+  const emptiesOf = (filter: Filter): EmptyValues | null =>
+    collection === null || (!results.primary_locale && filter.translatable === true) ? null : results.empty_values;
+
+  const picked = (attribute: string): ReadonlySet<string> =>
+    new Set((search.getUiState()[indexName]?.refinementList?.[attribute] ?? []).map(unescapeValue));
+
   const filterWidget = (filter: Filter, container: HTMLElement): Widget => {
     if (filter.type === "slider") {
       const format = (value: number | undefined): string =>
@@ -252,17 +421,58 @@ export const startResults = async ({
         hidden: ({ canRefine }) => !canRefine,
       })(rangeSlider)({ container, attribute: filter.attribute, pips: false, tooltips: false });
     }
+    const limit = config.instant_search.default_facet_limit;
+    const state: ListState = { open: false, total: 0 };
+    const merchant = filter.values !== null;
     return panel<typeof refinementList>({
-      templates: { header: (_, { html }) => html`${filter.title}` },
+      templates: {
+        header: (_, { html }) => html`${filter.title}`,
+        ...(merchant
+          ? {
+              footer: (_, { html }) =>
+                state.total > limit
+                  ? html`<button
+                      type="button"
+                      class="ais-RefinementList-showMore"
+                      aria-expanded=${state.open}
+                      onClick=${() => {
+                        state.open = !state.open;
+                        // only the list changes, and the search's own state and any failure stay
+                        search.scheduleRender(false);
+                      }}
+                    >
+                      ${state.open ? strings.show_less : strings.show_more}
+                    </button>`
+                  : "",
+            }
+          : {}),
+      },
       hidden: ({ canRefine }) => !canRefine,
     })(refinementList)({
       container,
       attribute: filter.attribute,
-      limit: config.instant_search.default_facet_limit,
-      showMore: true,
+      operator: filter.type === "conjunctive" ? "and" : "or",
       templates: {
         showMoreText: ({ isShowingMore }, { html }) => html`${isShowingMore ? strings.show_less : strings.show_more}`,
+        // a value no product has stays in view and cannot be picked, as dawn shows it
+        item: ({ cssClasses, value, highlighted, count, isRefined }, { html }) =>
+          html`<label class=${cssClasses.label}>
+            <input
+              type="checkbox"
+              class=${cssClasses.checkbox}
+              value=${value}
+              checked=${isRefined}
+              disabled=${count === 0 && !isRefined}
+            /><span class=${cssClasses.labelText}>${highlighted}</span
+            ><span class=${cssClasses.count}>${formatCount(count)}</span>
+          </label>`,
       },
+      ...(filter.values === null
+        ? { limit, showMore: true }
+        : {
+            limit: FACET_VALUES,
+            ...merchantOrder(filter.values, emptiesOf(filter), limit, state, () => picked(filter.attribute)),
+          }),
     });
   };
 
@@ -354,6 +564,8 @@ export const startResults = async ({
   // a notice, until a search answers again
   let shown = false;
   let failed = false;
+  // a render without new results, as show more's, leaves the page where it is
+  let lastResults: unknown = null;
   search.on("render", () => {
     const shownBefore = shown;
     shown ||= search.status === "idle";
@@ -376,8 +588,11 @@ export const startResults = async ({
     // after a change of results the page stays where it is, unless no result is left in view. jumping would lose the
     // shopper's place and move the next filter from under the pointer, a blank screen beside the filters is worse
     // (nn/g, user intent affects filter design). the first results leave the scroll the browser restored
+    const current = search.mainIndex.getResults();
+    const changed = current !== lastResults;
+    lastResults = current;
     const visible = wide.matches ? sticky.top() : toolbar.getBoundingClientRect().bottom;
-    if (shownBefore && search.status === "idle" && hitsBox.getBoundingClientRect().bottom < visible) {
+    if (changed && shownBefore && search.status === "idle" && hitsBox.getBoundingClientRect().bottom < visible) {
       sticky.reveal(main);
     }
   });

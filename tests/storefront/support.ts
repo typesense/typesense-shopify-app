@@ -43,6 +43,10 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
     { source: "field", name: "price", type: "slider" },
   ],
   sort_orders: [{ key: "price-ascending", field: "variants_min_price", direction: "asc" }],
+  filters: [],
+  metafield_filters: {},
+  empty_values: "last",
+  primary_locale: true,
   collection: null,
   design_mode: false,
   strings: {

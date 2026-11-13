@@ -577,3 +577,49 @@ export const ShopLocaleUpdateMutation = `#graphql
   }`;
 
 export const ShopLocaleUpdate = z.object({ shopLocaleUpdate: z.object({ userErrors: UserErrors }) });
+
+export const ProductOptionsQuery = `#graphql
+  query devStoreProductOptions($id: ID!) {
+    product(id: $id) { options { id name optionValues { id name } } }
+  }`;
+
+export const ProductOptions = z.object({
+  product: z
+    .object({
+      options: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          optionValues: z.array(z.object({ id: z.string(), name: z.string() })),
+        }),
+      ),
+    })
+    .nullable(),
+});
+
+export const TranslatableContentQuery = `#graphql
+  query devStoreTranslatableContent($ids: [ID!]!) {
+    translatableResourcesByIds(resourceIds: $ids, first: 50) {
+      nodes { resourceId translatableContent { key digest } }
+    }
+  }`;
+
+export const TranslatableContent = z.object({
+  translatableResourcesByIds: z.object({
+    nodes: z.array(
+      z.object({
+        resourceId: z.string(),
+        translatableContent: z.array(z.object({ key: z.string(), digest: z.string().nullable() })),
+      }),
+    ),
+  }),
+});
+
+export const TranslationsRegisterMutation = `#graphql
+  mutation devStoreTranslationsRegister($resourceId: ID!, $translations: [TranslationInput!]!) {
+    translationsRegister(resourceId: $resourceId, translations: $translations) {
+      userErrors { field message }
+    }
+  }`;
+
+export const TranslationsRegister = z.object({ translationsRegister: z.object({ userErrors: UserErrors }) });

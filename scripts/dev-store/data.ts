@@ -573,3 +573,32 @@ export const fixedPrices = (variantGids: ReadonlyArray<string>) =>
 
 // a left to right and a right to left language, each at its /<locale> subfolder
 export const LANGUAGES = ["fr", "ar"] as const;
+
+export const TRANSLATED_PRODUCT_HANDLE = `${HANDLE_PREFIX}translated-tee`;
+
+// french names for its color option and one of the option's values. ochre keeps its english name
+export const TRANSLATED_NAMES = {
+  locale: "fr",
+  option: { name: "Color", translation: "Couleur" },
+  value: { name: "Teal", translation: "Sarcelle" },
+} as const;
+
+export const translatedProduct = (): Record<string, unknown> => {
+  const colors = [TRANSLATED_NAMES.value.name, "Ochre"];
+  return {
+    title: "Translated Tee",
+    handle: TRANSLATED_PRODUCT_HANDLE,
+    vendor: at(VENDORS, 0),
+    productType: "T-Shirt",
+    status: "ACTIVE",
+    tags: [MARKER],
+    descriptionHtml: "<p>A t-shirt whose colour option has a French name.</p>",
+    productOptions: [{ name: TRANSLATED_NAMES.option.name, values: colors.map((name) => ({ name })) }],
+    variants: colors.map((name, i) => ({
+      optionValues: [{ optionName: TRANSLATED_NAMES.option.name, name }],
+      price: "22.00",
+      inventoryPolicy: "CONTINUE",
+      inventoryItem: { sku: `TSP-TRANSLATED-${i + 1}`, tracked: false },
+    })),
+  };
+};

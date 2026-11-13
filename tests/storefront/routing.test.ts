@@ -24,6 +24,13 @@ const params: RouteParams = {
 const at = (url: string) => new URL(url, "https://shop.example.com");
 
 describe("results page routing", () => {
+  // instantsearch escapes a value that starts with a hyphen, which shopify's url and the index hold as it is
+  it("writes and reads a value that starts with a hyphen as shopify has it", () => {
+    const route = stateToRoute(params, { s1_products: { refinementList: { tags: ["\\-sale"] } } });
+    expect(route).toEqual({ "filter.p.tag": ["-sale"] });
+    expect(routeToState(params, route)).toEqual({ s1_products: { refinementList: { tags: ["\\-sale"] } } });
+  });
+
   it("writes the state with shopify's search and filter parameters", () => {
     const route = stateToRoute(params, {
       s1_products: {

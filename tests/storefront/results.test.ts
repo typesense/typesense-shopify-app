@@ -1,12 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdapter } from "../../packages/storefront/src/instantsearch/adapter";
+import { createAdapter, heldValues } from "../../packages/storefront/src/instantsearch/adapter";
+import { listFields } from "../../packages/storefront/src/instantsearch/filters";
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
+import type { LiquidFilter } from "../../packages/storefront/src/instantsearch/page";
 import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
 import { testCollection, testConfig, testPage, testResultsPage } from "./support";
 
 interface Request {
   readonly indexName: string;
-  readonly params?: { readonly query?: string; readonly facetFilters?: unknown; readonly filters?: string };
+  readonly params?: {
+    readonly query?: string;
+    readonly facetFilters?: unknown;
+    readonly filters?: string;
+    readonly facets?: string | ReadonlyArray<string>;
+  };
 }
 
 const jacket = {
@@ -42,6 +49,8 @@ const answer = ({ indexName, params }: Request) => ({
     price: { "99.5": 1, "120": 1 },
     "options.color": { Black: 1, Blue: 1 },
     "options.size": { S: 1 },
+    "p.m.ts_populate.care": { "Wool, wash cold": 1, "Cotton, wash cold": 1 },
+    inventory_available: { true: 1 },
   },
   facets_stats: { price: { min: 99.5, max: 120, avg: 110, sum: 219.5 } },
 });
@@ -97,6 +106,7 @@ const start = async (
     results: testResultsPage(),
     searchClient: scriptedClient([ok]).client,
     optionNames: () => Promise.resolve(["Color", "Size"]),
+    heldValues: () => Promise.resolve({ ok: true, held: new Map() }),
     fail,
     replaced,
     ...context,
@@ -497,6 +507,450 @@ const themePage = (banner: string, grid: string) => {
     <div class="banner">${banner}</div>
     <div class="grid">${grid}<script type="application/ld+json">{"description": "Warm wool coats."}</script></div>`;
 };
+
+// an answer whose only facet is the tags, one of them starting with a hyphen
+const withTags: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({ ...answer(request), facets: { tags: { new: 2, "-sale": 1 } } })),
+    }),
+  );
+
+// an answer with 250 vendors, as many as typesense is asked for
+const many: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { vendor: Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`Brand ${i}`, 300 - i])) },
+      })),
+    }),
+  );
+
+// an answer with no products and no values
+const bare: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({ ...answer(request), facets: {}, hits: [], nbHits: 0 })),
+    }),
+  );
+
+// a list filter as liquid gives it, each value a label or a label and its url value
+const liquidList = (
+  label: string,
+  param_name: string,
+  values: ReadonlyArray<string | readonly [string, string]>,
+  operator: "AND" | "OR" = "OR",
+): LiquidFilter => ({
+  label,
+  param_name,
+  type: "list",
+  operator,
+  values: values.map((v) => (typeof v === "string" ? { label: v, value: v } : { label: v[0], value: v[1] })),
+});
+
+const PRICE: LiquidFilter = {
+  label: "Price",
+  param_name: "filter.v.price",
+  type: "price_range",
+  operator: null,
+  values: [],
+};
+
+const CARE = { field: "p.m.ts_populate.care", kind: "text", label: "Care" } as const;
+
+// each value a filter shows, with its count
+const valuesOf = async (title: string) => {
+  await vi.waitFor(() => expect(document.querySelector(".ais-RefinementList-item")).not.toBeNull());
+  const panel = [...document.querySelectorAll(".ais-Panel")].find(
+    (p) => p.querySelector(".ais-Panel-header")?.textContent?.trim() === title,
+  );
+  return [...(panel?.querySelectorAll(".ais-RefinementList-item") ?? [])].map((item) =>
+    [item.querySelector(".ais-RefinementList-labelText"), item.querySelector(".ais-RefinementList-count")]
+      .map((node) => node?.textContent?.trim())
+      .join(" "),
+  );
+};
+
+describe("search & discovery filters", () => {
+  it("lists liquid's filters in its order under its labels, and leaves out one the index cannot serve", async () => {
+    await start({
+      results: testResultsPage({
+        filters: [
+          liquidList("Care", "filter.p.m.ts_populate.care", ["Wool, wash cold", "Cotton, wash cold"]),
+          liquidList("Availability", "filter.v.availability", [
+            ["In stock", "1"],
+            ["Out of stock", "0"],
+          ]),
+          PRICE,
+          liquidList("Fabric", "filter.p.m.ts_populate.fabric", ["gid://shopify/Metaobject/1"]),
+          liquidList("Colour", "filter.v.option.color", ["Black", "Blue"]),
+        ],
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).toEqual(["Care", "Availability", "Price", "Colour"]);
+  });
+
+  // on the search page liquid lists the store's values, and typesense's are the query's
+  it("keeps liquid's value order and labels with typesense's counts, a value only typesense finds after", async () => {
+    await start({
+      results: testResultsPage({
+        filters: [
+          liquidList("Colour", "filter.v.option.color", ["Blue"]),
+          liquidList("Availability", "filter.v.availability", [
+            ["In stock", "1"],
+            ["Out of stock", "0"],
+          ]),
+        ],
+      }),
+    });
+    expect(await valuesOf("Colour")).toEqual(["Blue 1", "Black 1"]);
+    expect(await valuesOf("Availability")).toEqual(["In stock 1"]);
+  });
+
+  // instantsearch escapes a value that starts with a hyphen, which liquid gives as it is
+  it("keeps liquid's label and order for a value that starts with a hyphen", async () => {
+    await start({
+      searchClient: scriptedClient([withTags]).client,
+      results: testResultsPage({
+        filters: [liquidList("Tags", "filter.p.tag", [["Clearance", "-sale"], "new"])],
+      }),
+    });
+    expect(await valuesOf("Tags")).toEqual(["Clearance 1", "new 2"]);
+  });
+
+  it("shows the first ten values with a collection's empty ones counted, and the rest after show more", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    const colours = ["Black", "Blue", "Cyan", "Gold", "Grey", "Ivory", "Navy", "Olive", "Pink", "Plum", "Rose", "Teal"];
+    await start({
+      results: testResultsPage({
+        collection: testCollection(),
+        filters: [liquidList("Colour", "filter.v.option.color", colours)],
+      }),
+    });
+    expect(await valuesOf("Colour")).toEqual(["Black 1", "Blue 1", ...colours.slice(2, 10).map((c) => `${c} 0`)]);
+    const disabled = [...document.querySelectorAll<HTMLInputElement>(".ais-RefinementList-checkbox")].map(
+      (input) => input.disabled,
+    );
+    expect(disabled).toEqual([false, false, ...colours.slice(2, 10).map(() => true)]);
+    click(".ais-Panel-footer button");
+    await vi.waitFor(async () => expect(await valuesOf("Colour")).toHaveLength(12));
+    expect(document.querySelector(".ais-Panel-footer button")?.textContent?.trim()).toBe("Show less");
+  });
+
+  // typesense answers the most common values up to its limit, and a listed value past it may still have products
+  it("shows no value as empty when typesense's answer may have left values out", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    await start({
+      searchClient: scriptedClient([many]).client,
+      results: testResultsPage({
+        collection: testCollection(),
+        empty_values: "show",
+        filters: [liquidList("Vendor", "filter.p.vendor", ["Rare", "Brand 0"])],
+      }),
+    });
+    expect((await valuesOf("Vendor")).slice(0, 2)).toEqual(["Brand 0 300", "Brand 1 299"]);
+  });
+
+  // instantsearch does not keep a picked value of an and list that no product has
+  it("keeps a picked value of an and list checked when no product has it, as the shopper can take it off", async () => {
+    window.history.replaceState({}, "", "/collections/coats?filter.p.tag=red&filter.p.tag=wool");
+    await start({
+      searchClient: scriptedClient([bare]).client,
+      results: testResultsPage({
+        collection: testCollection(),
+        filters: [liquidList("Tags", "filter.p.tag", ["red", "wool"], "AND")],
+      }),
+    });
+    await vi.waitFor(() => expect(document.querySelectorAll(".ais-RefinementList-checkbox")).toHaveLength(2));
+    const boxes = [...document.querySelectorAll<HTMLInputElement>(".ais-RefinementList-checkbox")];
+    expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([
+      [true, false],
+      [true, false],
+    ]);
+  });
+
+  // a facet on an option field no indexed product has fails the whole search, as for an option only gift cards have
+  it("leaves out an option filter for an option no indexed product has", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color", "Size"]));
+    await start({
+      searchClient: client,
+      optionNames,
+      results: testResultsPage({
+        filters: [
+          liquidList("Denominations", "filter.v.option.denominations", ["$10"]),
+          liquidList("Colour", "filter.v.option.color", ["Black"]),
+        ],
+      }),
+    });
+    await shown(".ts-results__card");
+    expect(optionNames).toHaveBeenCalledWith(expect.any(Number), null);
+    const facets = seen.flat().flatMap((request) => request.params?.facets ?? []);
+    expect(facets).toContain("options.color");
+    expect(facets).not.toContain("options.denominations");
+  });
+
+  it("keeps every option filter when the index has more option names than it was asked for", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    const names = Array.from({ length: 250 }, (_, i) => `Option ${i}`);
+    await start({
+      searchClient: client,
+      optionNames: () => Promise.resolve(names),
+      results: testResultsPage({ filters: [liquidList("Denominations", "filter.v.option.denominations", ["$10"])] }),
+    });
+    await shown(".ts-results__card");
+    expect(seen.flat().flatMap((request) => request.params?.facets ?? [])).toContain("options.denominations");
+  });
+
+  it("keeps a picked value of an and list that liquid does not list checked when no product has it", async () => {
+    window.history.replaceState({}, "", "/collections/coats?filter.p.tag=red&filter.p.tag=extra");
+    await start({
+      searchClient: scriptedClient([bare]).client,
+      results: testResultsPage({
+        collection: testCollection(),
+        filters: [liquidList("Tags", "filter.p.tag", ["red"], "AND")],
+      }),
+    });
+    await vi.waitFor(() => expect(document.querySelectorAll(".ais-RefinementList-checkbox")).toHaveLength(2));
+    const boxes = [...document.querySelectorAll<HTMLInputElement>(".ais-RefinementList-checkbox")];
+    expect(boxes.map((box) => [box.value, box.checked])).toEqual([
+      ["red", true],
+      ["extra", true],
+    ]);
+  });
+
+  it("takes off a picked value of an and list that starts with a hyphen when the shopper unchecks it", async () => {
+    window.history.replaceState({}, "", "/collections/coats?filter.p.tag=-sale&filter.p.tag=wool");
+    await start({
+      searchClient: scriptedClient([bare]).client,
+      results: testResultsPage({
+        collection: testCollection(),
+        filters: [liquidList("Tags", "filter.p.tag", ["-sale", "wool"], "AND")],
+      }),
+    });
+    await vi.waitFor(() => expect(document.querySelectorAll(".ais-RefinementList-checkbox")).toHaveLength(2));
+    document.querySelector<HTMLElement>(".ais-RefinementList-checkbox")?.click();
+    await vi.waitFor(() =>
+      expect(new URLSearchParams(window.location.search).getAll("filter.p.tag")).toEqual(["wool"]),
+    );
+  });
+
+  it("keeps the notice of a failed search when the shopper shows more values", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    const colours = ["Black", "Blue", "Cyan", "Gold", "Grey", "Ivory", "Navy", "Olive", "Pink", "Plum", "Rose", "Teal"];
+    const { client } = scriptedClient([ok, down]);
+    await start({
+      searchClient: client,
+      results: testResultsPage({
+        collection: testCollection(),
+        filters: [liquidList("Colour", "filter.v.option.color", colours)],
+      }),
+    });
+    await shown(".ts-results__card");
+    document.querySelector<HTMLInputElement>('.ais-RefinementList-checkbox[value="Blue"]')?.click();
+    await vi.waitFor(() => expect(notice()).toBe("Search is not available right now."));
+    click(".ais-Panel-footer button");
+    await vi.waitFor(() =>
+      expect(document.querySelector(".ais-Panel-footer button")?.textContent?.trim()).toBe("Show less"),
+    );
+    expect(notice()).toBe("Search is not available right now.");
+  });
+
+  it("sends typesense a value that holds colons whole, as a metaobject's id is", async () => {
+    const navy = "gid://shopify/TaxonomyValue/15";
+    window.history.replaceState({}, "", `/search?q=jack&filter.v.t.shopify.color-pattern=${encodeURIComponent(navy)}`);
+    const results = testResultsPage({
+      filters: [liquidList("Color", "filter.v.t.shopify.color-pattern", [["Navy", navy]])],
+      metafield_filters: {
+        "filter.v.t.shopify.color-pattern": { field: "v.t.shopify.color-pattern.id", kind: "taxonomy", label: "Color" },
+      },
+    });
+    const adapter = createAdapter(testConfig(), listFields(results));
+    const empty = {
+      hits: [],
+      facet_counts: [],
+      found: 0,
+      out_of: 0,
+      page: 1,
+      search_time_ms: 0,
+      request_params: { collection_name: "s1_products", q: "jack", per_page: 24 },
+    };
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
+      results: [empty, empty],
+    });
+    await start({ searchClient: adapter.searchClient, results });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    expect(perform.mock.calls[0]?.[0].searches[0]?.filter_by).toContain(`v.t.shopify.color-pattern.id:=[\`${navy}\`]`);
+  });
+
+  // search & discovery's empty values setting, checked on the dev store on 2026-11-13
+  it.each([
+    ["last", ["Black 1", "Blue 1", "Navy 0", "Teal 0"]],
+    ["hide", ["Black 1", "Blue 1"]],
+    ["show", ["Navy 0", "Black 1", "Teal 0", "Blue 1"]],
+  ] as const)("places a collection's value no product has as the setting %s asks", async (setting, values) => {
+    window.history.replaceState({}, "", "/collections/coats?filter.v.option.size=S");
+    await start({
+      results: testResultsPage({
+        collection: testCollection(),
+        empty_values: setting,
+        filters: [liquidList("Colour", "filter.v.option.color", ["Navy", "Black", "Teal", "Blue"])],
+      }),
+    });
+    expect(await valuesOf("Colour")).toEqual(values);
+  });
+
+  it("reads and writes shopify's parameter with liquid's value, and leaves out a value group", async () => {
+    const group = "gid://shopify/FilterSettingGroup/173244784";
+    window.history.replaceState(
+      {},
+      "",
+      `/search?q=jack&filter.v.availability=1&filter.v.option.color=${encodeURIComponent(group)}`,
+    );
+    const { client, seen } = scriptedClient([ok]);
+    await start({
+      searchClient: client,
+      results: testResultsPage({
+        filters: [
+          liquidList("Availability", "filter.v.availability", [
+            ["In stock", "1"],
+            ["Out of stock", "0"],
+          ]),
+          liquidList("Colour", "filter.v.option.color", [["Green", group], "Blue", "Black"]),
+        ],
+      }),
+    });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["inventory_available:true"]]);
+
+    const blue = [...document.querySelectorAll(".ais-RefinementList-label")].find((label) =>
+      label.textContent?.includes("Blue"),
+    );
+    blue?.querySelector("input")?.click();
+    await vi.waitFor(() => expect(window.location.search).toContain("filter.v.option.color=Blue"));
+    const params = new URLSearchParams(window.location.search);
+    expect(params.getAll("filter.v.availability")).toEqual(["1"]);
+    expect(params.getAll("filter.v.option.color")).toEqual(["Blue"]);
+  });
+
+  // search & discovery offers and on tag and list metafield filters
+  it("combines a filter's values with and when its operator is and", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.tag=red&filter.p.tag=wool");
+    const { client, seen } = scriptedClient([ok]);
+    await start({
+      searchClient: client,
+      results: testResultsPage({ filters: [liquidList("Tags", "filter.p.tag", ["red", "wool"], "AND")] }),
+    });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]?.params?.facetFilters).toEqual(["tags:red", "tags:wool"]);
+  });
+
+  // on /fr an option value is its french name, which the index does not hold. checked on the dev store on 2026-11-13
+  it("shows an option's values under the index's names in another language, a translated one left out", async () => {
+    window.history.replaceState({}, "", "/fr/collections/coats");
+    await start({
+      results: testResultsPage({
+        collection: testCollection(),
+        primary_locale: false,
+        filters: [liquidList("Couleur", "filter.v.option.color", ["Sarcelle", "Black"])],
+      }),
+    });
+    expect(await valuesOf("Couleur")).toEqual(["Black 1", "Blue 1"]);
+  });
+
+  it("leaves a url value of an option the index does not hold out of the search in another language", async () => {
+    window.history.replaceState({}, "", "/fr/search?q=jack&filter.v.option.color=Sarcelle&filter.v.option.color=Black");
+    const { client, seen } = scriptedClient([ok]);
+    const held = vi.fn<ResultsContext["heldValues"]>(() =>
+      Promise.resolve({ ok: true, held: new Map([["options.color", new Set(["Black"])]]) }),
+    );
+    await start({
+      searchClient: client,
+      heldValues: held,
+      results: testResultsPage({
+        primary_locale: false,
+        filters: [liquidList("Couleur", "filter.v.option.color", ["Sarcelle", "Black"])],
+      }),
+    });
+    await shown(".ts-results__card");
+    expect(held).toHaveBeenCalledWith(new Map([["options.color", ["Sarcelle", "Black"]]]), "seo_hidden:false");
+    expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["options.color:Black"]]);
+    // the url keeps only what the index holds, and the router reads it as it would any other
+    expect(new URLSearchParams(window.location.search).getAll("filter.v.option.color")).toEqual(["Black"]);
+  });
+
+  it("asks the index for no values in the store's own language", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.v.option.color=Black");
+    const held = vi.fn<ResultsContext["heldValues"]>(() => Promise.resolve({ ok: true, held: new Map() }));
+    await start({
+      heldValues: held,
+      results: testResultsPage({ filters: [liquidList("Colour", "filter.v.option.color", ["Black"])] }),
+    });
+    await shown(".ts-results__card");
+    expect(held).not.toHaveBeenCalled();
+  });
+});
+
+// typesense's answer to a search that asks only how many products match
+const counted = (found: number) => ({
+  hits: [],
+  facet_counts: [],
+  found,
+  out_of: 2,
+  page: 1,
+  search_time_ms: 0,
+  request_params: { collection_name: "s1_products", q: "*", per_page: 0 },
+});
+
+describe("held values", () => {
+  // a product's list field holds other values too, which a facet would count first
+  it("asks typesense about each wanted value on its own and keeps those some product holds", async () => {
+    const adapter = createAdapter(testConfig(), []);
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
+      results: [counted(0), counted(3)],
+    });
+    const held = await heldValues(
+      adapter.typesenseClient,
+      testConfig(),
+      new Map([["p.m.custom.care", ["Sarcelle", "Wool"]]]),
+      "seo_hidden:false",
+    );
+    expect(perform.mock.calls[0]?.[0].searches.map((search) => search.filter_by)).toEqual([
+      "seo_hidden:false && p.m.custom.care:=[`Sarcelle`]",
+      "seo_hidden:false && p.m.custom.care:=[`Wool`]",
+    ]);
+    expect(held).toEqual({ ok: true, held: new Map([["p.m.custom.care", new Set(["Wool"])]]) });
+  });
+
+  // typesense takes 50 searches in one request, and a backtick would end the value in a filter
+  it("asks about at most 50 values and none with a backtick, which count as not held", async () => {
+    const adapter = createAdapter(testConfig(), []);
+    const perform = vi
+      .spyOn(adapter.typesenseClient.multiSearch, "perform")
+      .mockImplementation(({ searches }) => Promise.resolve({ results: searches.map(() => counted(1)) }));
+    const values = ["a`b", ...Array.from({ length: 60 }, (_, i) => `v${i}`)];
+    const held = await heldValues(adapter.typesenseClient, testConfig(), new Map([["tags", values]]), null);
+    expect(perform.mock.calls[0]?.[0].searches).toHaveLength(50);
+    expect(held).toEqual({ ok: true, held: new Map([["tags", new Set(values.slice(1, 51))]]) });
+  });
+
+  it("asks typesense nothing when every wanted value is left unasked", async () => {
+    const adapter = createAdapter(testConfig(), []);
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform");
+    const held = await heldValues(adapter.typesenseClient, testConfig(), new Map([["tags", ["a`b"]]]), null);
+    expect(perform).not.toHaveBeenCalled();
+    expect(held).toEqual({ ok: true, held: new Map() });
+  });
+
+  it("answers a failure when typesense cannot be reached", async () => {
+    const adapter = createAdapter(testConfig(), []);
+    vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockRejectedValue(new Error("Network Error"));
+    const held = await heldValues(adapter.typesenseClient, testConfig(), new Map([["options.color", ["Teal"]]]), null);
+    expect(held.ok).toBe(false);
+  });
+});
 
 describe("collection page", () => {
   beforeEach(() => {

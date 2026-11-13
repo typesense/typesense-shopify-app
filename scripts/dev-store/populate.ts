@@ -36,6 +36,9 @@ import {
   sortsProductInput,
   swatches,
   type PlannedProduct,
+  TRANSLATED_NAMES,
+  TRANSLATED_PRODUCT_HANDLE,
+  translatedProduct,
   UNLINKED_PRODUCT_HANDLE,
   unlinkedColorProduct,
 } from "./data";
@@ -66,6 +69,7 @@ import {
   markedPages,
   metafieldDefinitions as definedMetafields,
   printCounts,
+  productOptions,
   productsByHandle,
   publish,
   publishLanguage,
@@ -75,6 +79,7 @@ import {
   shopLanguages,
   taggedOrders,
   taggedProducts,
+  translateNames,
   upsertMetaobject,
 } from "./store";
 
@@ -578,6 +583,46 @@ const populateLanguages = async (admin: ShopifyAdmin): Promise<Result<number, He
   return Result.ok(published);
 };
 
+// a product whose option and one of its values have french names, registered again on every run
+const populateTranslated = async (admin: ShopifyAdmin, publicationId: string): Promise<Result<number, HelperError>> => {
+  const existing = await productsByHandle(admin, [TRANSLATED_PRODUCT_HANDLE]);
+  if (existing.isErr()) {
+    return existing;
+  }
+  const [found] = existing.value;
+  if (found === undefined) {
+    console.log(`translated product: creating ${TRANSLATED_PRODUCT_HANDLE}`);
+  }
+  const made = found === undefined ? await setProduct(admin, translatedProduct()) : Result.ok({ gid: found.id });
+  if (made.isErr()) {
+    return made;
+  }
+  const published = await publish(admin, publicationId, made.value.gid);
+  if (published.isErr()) {
+    return published;
+  }
+  const options = await productOptions(admin, made.value.gid);
+  if (options.isErr()) {
+    return options;
+  }
+  const { locale, option, value } = TRANSLATED_NAMES;
+  const color = options.value.find((o) => o.name === option.name);
+  const teal = color?.values.find((v) => v.name === value.name);
+  if (color === undefined || teal === undefined) {
+    return Result.err(
+      new StoreRefused({
+        operation: "product",
+        message: `${TRANSLATED_PRODUCT_HANDLE} lacks ${option.name} ${value.name}`,
+      }),
+    );
+  }
+  const translated = await translateNames(admin, locale, [
+    { resourceId: color.id, value: option.translation },
+    { resourceId: teal.id, value: value.translation },
+  ]);
+  return translated.map(() => (found === undefined ? 1 : 0));
+};
+
 const contentInput = (c: PlannedContent) => ({
   title: c.title,
   handle: c.handle,
@@ -678,6 +723,10 @@ run(async () => {
   if (languages.isErr()) {
     return languages;
   }
+  const translated = await populateTranslated(admin, publicationId.value);
+  if (translated.isErr()) {
+    return translated;
+  }
   const content = await populateContent(admin);
   if (content.isErr()) {
     return content;
@@ -687,7 +736,7 @@ run(async () => {
     return orders;
   }
   console.log(
-    `\ncreated ${products.value + linked.value + sorts.value.products} products, ${collections.value + ranked.value + sorts.value.collections} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
+    `\ncreated ${products.value + linked.value + sorts.value.products + translated.value} products, ${collections.value + ranked.value + sorts.value.collections} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
   );
   return (await countStore(admin)).map(printCounts);
 });

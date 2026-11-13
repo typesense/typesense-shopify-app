@@ -11,13 +11,21 @@ const facets: ReadonlyArray<Facet> = [
 describe("results page filters", () => {
   it("lists the fields with their labels and an option facet once for each option name", () => {
     expect(filtersFor(facets, ["Color", "Shoe size"], { vendor: "Brand" })).toEqual([
-      { attribute: "vendor", title: "Brand", type: "disjunctive", param: "filter.p.vendor", variant: false },
+      {
+        attribute: "vendor",
+        title: "Brand",
+        type: "disjunctive",
+        param: "filter.p.vendor",
+        variant: false,
+        values: null,
+      },
       {
         attribute: "options.color",
         title: "Color",
         type: "disjunctive",
         param: "filter.v.option.color",
         variant: true,
+        values: null,
       },
       {
         attribute: "options.shoe size",
@@ -25,8 +33,9 @@ describe("results page filters", () => {
         type: "disjunctive",
         param: "filter.v.option.shoe size",
         variant: true,
+        values: null,
       },
-      { attribute: "price", title: "price", type: "slider", param: "filter.v.price", variant: true },
+      { attribute: "price", title: "price", type: "slider", param: "filter.v.price", variant: true, values: null },
     ]);
   });
 

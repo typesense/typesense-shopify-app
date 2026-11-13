@@ -402,6 +402,10 @@
   font-size: 0.9em;
 }
 
+.ts-results .ais-Panel-footer:empty {
+  display: none;
+}
+
 .ts-results__sort {
   display: flex;
   align-items: center;

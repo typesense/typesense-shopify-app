@@ -16,10 +16,32 @@ export interface CollectionPage {
   readonly sort_options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
 }
 
+// a search & discovery filter as liquid's filter object gives it
+export interface LiquidFilter {
+  readonly label: string;
+  // shopify's url parameter, filter.v.option.color for an option named color
+  readonly param_name: string;
+  readonly type: "list" | "boolean" | "price_range";
+  // null on a price range
+  readonly operator: "AND" | "OR" | null;
+  // in the merchant's order, none on a price range
+  readonly values: ReadonlyArray<{ readonly label: string; readonly value: string }>;
+}
+
+// what search & discovery's empty values setting does with a value no product has once the shopper filters
+export type EmptyValues = "last" | "hide" | "show";
+
 // written by the results block from the facets and sort orders metafields and the extension's locale files
 export interface ResultsPage {
   readonly facets: StorefrontMetafields["facets"];
   readonly sort_orders: StorefrontMetafields["sort_orders"];
+  // search & discovery's filters in the merchant's order. the page shows the published facets when there are none
+  readonly filters: ReadonlyArray<LiquidFilter>;
+  // null when no server has published it
+  readonly metafield_filters: StorefrontMetafields["metafield_filters"] | null;
+  readonly empty_values: EmptyValues;
+  // whether the shopper reads the store's default language, the only one the index holds
+  readonly primary_locale: boolean;
   // null on the search page
   readonly collection: CollectionPage | null;
   // the theme editor renders the block's section again after an edit, with its style

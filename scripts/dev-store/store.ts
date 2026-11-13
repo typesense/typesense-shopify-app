@@ -85,6 +85,8 @@ import {
   PriceListFixedPricesAddMutation,
   ProductDelete,
   ProductDeleteMutation,
+  ProductOptions,
+  ProductOptionsQuery,
   ProductSet,
   ProductSetMutation,
   ProductUpdate,
@@ -99,6 +101,10 @@ import {
   ShopLocaleUpdateMutation,
   StandardMetaobjectEnable,
   StandardMetaobjectEnableMutation,
+  TranslatableContent,
+  TranslatableContentQuery,
+  TranslationsRegister,
+  TranslationsRegisterMutation,
   VariantInventory,
   VariantInventoryQuery,
   VariantsBulkCreate,
@@ -674,6 +680,64 @@ export const publishLanguage = (
     })
     .then(Result.andThen((data) => accepted(`shopLocaleUpdate ${locale}`, data.shopLocaleUpdate)))
     .then(Result.map(() => undefined));
+
+export interface ProductOption {
+  readonly id: string;
+  readonly name: string;
+  readonly values: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+}
+
+export const productOptions = (
+  admin: ShopifyAdmin,
+  gid: string,
+): Promise<Result<ReadonlyArray<ProductOption>, HelperError>> =>
+  admin
+    .graphql(ProductOptionsQuery, { variables: { id: gid }, schema: ProductOptions })
+    .then(
+      Result.andThen(({ product }) =>
+        product === null
+          ? Result.err(new StoreRefused({ operation: "product", message: `${gid} does not exist` }))
+          : Result.ok(product.options.map((o) => ({ id: o.id, name: o.name, values: o.optionValues }))),
+      ),
+    );
+
+// registers each resource's name in one locale. the digest names the text the translation was made from
+export const translateNames = async (
+  admin: ShopifyAdmin,
+  locale: string,
+  names: ReadonlyArray<{ readonly resourceId: string; readonly value: string }>,
+): Promise<Result<void, HelperError>> => {
+  const content = await admin.graphql(TranslatableContentQuery, {
+    variables: { ids: names.map((n) => n.resourceId) },
+    schema: TranslatableContent,
+  });
+  if (content.isErr()) {
+    return content;
+  }
+  for (const { resourceId, value } of names) {
+    const digest = content.value.translatableResourcesByIds.nodes
+      .find((n) => n.resourceId === resourceId)
+      ?.translatableContent.find((c) => c.key === "name")?.digest;
+    if (digest === undefined || digest === null) {
+      return Result.err(
+        new StoreRefused({
+          operation: "translatableResourcesByIds",
+          message: `${resourceId} has no name to translate`,
+        }),
+      );
+    }
+    const registered = await admin
+      .graphql(TranslationsRegisterMutation, {
+        variables: { resourceId, translations: [{ locale, key: "name", value, translatableContentDigest: digest }] },
+        schema: TranslationsRegister,
+      })
+      .then(Result.andThen((data) => accepted(`translationsRegister ${resourceId}`, data.translationsRegister)));
+    if (registered.isErr()) {
+      return registered;
+    }
+  }
+  return Result.ok(undefined);
+};
 
 export interface StoreCounts {
   readonly variants: number;
