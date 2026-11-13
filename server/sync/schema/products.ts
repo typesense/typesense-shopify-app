@@ -166,6 +166,8 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   ...Array.from({ length: CATEGORY_LEVELS }, (_, i) =>
     field(`category.lvl${i}`, "string", { facet: true, optional: true }),
   ),
+  field("category.id", "string", { facet: true, optional: true }),
+  field("category.name", "string", optional),
   field("market_pricing.*", "auto", optional),
   field("clids", "string[]", { facet: true, optional: true }),
   field("_bp.*", "auto", optional),

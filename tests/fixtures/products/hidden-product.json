@@ -38,6 +38,8 @@
     }
   ],
   "category": {
+    "id": "gid://shopify/TaxonomyCategory/aa-1-10",
+    "name": "Outerwear",
     "fullName": "Apparel & Accessories > Clothing > Outerwear"
   },
   "featuredMedia": {

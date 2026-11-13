@@ -43,7 +43,7 @@ export const productFields = (publicationRef: string, selection: MetafieldSelect
   ${SEO_HIDDEN}
   ${metafieldFields(selection.product)}
   options { name position values linkedMetafield { namespace key } }
-  category { fullName }
+  category { id name fullName }
   featuredMedia { preview { image { url altText } } }`;
 
 export const variantFields = (selection: MetafieldSelection) => `
@@ -177,6 +177,8 @@ const SeoHidden = z.object({ value: z.string() }).nullable();
 export const ProductStatus = z.enum(["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]);
 export type ProductStatus = z.infer<typeof ProductStatus>;
 
+const TAXONOMY_CATEGORY = /^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/;
+
 // loose, the metafield aliases are read after it with the selection that asked for them
 export const ProductNode = z.looseObject({
   id: Gid,
@@ -202,7 +204,13 @@ export const ProductNode = z.looseObject({
       linkedMetafield: z.object({ namespace: z.string(), key: z.string() }).nullable(),
     }),
   ),
-  category: z.object({ fullName: z.string() }).nullable(),
+  category: z
+    .object({
+      id: z.string().regex(TAXONOMY_CATEGORY),
+      name: z.string(),
+      fullName: z.string(),
+    })
+    .nullable(),
   featuredMedia: z.object({ preview: z.object({ image: Image.nullable() }).nullable() }).nullable(),
 });
 export type ProductNode = z.infer<typeof ProductNode>;
@@ -426,7 +434,12 @@ export interface ProductInput {
     readonly values: ReadonlyArray<string>;
     readonly linkedMetafield: { readonly namespace: string; readonly key: string } | null;
   }>;
-  readonly category: { readonly fullName: string; readonly ancestors: ReadonlyArray<string> } | null;
+  readonly category: {
+    readonly id: string;
+    readonly name: string;
+    readonly fullName: string;
+    readonly ancestors: ReadonlyArray<string>;
+  } | null;
   readonly featuredImage: ImageInput | null;
   readonly images: ReadonlyArray<{ readonly id: string; readonly url: string; readonly altText: string | null }>;
   readonly variants: ReadonlyArray<VariantInput>;
@@ -547,7 +560,13 @@ const categoryOf = (category: ProductNode["category"]): ProductInput["category"]
     .split(" > ")
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
-  return { fullName: category.fullName, ancestors: parts.slice(0, -1) };
+  return {
+    // search & discovery's category filter carries the id without the gid prefix
+    id: category.id.slice(category.id.lastIndexOf("/") + 1),
+    name: category.name,
+    fullName: category.fullName,
+    ancestors: parts.slice(0, -1),
+  };
 };
 
 const normalizeVariant = (raw: RawVariant): VariantInput => {

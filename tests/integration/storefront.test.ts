@@ -493,6 +493,47 @@ describe("storefront config", () => {
     expect(await sorted("price-descending")).toEqual(["canvas-tote", "alpine-jacket"]);
   });
 
+  // the ids search & discovery's category filter carries, checked on the dev store on 2026-11-13. the field splits on
+  // hyphens and an ancestor's id is a prefix of its children's
+  it("filters products by their category's taxonomy id and names each id through its facet's parent", async () => {
+    const shop = publisherFor("990215");
+    const products = `${shop.ns}_products`;
+    const documents = await seedCatalog(shop.ns, { collections: false, products: ["taxonomy-three-levels"] });
+    await cluster.client
+      .collections(products)
+      .documents()
+      .import(
+        documents.map((document) => ({
+          ...document,
+          id: `9${document.id}`,
+          product_id: "1003",
+          category: {
+            lvl0: "Sporting Goods",
+            lvl1: "Sporting Goods > Outdoor Recreation",
+            id: "sg-4",
+            name: "Outdoor Recreation",
+          },
+        })),
+        { action: "create" },
+      );
+    const grouped = (params: Record<string, string>) =>
+      cluster.client
+        .collections(products)
+        .documents()
+        .search({ q: "*", group_by: "product_id", group_limit: 1, ...params });
+    const matching = async (id: string) =>
+      (await grouped({ filter_by: `category.id:=[${id}]` })).grouped_hits?.map((group) => group.group_key);
+    expect(await matching("sg-4-17")).toEqual([["1001"]]);
+    expect(await matching("sg-4")).toEqual([["1003"]]);
+    const all = await grouped({ facet_by: "category.id", facet_return_parent: "category.id" });
+    const counts = all.facet_counts?.find((facet) => facet.field_name === "category.id")?.counts ?? [];
+    const named = counts.map((count) => [count.value, count.count, count.parent?.["name"]]);
+    expect(named.toSorted(([a], [b]) => String(a).localeCompare(String(b)))).toEqual([
+      ["sg-4", 1, "Outdoor Recreation"],
+      ["sg-4-17", 1, "Winter Sports"],
+    ]);
+  });
+
   it("filters on a value that holds a colon, as structured tags do", async () => {
     const shop = publisherFor("990210");
     const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });

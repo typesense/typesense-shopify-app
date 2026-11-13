@@ -63,6 +63,15 @@ describe("products schema", () => {
     expect(fields.get("best_selling_rank")).toEqual({ name: "best_selling_rank", type: "int32", optional: true });
   });
 
+  // search & discovery's category filter matches the id, and a facet's parent carries the name
+  it("declares the category's taxonomy id as a facet with its name beside it", () => {
+    const fields = new Map(
+      productsSchema("p", settings, { primaryLocale: "en", metafields: [] }).fields?.map((f) => [f.name, f]),
+    );
+    expect(fields.get("category.id")).toEqual({ name: "category.id", type: "string", facet: true, optional: true });
+    expect(fields.get("category.name")).toEqual({ name: "category.name", type: "string", optional: true });
+  });
+
   // every product has one, and collection pages sort by it
   it("declares product_created_at as a required integer", () => {
     const fields = new Map(

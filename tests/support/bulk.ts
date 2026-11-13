@@ -77,7 +77,11 @@ export const productLine = (id: number, padding = 0) => ({
   onlineStorePublished: true,
   seoHidden: null,
   options: [{ name: "Size", position: 1, values: ["S", "M", "L"], linkedMetafield: null }],
-  category: { fullName: "Sporting Goods > Winter Sports" },
+  category: {
+    id: "gid://shopify/TaxonomyCategory/sg-4-17",
+    name: "Winter Sports",
+    fullName: "Sporting Goods > Winter Sports",
+  },
   featuredMedia: null,
 });
 

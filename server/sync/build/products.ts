@@ -70,7 +70,7 @@ interface ProductDocumentFields
   readonly updated_at: number;
   readonly published_at?: number;
   readonly collections?: ReadonlyArray<string>;
-  readonly category?: Readonly<Record<string, string>>;
+  readonly category?: ProductCategory;
   readonly recently_ordered_count: number;
   readonly popularity: number;
 }
@@ -124,21 +124,24 @@ const isDefaultVariant = (input: ProductInput, variant: VariantInput): boolean =
   (variant.title === DEFAULT_VARIANT_TITLE ||
     variant.selectedOptions.every((o) => o.value === DEFAULT_VARIANT_TITLE));
 
-const categoryLevels = (category: ProductInput["category"]): Record<string, string> | undefined => {
+// each level holds the path from the root down to it
+type ProductCategory = Readonly<Record<`lvl${number}`, string>> & {
+  readonly id: string;
+  readonly name: string;
+};
+
+const categoryFields = (category: ProductInput["category"]): ProductCategory | undefined => {
   if (category === null) {
     return undefined;
   }
   const parts = [...category.ancestors, category.fullName.split(" > ").pop() ?? category.fullName]
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
-  if (parts.length === 0) {
-    return undefined;
-  }
-  const levels: Record<string, string> = {};
+  const levels: Record<`lvl${number}`, string> = {};
   parts.forEach((_, i) => {
     levels[`lvl${i}`] = parts.slice(0, i + 1).join(" > ");
   });
-  return levels;
+  return { ...levels, id: category.id, name: category.name };
 };
 
 const min = (values: ReadonlyArray<number>): number | undefined =>
@@ -175,7 +178,7 @@ export const buildProductDocuments = (
     .sort((a, b) => a.position - b.position)
     .map((o) => o.name)
     .filter((name) => !(name === "Title" && input.variants.length === 1));
-  const category = categoryLevels(input.category);
+  const category = categoryFields(input.category);
   const metafieldsOf = metafieldDocumentFields(ctx)(input);
   const collectionFields = settings.collections
     ? {

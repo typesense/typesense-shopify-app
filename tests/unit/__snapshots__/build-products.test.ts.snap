@@ -54,9 +54,11 @@ exports[`product documents > builds one document per variant 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -120,9 +122,11 @@ exports[`product documents > builds one document per variant 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -184,9 +188,11 @@ exports[`product documents > builds one document per variant 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -250,9 +256,11 @@ exports[`product documents > builds one document per variant 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -319,9 +327,11 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -407,9 +417,11 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -491,9 +503,11 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",
@@ -581,9 +595,11 @@ exports[`product documents > parses every named tag syntax when enabled 1`] = `
   {
     "body_html_safe": "Warm & dry jacket. Waterproof Breathable shell",
     "category": {
+      "id": "aa-1-10",
       "lvl0": "Apparel & Accessories",
       "lvl1": "Apparel & Accessories > Clothing",
       "lvl2": "Apparel & Accessories > Clothing > Outerwear",
+      "name": "Outerwear",
     },
     "collection_ids": [
       "501",

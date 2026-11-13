@@ -165,12 +165,15 @@ describe("product documents", () => {
     },
   );
 
-  it("builds hierarchical category levels", () => {
+  // search & discovery's category filter carries the taxonomy id without its gid prefix
+  it("builds hierarchical category levels with the category's taxonomy id and name", () => {
     const [doc] = buildProductDocuments(fixture("taxonomy-three-levels"), settings(), ctx);
     expect(doc?.category).toEqual({
       lvl0: "Sporting Goods",
       lvl1: "Sporting Goods > Outdoor Recreation",
       lvl2: "Sporting Goods > Outdoor Recreation > Winter Sports",
+      id: "sg-4-17",
+      name: "Winter Sports",
     });
   });
 
