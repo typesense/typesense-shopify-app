@@ -19,8 +19,9 @@ import { backgroundOf, el } from "../dom";
 import { formatMoney, sizedImage, textOf, withTerms } from "../format";
 import type { Page } from "../page";
 import { productImage, productPrice, productUrl } from "../product";
+import { collectionFilter, collectionSort } from "./collection";
 import { filtersFor, sortIndexName, type Filter } from "./filters";
-import type { ResultsPage } from "./page";
+import { hidesHtml, type ResultsPage } from "./page";
 import { createURL, parseURL, routeToState, stateToRoute, type Route, type RouteParams } from "./routing";
 import { keepInView } from "./sticky";
 
@@ -40,14 +41,64 @@ const formatCount = (n: number): string => n.toLocaleString(document.documentEle
 const plural = (n: number, one: string, other: string): string =>
   n === 1 ? one : other.replace("[count]", () => formatCount(n));
 
+interface Sort {
+  // the sort_by value in the url
+  readonly key: string;
+  readonly label: string;
+  readonly indexName: string;
+}
+
+// the search page starts in relevance and a collection page in the collection's own order. null when that order is
+// not one the index can sort by
+const sortsFor = (
+  results: ResultsPage,
+  products: string,
+): { readonly initial: string; readonly sorts: ReadonlyArray<Sort> } | null => {
+  const { collection, strings } = results;
+  if (collection === null) {
+    return {
+      initial: products,
+      sorts: results.sort_orders.map((order) => ({
+        key: order.key,
+        label: strings.sort_orders[order.key] ?? order.key,
+        indexName: sortIndexName(products, `${order.field}:${order.direction}`),
+      })),
+    };
+  }
+  const manualId = collection.default_sort_by === "manual" ? collection.id : null;
+  const initial = collectionSort(collection.default_sort_by, manualId);
+  if (initial === null) {
+    return null;
+  }
+  return {
+    initial: sortIndexName(products, initial),
+    sorts: collection.sort_options.flatMap(({ value, name }) => {
+      const sorted = collectionSort(value, manualId);
+      return sorted === null ? [] : [{ key: value, label: name, indexName: sortIndexName(products, sorted) }];
+    }),
+  };
+};
+
+// a theme that draws the collection's description in the section the block hides would lose it, as impulse does
+const hiddenDescription = (html: string): HTMLElement | null => {
+  if (!hidesHtml(document, html)) {
+    return null;
+  }
+  const description = el("div", { class: "ts-results__description" });
+  description.innerHTML = html;
+  return description;
+};
+
 export interface ResultsContext {
   readonly root: HTMLElement;
   readonly page: Page;
   readonly results: ResultsPage;
   readonly searchClient: InstantSearchOptions["searchClient"];
-  readonly optionNames: (limit: number) => Promise<ReadonlyArray<string>>;
+  readonly optionNames: (limit: number, filterBy: string | null) => Promise<ReadonlyArray<string>>;
   // shows the theme's own results
   readonly fail: () => void;
+  // the first results are on screen in place of the theme's
+  readonly replaced: () => void;
 }
 
 export const startResults = async ({
@@ -57,10 +108,19 @@ export const startResults = async ({
   searchClient,
   optionNames,
   fail,
+  replaced,
 }: ResultsContext): Promise<{ readonly dispose: () => void } | null> => {
   const { config } = page;
-  const { strings } = results;
-  const indexName = config.collections.products;
+  const { strings, collection } = results;
+  const ordered = sortsFor(results, config.collections.products);
+  if (ordered === null) {
+    fail();
+    return null;
+  }
+  const { initial: indexName, sorts } = ordered;
+  // the products the page shows, every product on the collection of all products
+  const scope =
+    collection === null ? SEARCHABLE_FILTER : collection.id === null ? null : collectionFilter(collection.id);
   const grouped = config.show_products;
   const rootUrl = page.root_url.endsWith("/") ? page.root_url : `${page.root_url}/`;
   const moneyFormat = textOf(page.money_format);
@@ -68,7 +128,7 @@ export const startResults = async ({
   let names: ReadonlyArray<string> = [];
   if (results.facets.some((facet) => facet.source === "option")) {
     try {
-      names = await optionNames(OPTION_LISTS);
+      names = await optionNames(OPTION_LISTS, scope);
     } catch (error) {
       console.error(error);
       fail();
@@ -76,19 +136,17 @@ export const startResults = async ({
     }
   }
   const filters = filtersFor(results.facets, names, strings.facets);
-  const sorts = results.sort_orders.map((order) => ({
-    key: order.key,
-    label: strings.sort_orders[order.key] ?? order.key,
-    indexName: sortIndexName(indexName, order.field, order.direction),
-  }));
   const params: RouteParams = {
     indexName,
+    // shopify's collection pages search nothing
+    query: collection === null,
     lists: filters.filter((filter) => filter.type === "disjunctive"),
     ranges: filters.filter((filter) => filter.type === "slider"),
     sorts,
   };
 
-  const box = el("div", { class: "ts-results__search" });
+  const box = collection === null ? el("div", { class: "ts-results__search" }) : null;
+  const description = collection === null ? null : hiddenDescription(collection.description);
   const clearBox = el("div", { class: "ts-results__clear" });
   const filterBoxes = filters.map((filter) => [filter, el("div", { class: "ts-results__filter" })] as const);
   const filterList = el(
@@ -139,7 +197,7 @@ export const startResults = async ({
     drawerBody,
     el("div", { class: "ts-results__drawer-foot" }, show),
   );
-  root.replaceChildren(box, body, drawer);
+  root.replaceChildren(...[box, description].filter((node) => node !== null), body, drawer);
   // the sticky buttons and the drawer cover the page in its colors. over a gradient or an image they take the browser's
   // own pair, as the autocomplete's list does, whatever form the theme writes its colors in. the app embed's text color
   // stays a reference, which the theme editor changes while the page runs
@@ -238,8 +296,11 @@ export const startResults = async ({
 
   search.addWidgets([
     // the adapter joins filters to the refinements, its own filter_by would give way to them
-    configure({ hitsPerPage: config.instant_search.hits_per_page.products, filters: SEARCHABLE_FILTER }),
-    searchBox({ container: box, placeholder: strings.placeholder }),
+    configure({
+      hitsPerPage: config.instant_search.hits_per_page.products,
+      ...(scope === null ? {} : { filters: scope }),
+    }),
+    ...(box === null ? [] : [searchBox({ container: box, placeholder: strings.placeholder })]),
     stats({
       container: statsBox,
       templates: {
@@ -249,7 +310,7 @@ export const startResults = async ({
     sortBy({
       container: sortBox,
       items: [
-        { label: strings.relevance, value: indexName },
+        ...(collection === null ? [{ label: strings.relevance, value: indexName }] : []),
         ...sorts.map((sort) => ({ label: sort.label, value: sort.indexName })),
       ],
     }),
@@ -280,7 +341,10 @@ export const startResults = async ({
             <span class="ts-results__price">${productPrice(hit, product, moneyFormat)}</span>
           </a>`;
         },
-        empty: ({ query }, { html }) => html`<p class="ts-results__empty">${withTerms(strings.no_results, query)}</p>`,
+        empty: ({ query }, { html }) => {
+          const message = collection === null ? withTerms(strings.no_results, query) : strings.collection_empty;
+          return html`<p class="ts-results__empty">${message}</p>`;
+        },
       },
     }),
     pagination({ container: paginationBox, padding: 2, scrollTo: false }),
@@ -293,6 +357,9 @@ export const startResults = async ({
   search.on("render", () => {
     const shownBefore = shown;
     shown ||= search.status === "idle";
+    if (shown && !shownBefore && !results.design_mode) {
+      replaced();
+    }
     // a search that starts renders as loading, and the notice stays until one answers
     failed = search.status === "error" || (failed && search.status !== "idle");
     errorBox.textContent = failed ? strings.error : "";

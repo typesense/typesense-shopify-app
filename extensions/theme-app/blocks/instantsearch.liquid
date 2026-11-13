@@ -1,10 +1,35 @@
 {%- assign facets = app.metafields.storefront.facets.value -%}
 {%- assign sort_orders = app.metafields.storefront.sort_orders.value -%}
+{%- assign on_collection = false -%}
+{%- if request.page_type == 'collection' -%}
+  {%- assign on_collection = true -%}
+{%- endif -%}
+{%- comment -%}
+  a collection page needs the index to know each product's collections. the collection of all products has no id and
+  needs no filter. the vendor and type pages, and a collection shopify filters by the tags in its path, leave the
+  theme's results
+{%- endcomment -%}
+{%- assign runs = false -%}
 {%- if facets and sort_orders -%}
+  {%- if on_collection == false -%}
+    {%- assign runs = true -%}
+  {%- elsif current_tags == blank -%}
+    {%- if collection.id == blank -%}
+      {%- if collection.handle == 'all' -%}
+        {%- assign runs = true -%}
+      {%- endif -%}
+    {%- elsif app.metafields.storefront.config.value.index.collections -%}
+      {%- assign runs = true -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endif -%}
+{%- if runs -%}
   {%- comment -%} the theme's results stay hidden while the results page loads, and come back if it cannot run {%- endcomment -%}
   <style id="typesense-shopify-hide">
     {%- if block.settings.results_selector != blank -%}
       {{ block.settings.results_selector }} { display: none !important; }
+    {%- elsif on_collection -%}
+      .shopify-section:has(+ #shopify-section-{{ section.id }}) { display: none !important; }
     {%- else -%}
       #shopify-section-{{ section.id }} ~ .shopify-section,
       .shopify-section:has(~ #shopify-section-{{ section.id }}) { display: none !important; }
@@ -14,6 +39,23 @@
     {
       "facets": {{ facets | json }},
       "sort_orders": {{ sort_orders | json }},
+      "collection":
+      {%- if on_collection -%}
+        {
+          "id": {{ collection.id | json }},
+          "description": {{ collection.description | json }},
+          "default_sort_by": {{ collection.default_sort_by | json }},
+          "sort_options": [
+            {%- for option in collection.sort_options -%}
+              { "value": {{ option.value | json }}, "name": {{ option.name | json }} }
+              {%- unless forloop.last -%},{%- endunless -%}
+            {%- endfor -%}
+          ]
+        }
+      {%- else -%}
+        null
+      {%- endif -%},
+      "design_mode": {{ request.design_mode | json }},
       "strings": {
         "placeholder": {{ 'results.placeholder' | t | json }},
         "filters": {{ 'results.filters' | t | json }},
@@ -26,6 +68,7 @@
         "count_one": {{ 'results.count_one' | t | json }},
         "count_other": {{ 'results.count_other' | t: number: '[count]' | json }},
         "no_results": {{ 'results.no_results' | t: terms: '[terms]' | json }},
+        "collection_empty": {{ 'results.collection_empty' | t | json }},
         "error": {{ 'results.error' | t | json }},
         "show_more": {{ 'results.show_more' | t | json }},
         "show_less": {{ 'results.show_less' | t | json }},
@@ -56,13 +99,13 @@
   "name": "Search results",
   "target": "content",
   "stylesheet": "typesense-shopify.instantsearch.css",
-  "enabled_on": { "templates": ["search"] },
+  "enabled_on": { "templates": ["search", "collection"] },
   "settings": [
     {
       "type": "text",
       "id": "results_selector",
       "label": "Theme results to hide",
-      "info": "CSS selector of the theme's own search results. Leave empty to hide the other sections of this page"
+      "info": "CSS selector of the theme's own results. Leave empty to hide the other sections of a search page, or the section above this one on a collection page"
     }
   ]
 }

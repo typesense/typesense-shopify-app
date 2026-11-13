@@ -29,6 +29,11 @@ import {
   rankedCollections,
   rankedProductHandles,
   smartCollections,
+  SORTS_COLLECTION,
+  SORTS_JOIN_ORDER,
+  SORTS_LATE_VARIANT,
+  SORTS_PRODUCTS,
+  sortsProductInput,
   swatches,
   type PlannedProduct,
   UNLINKED_PRODUCT_HANDLE,
@@ -36,6 +41,8 @@ import {
 } from "./data";
 import { connectHelper, forEachLimit, type HelperError, MARKER, run, StoreRefused } from "./helper";
 import {
+  addToCollection,
+  addVariant,
   countStore,
   createArticle,
   createBlog,
@@ -46,6 +53,9 @@ import {
   createPage,
   createPaidOrder,
   createPriceList,
+  collectionMembers,
+  deleteCollection,
+  deleteProduct,
   enableLanguage,
   enableStandardMetaobject,
   ensureMetaobjectDefinition,
@@ -74,6 +84,8 @@ const PRODUCTS_PER_MANUAL_COLLECTION = 15;
 const CONCURRENCY = 3;
 // a dev store takes at most five new orders a minute
 const ORDER_GAP_MS = 13_000;
+// shopify dates a product to the second
+const SORTS_GAP_MS = 1_500;
 
 const populateProducts = async (admin: ShopifyAdmin, publicationId: string): Promise<Result<number, HelperError>> => {
   const before = await countStore(admin);
@@ -224,6 +236,96 @@ const populateRanked = async (admin: ShopifyAdmin, publicationId: string): Promi
     }
   }
   return Result.ok(missing.length);
+};
+
+// the sorts collection and its products, all made again when a run stopped part way, since the order they are made
+// in is what the collection tests
+const populateSorts = async (
+  admin: ShopifyAdmin,
+  publicationId: string,
+): Promise<Result<{ readonly products: number; readonly collections: number }, HelperError>> => {
+  const existing = await markedCollections(admin);
+  if (existing.isErr()) {
+    return existing;
+  }
+  const collection = existing.value.find((c) => c.handle === SORTS_COLLECTION.handle);
+  if (collection !== undefined) {
+    const members = await collectionMembers(admin, collection.id);
+    if (members.isErr()) {
+      return members;
+    }
+    if (members.value.join() === SORTS_JOIN_ORDER.join()) {
+      return (await publish(admin, publicationId, collection.id)).map(() => ({ products: 0, collections: 0 }));
+    }
+    const deleted = await deleteCollection(admin, collection.id);
+    if (deleted.isErr()) {
+      return deleted;
+    }
+  }
+  const leftovers = await productsByHandle(
+    admin,
+    SORTS_PRODUCTS.map((p) => p.handle),
+  );
+  if (leftovers.isErr()) {
+    return leftovers;
+  }
+  for (const product of leftovers.value) {
+    const deleted = await deleteProduct(admin, product.id);
+    if (deleted.isErr()) {
+      return deleted;
+    }
+  }
+  console.log(`sorts collection: creating ${SORTS_PRODUCTS.length} products, one every ${SORTS_GAP_MS / 1000} s`);
+  const gids = new Map<string, string>();
+  const gidOf = (handle: string): string => {
+    const gid = gids.get(handle);
+    if (gid === undefined) {
+      throw new Error(`${handle} is not among the sorts products`);
+    }
+    return gid;
+  };
+  for (const [i, product] of SORTS_PRODUCTS.entries()) {
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, SORTS_GAP_MS));
+    }
+    const made = await setProduct(admin, sortsProductInput(product));
+    if (made.isErr()) {
+      return made;
+    }
+    const published = await publish(admin, publicationId, made.value.gid);
+    if (published.isErr()) {
+      return published;
+    }
+    gids.set(product.handle, made.value.gid);
+  }
+  await new Promise((resolve) => setTimeout(resolve, SORTS_GAP_MS));
+  const variant = await addVariant(
+    admin,
+    gidOf(SORTS_LATE_VARIANT.handle),
+    { name: "Size", value: SORTS_LATE_VARIANT.size },
+    SORTS_LATE_VARIANT.price,
+  );
+  if (variant.isErr()) {
+    return variant;
+  }
+  const made = await createCollection(admin, {
+    title: SORTS_COLLECTION.title,
+    handle: SORTS_COLLECTION.handle,
+    sortOrder: "MANUAL",
+    descriptionHtml: `<p>${SORTS_COLLECTION.title}, in a manual order.</p>`,
+  });
+  if (made.isErr()) {
+    return made;
+  }
+  // one call each, and the products join in this order
+  for (const handle of SORTS_JOIN_ORDER) {
+    const joined = await addToCollection(admin, made.value.id, [gidOf(handle)]);
+    if (joined.isErr()) {
+      return joined;
+    }
+  }
+  const published = await publish(admin, publicationId, made.value.id);
+  return published.map(() => ({ products: SORTS_PRODUCTS.length, collections: 1 }));
 };
 
 // paid orders, so best-selling differs from newest first
@@ -552,6 +654,10 @@ run(async () => {
   if (ranked.isErr()) {
     return ranked;
   }
+  const sorts = await populateSorts(admin, publicationId.value);
+  if (sorts.isErr()) {
+    return sorts;
+  }
   const definitions = await populateDefinitions(admin);
   if (definitions.isErr()) {
     return definitions;
@@ -581,7 +687,7 @@ run(async () => {
     return orders;
   }
   console.log(
-    `\ncreated ${products.value + linked.value} products, ${collections.value + ranked.value} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
+    `\ncreated ${products.value + linked.value + sorts.value.products} products, ${collections.value + ranked.value + sorts.value.collections} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
   );
   return (await countStore(admin)).map(printCounts);
 });

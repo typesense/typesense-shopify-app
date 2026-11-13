@@ -1,4 +1,4 @@
-import { SEARCHABLE_FILTER, type StorefrontConfig } from "@typesense-shopify/storefront-config";
+import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
 import TypesenseInstantSearchAdapter from "typesense-instantsearch-adapter";
 import type SearchClient from "typesense/lib/Typesense/SearchClient";
 import { PRODUCT_FIELDS } from "../search";
@@ -27,11 +27,12 @@ const adapterOptions = (config: StorefrontConfig) => ({
 export const createAdapter = (config: StorefrontConfig): TypesenseInstantSearchAdapter =>
   new TypesenseInstantSearchAdapter(adapterOptions(config));
 
-// the catalog's option names, the most common first
+// the option names of the products the page shows, the most common first
 export const optionNames = async (
   client: SearchClient,
   config: StorefrontConfig,
   limit: number,
+  filterBy: string | null,
 ): Promise<ReadonlyArray<string>> => {
   const {
     results: [result],
@@ -41,7 +42,7 @@ export const optionNames = async (
         collection: config.collections.products,
         q: "*",
         facet_by: "option_names",
-        filter_by: SEARCHABLE_FILTER,
+        ...(filterBy === null ? {} : { filter_by: filterBy }),
         max_facet_values: limit,
         per_page: 0,
         ...grouped(config),

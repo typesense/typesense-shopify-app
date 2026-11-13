@@ -129,6 +129,33 @@ export const CollectionDeleteMutation = `#graphql
 
 export const CollectionDelete = z.object({ collectionDelete: z.object({ userErrors: UserErrors }) });
 
+export const CollectionMembersQuery = `#graphql
+  query devStoreCollectionMembers($id: ID!) {
+    collection(id: $id) { products(first: 250, sortKey: MANUAL) { nodes { handle } } }
+  }`;
+
+export const CollectionMembers = z.object({
+  collection: z.object({ products: z.object({ nodes: z.array(z.object({ handle: z.string() })) }) }).nullable(),
+});
+
+export const CollectionAddProductsMutation = `#graphql
+  mutation devStoreCollectionAddProducts($id: ID!, $productIds: [ID!]!) {
+    collectionAddProducts(id: $id, productIds: $productIds) {
+      userErrors { field message }
+    }
+  }`;
+
+export const CollectionAddProducts = z.object({ collectionAddProducts: z.object({ userErrors: UserErrors }) });
+
+export const VariantsBulkCreateMutation = `#graphql
+  mutation devStoreVariantsBulkCreate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+    productVariantsBulkCreate(productId: $productId, variants: $variants) {
+      userErrors { field message }
+    }
+  }`;
+
+export const VariantsBulkCreate = z.object({ productVariantsBulkCreate: z.object({ userErrors: UserErrors }) });
+
 export const BlogsQuery = `#graphql
   query devStoreBlogs($after: String) {
     page: blogs(first: 250, after: $after) {

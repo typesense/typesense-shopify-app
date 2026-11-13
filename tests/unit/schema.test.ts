@@ -63,6 +63,14 @@ describe("products schema", () => {
     expect(fields.get("best_selling_rank")).toEqual({ name: "best_selling_rank", type: "int32", optional: true });
   });
 
+  // every product has one, and collection pages sort by it
+  it("declares product_created_at as a required integer", () => {
+    const fields = new Map(
+      productsSchema("p", settings, { primaryLocale: "en", metafields: [] }).fields?.map((f) => [f.name, f]),
+    );
+    expect(fields.get("product_created_at")).toEqual({ name: "product_created_at", type: "int64" });
+  });
+
   // typesense tests a key against every pattern with std::regex_match and keeps the first match in hash order
   it("declares no pattern that also matches another pattern's keys", () => {
     for (const schema of [

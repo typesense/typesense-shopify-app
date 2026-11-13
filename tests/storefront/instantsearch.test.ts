@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAdapter, optionNames } from "../../packages/storefront/src/instantsearch/adapter";
-import { HIDE_ELEMENT_ID, RESULTS_ELEMENT_ID, ROOT_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
+import {
+  HIDE_ELEMENT_ID,
+  RESULTS_ELEMENT_ID,
+  ROOT_ELEMENT_ID,
+  removeThemeResults,
+} from "../../packages/storefront/src/instantsearch/page";
 import { testConfig, testResultsPage } from "./support";
 
 afterEach(() => {
@@ -30,7 +35,7 @@ describe("results page chunk", () => {
 const count = (value: string) => ({ value, count: 1, highlighted: value });
 
 describe("option names", () => {
-  it("reads them from the products search shows, leaving out those seo.hidden hides", async () => {
+  it("reads them from the products the page filters to", async () => {
     const { typesenseClient } = createAdapter(testConfig());
     const perform = vi.spyOn(typesenseClient.multiSearch, "perform").mockResolvedValue({
       results: [
@@ -46,9 +51,24 @@ describe("option names", () => {
         },
       ],
     });
-    expect(await optionNames(typesenseClient, testConfig(), 5)).toEqual(["Color", "Size"]);
+    expect(await optionNames(typesenseClient, testConfig(), 5, "collection_ids:=[501]")).toEqual(["Color", "Size"]);
     expect(perform.mock.calls[0]?.[0]).toMatchObject({
-      searches: [{ facet_by: "option_names", filter_by: "seo_hidden:false" }],
+      searches: [{ facet_by: "option_names", filter_by: "collection_ids:=[501]" }],
     });
+  });
+});
+
+describe("the theme's results", () => {
+  it("are taken out of the page once its own show, with the style that hid them", () => {
+    document.body.innerHTML = `
+      <style id="${HIDE_ELEMENT_ID}">.banner + .grid, .aside { display: none !important; }</style>
+      <div class="banner">Coats</div>
+      <div class="grid"><a href="/products/a">A</a></div>
+      <div class="aside">Filters</div>
+      <div class="grid">Kept</div>
+      <div id="${ROOT_ELEMENT_ID}"></div>`;
+    removeThemeResults(document);
+    // the style would hide what follows the banner now
+    expect([...document.body.children].map((element) => element.textContent)).toEqual(["Coats", "Kept", ""]);
   });
 });

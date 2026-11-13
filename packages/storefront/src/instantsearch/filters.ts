@@ -42,5 +42,4 @@ export const filtersFor = (
   return filters.filter((filter, index) => filters.findIndex((f) => f.attribute === filter.attribute) === index);
 };
 
-export const sortIndexName = (indexName: string, field: string, direction: string): string =>
-  `${indexName}/sort/${field}:${direction}`;
+export const sortIndexName = (indexName: string, sortBy: string): string => `${indexName}/sort/${sortBy}`;

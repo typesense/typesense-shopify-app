@@ -1,4 +1,9 @@
-import { optionKey, type StorefrontFilterFields, type StorefrontProduct } from "@typesense-shopify/storefront-config";
+import {
+  optionKey,
+  type StorefrontFilterFields,
+  type StorefrontProduct,
+  type StorefrontSortFields,
+} from "@typesense-shopify/storefront-config";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE } from "../../domain/indexSettings";
 import { priceBucketFor } from "../../domain/priceRange";
 import type { ProductInput, ShopifyProductInput, VariantInput, WeightUnit } from "../../shopify/normalize";
@@ -19,7 +24,11 @@ export const HIDDEN_MARKER = "[hidden]";
 
 const DEFAULT_VARIANT_TITLE = "Default Title";
 
-interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterFields, MetafieldDocumentFields {
+interface ProductDocumentFields
+  extends StorefrontProduct,
+    StorefrontFilterFields,
+    StorefrontSortFields,
+    MetafieldDocumentFields {
   readonly id: string;
   readonly product_id: string;
   readonly title: string;
@@ -61,9 +70,6 @@ interface ProductDocumentFields extends StorefrontProduct, StorefrontFilterField
   readonly updated_at: number;
   readonly published_at?: number;
   readonly collections?: ReadonlyArray<string>;
-  readonly collection_ids?: ReadonlyArray<string>;
-  readonly collection_positions?: Readonly<Record<string, number>>;
-  readonly best_selling_rank?: number;
   readonly category?: Readonly<Record<string, string>>;
   readonly recently_ordered_count: number;
   readonly popularity: number;
@@ -201,6 +207,7 @@ export const buildProductDocuments = (
     option_names: optionNames,
     variants_inventory_count: inventoryCount,
     ...(input.templateSuffix !== null ? { template_suffix: input.templateSuffix } : {}),
+    product_created_at: epochSeconds(input.createdAt),
     ...(input.publishedAt !== null ? { published_at: epochSeconds(input.publishedAt) } : {}),
     ...(productImage !== undefined ? { product_image: productImage } : {}),
     ...(category !== undefined ? { category } : {}),

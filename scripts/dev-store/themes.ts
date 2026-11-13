@@ -16,7 +16,7 @@ type Source =
 interface ThemePlan {
   readonly name: string;
   readonly source: Source;
-  // the section type in this theme that takes app blocks on the search template, null for a vintage theme
+  // the section type in this theme that takes app blocks on the results templates, null for a vintage theme
   readonly appsSection: string | null;
 }
 
@@ -343,6 +343,9 @@ const Section = z
 // loose, so a rewrite keeps the keys this script does not read
 const Template = z.object({ sections: z.record(z.string(), Section), order: z.array(z.string()) }).loose();
 
+// the templates the results block goes on
+const RESULTS_TEMPLATES = ["templates/search.json", "templates/collection.json"];
+
 // the results block in its own section after the theme's main one, which the block hides
 const withResults = (
   template: z.infer<typeof Template>,
@@ -395,7 +398,7 @@ const sortedKeys = (value: unknown): unknown =>
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(sortedKeys(a)) === JSON.stringify(sortedKeys(b));
 
 const configure = (shop: string, copy: StoreTheme, plan: ThemePlan, blocks: AppBlocks): Result<void, Failure> => {
-  const files = ["config/settings_data.json", ...(plan.appsSection === null ? [] : ["templates/search.json"])];
+  const files = ["config/settings_data.json", ...(plan.appsSection === null ? [] : RESULTS_TEMPLATES)];
   return pullFiles(shop, copy.id, files).andThen((pulled) => {
     const changed = new Map<string, string>();
     const settings = parseThemeJson(SettingsData, pulled, "config/settings_data.json");
@@ -406,15 +409,15 @@ const configure = (shop: string, copy: StoreTheme, plan: ThemePlan, blocks: AppB
     if (!sameJson(embedded, settings.value)) {
       changed.set("config/settings_data.json", JSON.stringify(embedded, null, 2));
     }
-    if (plan.appsSection !== null) {
-      const template = parseThemeJson(Template, pulled, "templates/search.json").map((parsed) =>
+    for (const path of plan.appsSection === null ? [] : RESULTS_TEMPLATES) {
+      const template = parseThemeJson(Template, pulled, path).map((parsed) =>
         withResults(parsed, plan.appsSection ?? "", blocks),
       );
       if (template.isErr()) {
         return template;
       }
       if (template.value !== null) {
-        changed.set("templates/search.json", JSON.stringify(template.value, null, 2));
+        changed.set(path, JSON.stringify(template.value, null, 2));
       }
     }
     if (changed.size === 0) {

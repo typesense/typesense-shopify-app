@@ -83,10 +83,11 @@ const sortOrder = (key: string, field: ProductField, direction: SortOrder["direc
   direction,
 });
 
-// keyed by shopify's sort_by values. newest is the publish date, as in algolia's shopify app
+// keyed by shopify's sort_by values. a product sorts by its lowest price both ways as on shopify, and newest is the
+// publish date, as in algolia's shopify app
 export const SORT_ORDERS: ReadonlyArray<SortOrder> = [
-  sortOrder("price-ascending", "price", "asc"),
-  sortOrder("price-descending", "price", "desc"),
+  sortOrder("price-ascending", "variants_min_price", "asc"),
+  sortOrder("price-descending", "variants_min_price", "desc"),
   sortOrder("created-descending", "published_at", "desc"),
 ];
 

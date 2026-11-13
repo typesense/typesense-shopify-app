@@ -1,6 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { z } from "zod";
-import { LINKED_PRODUCT_HANDLE, PARTIAL_PRODUCT_HANDLE, UNLINKED_PRODUCT_HANDLE } from "../../scripts/dev-store/data";
+import {
+  LINKED_PRODUCT_HANDLE,
+  PARTIAL_PRODUCT_HANDLE,
+  rankedCollections,
+  SORTS_COLLECTION,
+  UNLINKED_PRODUCT_HANDLE,
+} from "../../scripts/dev-store/data";
+import { MARKER } from "../../scripts/dev-store/helper";
 import { isSearch, previewUrl, reachLocalTypesense, readSetup } from "./support/storefront";
 
 const setup = readSetup();
@@ -110,6 +117,8 @@ test("Dawn: a category color filter finds the products shopify's own filter show
     { color: NAVY, inStock: true, expected: [LINKED_PRODUCT_HANDLE, UNLINKED_PRODUCT_HANDLE] },
     { color: RED, inStock: false, expected: [UNLINKED_PRODUCT_HANDLE] },
   ];
+  // the results block runs on this collection too, and shopify's own filter is the reference
+  await page.route(toTypesense, (route) => route.abort());
   for (const { color, inStock, expected } of cases) {
     const filters = new URLSearchParams({
       "filter.v.t.shopify.color-pattern": color,
@@ -128,4 +137,154 @@ test("Dawn: a category color filter finds the products shopify's own filter show
     ).toEqual(shopify);
     expect(shopify).not.toContain(PARTIAL_PRODUCT_HANDLE);
   }
+});
+
+// the product handles of a list of links, each once, in the order they first show
+const handlesOf = (links: Locator): Promise<Array<string>> =>
+  links.evaluateAll((nodes) => [
+    ...new Set(
+      nodes.map(
+        (node) => new URL(node.getAttribute("href") ?? "", location.href).pathname.split("/products/")[1] ?? "",
+      ),
+    ),
+  ]);
+
+type Theme = (typeof setup.themes)[number];
+
+const ourCards = (page: Page) => page.locator("#typesense-shopify-results .ts-results__card");
+
+// the products of the section before the results block's own, where the theme lists them
+const themeProducts = (page: Page) =>
+  page.locator('.shopify-section:has(+ .shopify-section [data-block-handle="instantsearch"]) a[href*="/products/"]');
+
+const toTypesense = (url: URL) => isSearch(url.href, setup.nodes);
+
+// opens a page and reads the products the theme lists before typesense's first answer, which takes them out of the
+// page, then waits for typesense's results
+const openResults = async (page: Page, path: string, theme: Theme): Promise<Array<string>> => {
+  let shopify: Promise<Array<string>> | undefined;
+  const readFirst = async (route: Route) => {
+    shopify ??= handlesOf(themeProducts(page));
+    await shopify;
+    await route.fallback();
+  };
+  await page.route(toTypesense, readFirst);
+  await page.goto(previewUrl(path, theme));
+  await expect(ourCards(page).first()).toBeVisible();
+  await page.unroute(toTypesense, readFirst);
+  if (shopify === undefined) {
+    throw new Error(`${path} showed results without searching`);
+  }
+  return shopify;
+};
+
+// the page as the theme shows it when typesense cannot be reached, in a tab of its own
+const themePage = async (page: Page, path: string, theme: Theme): Promise<Page> => {
+  const own = await page.context().newPage();
+  await own.route(toTypesense, (route) => route.abort());
+  await own.goto(previewUrl(path, theme));
+  await expect(own.locator("#typesense-shopify-results")).toHaveCount(0);
+  await expect(own.locator('a[href*="/products/"]').filter({ visible: true }).first()).toBeVisible();
+  return own;
+};
+
+// how often the page shows a collection's title and its description, which impulse draws in its products' section
+const collectionHeader = async (page: Page, title: string) => ({
+  title: await page.getByRole("heading", { name: title }).filter({ visible: true }).count(),
+  description: await page.getByText(`${title}, ordered by sales.`).filter({ visible: true }).count(),
+});
+
+for (const theme of setup.themes.filter((candidate) => candidate.results)) {
+  for (const collection of rankedCollections()) {
+    const path = `/collections/${collection.handle}`;
+    test(`${theme.name}: the ${collection.title} collection shows typesense's results in the theme's order, and the theme's own without typesense`, async ({
+      page,
+    }) => {
+      const own = await themePage(page, path, theme);
+      const header = await collectionHeader(own, collection.title);
+      await own.close();
+
+      const shopify = await openResults(page, path, theme);
+      expect(shopify.length, "products the theme lists").toBeGreaterThan(1);
+      expect(await handlesOf(ourCards(page))).toEqual(shopify);
+      expect(await page.locator('a[href*="/products/"]').filter({ visible: true }).count()).toBe(
+        await ourCards(page).count(),
+      );
+      expect(await collectionHeader(page, collection.title)).toEqual(header);
+    });
+  }
+
+  // horizon's hidden list loaded each next page as the shopper scrolled and wrote its number into the url
+  for (const path of ["/collections/all", "/search?q=shirt"]) {
+    test(`${theme.name}: ${path} keeps its url as the shopper scrolls`, async ({ page }) => {
+      await openResults(page, path, theme);
+      const url = page.url();
+      for (let i = 0; i < 3; i++) {
+        await page.mouse.wheel(0, 2000);
+        await page.waitForTimeout(1000);
+      }
+      expect(page.url()).toBe(url);
+    });
+  }
+}
+
+// shopify sorts on its server, the same for every theme
+test("Dawn: a collection sorted manually orders its products as shopify does in its manual, title, price and date sorts", async ({
+  page,
+}) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const sorts = [
+    "",
+    "title-ascending",
+    "title-descending",
+    "price-ascending",
+    "price-descending",
+    "created-ascending",
+    "created-descending",
+  ];
+  for (const sort of sorts) {
+    const shopify = await openResults(
+      page,
+      `/collections/${SORTS_COLLECTION.handle}${sort === "" ? "" : `?sort_by=${sort}`}`,
+      dawn,
+    );
+    expect(await handlesOf(ourCards(page)), sort || "the default sort").toEqual(shopify);
+  }
+  // a collection sorted manually offers its manual order, under shopify's names for each sort
+  expect(await page.locator("#typesense-shopify-results .ais-SortBy-option").allTextContents()).toEqual([
+    "Featured",
+    "Most relevant",
+    "Best selling",
+    "Alphabetically, A-Z",
+    "Alphabetically, Z-A",
+    "Price, low to high",
+    "Price, high to low",
+    "Date, old to new",
+    "Date, new to old",
+  ]);
+});
+
+test("Dawn: the collection of all products lists the catalog as shopify does", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const shopify = await openResults(page, "/collections/all", dawn);
+  expect(shopify.length, "products the theme lists").toBeGreaterThan(1);
+  expect((await handlesOf(ourCards(page))).slice(0, shopify.length)).toEqual(shopify);
+});
+
+// shopify filters a collection by the tags in its path on its server, which the results block does not follow
+test("Dawn: a collection filtered by a tag in its path keeps the theme's results", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  await page.goto(previewUrl(`/collections/${SORTS_COLLECTION.handle}/${MARKER}`, dawn));
+  await expect(page.locator('a[href*="/products/"]').filter({ visible: true }).first()).toBeVisible();
+  // the block writes nothing for the page, rather than giving way after a search
+  await expect(page.locator("#typesense-shopify-instantsearch")).toHaveCount(0);
 });

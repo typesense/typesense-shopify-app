@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdapter } from "../../packages/storefront/src/instantsearch/adapter";
-import { startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
-import { testConfig, testPage, testResultsPage } from "./support";
+import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
+import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
+import { testCollection, testConfig, testPage, testResultsPage } from "./support";
 
 interface Request {
   readonly indexName: string;
@@ -51,6 +52,10 @@ const ok: Reply = (requests) => Promise.resolve(JSON.stringify({ results: reques
 const paged: Reply = (requests) =>
   Promise.resolve(JSON.stringify({ results: requests.map((request) => ({ ...answer(request), nbPages: 3 })) }));
 const down: Reply = () => Promise.reject(new Error("Network Error"));
+const none: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({ results: requests.map((request) => ({ ...answer(request), hits: [], nbHits: 0 })) }),
+  );
 
 // answers each search with the next reply as json, the way it arrives from the network
 const scriptedClient = (replies: ReadonlyArray<Reply>) => {
@@ -85,6 +90,7 @@ const start = async (
   section.append(root);
   document.body.append(section);
   const fail = vi.fn<() => void>();
+  const replaced = vi.fn<() => void>();
   started = await startResults({
     root,
     page: testPage(),
@@ -92,9 +98,10 @@ const start = async (
     searchClient: scriptedClient([ok]).client,
     optionNames: () => Promise.resolve(["Color", "Size"]),
     fail,
+    replaced,
     ...context,
   });
-  return { root, fail };
+  return { root, fail, replaced };
 };
 
 const shown = async (selector: string) => {
@@ -256,11 +263,13 @@ describe("results page", () => {
   it("leaves out the products seo.hidden hides from every search, refined or not", async () => {
     window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&options%5Bprefix%5D=last");
     const { client, seen } = scriptedClient([ok]);
-    await start({ searchClient: client });
+    const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
+    await start({ searchClient: client, optionNames });
     await shown(".ts-results__card");
     const requests = seen.flat();
     expect(requests.length).toBeGreaterThan(1);
     expect(requests.map((request) => request.params?.filters)).toEqual(requests.map(() => "seo_hidden:false"));
+    expect(optionNames).toHaveBeenCalledWith(OPTION_LISTS, "seo_hidden:false");
   });
 
   it("sends typesense the filter joined to the refinements, through the adapter", async () => {
@@ -284,11 +293,30 @@ describe("results page", () => {
     expect(filters).toEqual([["seo_hidden:false", expect.stringMatching(/^vendor:/)], ["seo_hidden:false"]]);
   });
 
+  it("replaces the theme's results once the first search answers, and only then", async () => {
+    const { client } = scriptedClient([ok, ok]);
+    const { replaced } = await start({ searchClient: client });
+    await shown(".ts-results__card");
+    expect(replaced).toHaveBeenCalledOnce();
+    type("boots");
+    await vi.waitFor(() => expect(document.querySelector(".ts-results__stats")).not.toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(replaced).toHaveBeenCalledOnce();
+  });
+
+  // the style would hide what comes before the block next
+  it("leaves the theme's results in the page in the theme editor", async () => {
+    const { replaced } = await start({ results: testResultsPage({ design_mode: true }) });
+    await shown(".ts-results__card");
+    expect(replaced).not.toHaveBeenCalled();
+  });
+
   it("shows the theme's results when the first search fails", async () => {
     const { client, seen } = scriptedClient([down]);
-    const { fail } = await start({ searchClient: client });
+    const { fail, replaced } = await start({ searchClient: client });
     await vi.waitFor(() => expect(fail).toHaveBeenCalledOnce());
     expect(seen).toHaveLength(1);
+    expect(replaced).not.toHaveBeenCalled();
     // the theme's results answer the same url, also once the router's writes are due
     await new Promise((resolve) => setTimeout(resolve, WRITE_DELAY_MS + 100));
     expect(window.location.search).toBe("?q=jack&options%5Bprefix%5D=last");
@@ -452,5 +480,183 @@ describe("results page", () => {
     });
     expect(await shown(".ais-Panel-header")).toEqual(["Vendor"]);
     expect(optionNames).not.toHaveBeenCalled();
+  });
+});
+
+const onCollection = (collection = testCollection()) => testResultsPage({ collection });
+
+const sortOptions = () =>
+  [...document.querySelectorAll(".ais-SortBy-option")].map((option) => option.textContent?.trim());
+
+const DESCRIPTION = "<p>Warm <em>wool</em> coats.</p>";
+
+// a collection page whose theme hides its grid section, with the json-ld some themes put in it naming the description
+const themePage = (banner: string, grid: string) => {
+  document.body.innerHTML = `
+    <style id="${HIDE_ELEMENT_ID}">.grid { display: none !important; }</style>
+    <div class="banner">${banner}</div>
+    <div class="grid">${grid}<script type="application/ld+json">{"description": "Warm wool coats."}</script></div>`;
+};
+
+describe("collection page", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/collections/coats");
+  });
+
+  it("shows the collection's products in its default order, seo.hidden ones included, with no search box", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, results: onCollection() });
+    await shown(".ts-results__card");
+    const requests = seen.flat();
+    expect(requests.map((request) => request.params?.filters)).toEqual(requests.map(() => "collection_ids:=[501]"));
+    expect(requests.map((request) => request.indexName)).toEqual(
+      requests.map(() => "s1_products/sort/best_selling_rank:asc,product_created_at:desc"),
+    );
+    expect(document.querySelector(".ais-SearchBox")).toBeNull();
+  });
+
+  it("offers the theme's sort options by shopify's names, without a manual order the index lacks", async () => {
+    await start({ results: onCollection() });
+    await shown(".ts-results__card");
+    expect(sortOptions()).toEqual([
+      "Most relevant",
+      "Best selling",
+      "Alphabetically, A-Z",
+      "Price, low to high",
+      "Price, high to low",
+      "Date, new to old",
+    ]);
+  });
+
+  // both follow the best-selling rank, and instantsearch tells sort options apart by their index
+  it("keeps best selling chosen apart from most relevant", async () => {
+    window.history.replaceState({}, "", "/collections/coats?sort_by=best-selling");
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, results: onCollection(testCollection({ default_sort_by: "most-relevant" })) });
+    await shown(".ts-results__card");
+    const select = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+    expect(select?.selectedOptions[0]?.textContent?.trim()).toBe("Best selling");
+    expect(seen[0]?.[0]?.indexName).toBe("s1_products/sort/best_selling_rank:asc,product_created_at:desc");
+  });
+
+  it("offers and starts in the manual order of a collection sorted manually", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, results: onCollection(testCollection({ default_sort_by: "manual" })) });
+    await shown(".ts-results__card");
+    expect(sortOptions()[0]).toBe("Featured");
+    expect(seen[0]?.[0]?.indexName).toBe("s1_products/sort/collection_positions.501:asc");
+  });
+
+  it("sorts as shopify's url asks and writes another choice back to it", async () => {
+    window.history.replaceState({}, "", "/collections/coats?sort_by=price-ascending");
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, results: onCollection() });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]?.indexName).toBe("s1_products/sort/variants_min_price:asc,product_created_at:asc");
+    const select = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+    if (select === null) {
+      throw new Error("no sort select");
+    }
+    select.value = "s1_products/sort/product_created_at:desc";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("sort_by")).toBe("created-descending"),
+    );
+  });
+
+  it("lists the options of the collection's products", async () => {
+    const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
+    await start({ optionNames, results: onCollection() });
+    expect(optionNames).toHaveBeenCalledWith(OPTION_LISTS, "collection_ids:=[501]");
+  });
+
+  it("says when no product is found", async () => {
+    await start({ searchClient: scriptedClient([none]).client, results: onCollection() });
+    expect(await shown(".ts-results__empty")).toEqual(["No products found"]);
+  });
+
+  it("shows the whole catalog on the collection of all products, which has no id", async () => {
+    window.history.replaceState({}, "", "/collections/all");
+    const { client, seen } = scriptedClient([ok]);
+    const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
+    await start({
+      searchClient: client,
+      optionNames,
+      results: onCollection(testCollection({ id: null, default_sort_by: "title-ascending" })),
+    });
+    await shown(".ts-results__card");
+    const requests = seen.flat();
+    expect(requests.map((request) => request.params?.filters)).toEqual(requests.map(() => undefined));
+    expect(seen[0]?.[0]?.indexName).toBe("s1_products/sort/title:asc,product_created_at:asc");
+    expect(optionNames).toHaveBeenCalledWith(OPTION_LISTS, null);
+    expect(sortOptions()).not.toContain("Featured");
+  });
+
+  it("shows the collection's description when the theme drew it in the section it hides", async () => {
+    themePage("<h1>Coats</h1>", `<div class="rte">${DESCRIPTION}</div><a href="/products/a">A</a>`);
+    await start({ results: onCollection(testCollection({ description: DESCRIPTION })) });
+    await shown(".ts-results__card");
+    const description = document.querySelector(".ts-results__description");
+    expect(description?.textContent).toBe("Warm wool coats.");
+    expect(description?.querySelector("em")?.textContent).toBe("wool");
+  });
+
+  it("leaves the description to the theme where it shows it", async () => {
+    themePage(`<h1>Coats</h1>${DESCRIPTION}`, '<a href="/products/a">A</a>');
+    await start({ results: onCollection(testCollection({ description: DESCRIPTION })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description")).toBeNull();
+  });
+
+  it("finds the description when a style sits between its paragraphs", async () => {
+    const styled = "<p>Warm wool coats.</p><style>.lined { color: red }</style><p>Lined.</p>";
+    themePage("<h1>Coats</h1>", `<div class="rte">${styled}</div><a href="/products/a">A</a>`);
+    await start({ results: onCollection(testCollection({ description: styled })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description p")?.textContent).toBe("Warm wool coats.");
+  });
+
+  // an empty collection, whose grid holds the description and nothing else
+  it("finds the description in a grid that holds nothing else", async () => {
+    document.body.innerHTML = `
+      <style id="${HIDE_ELEMENT_ID}">.grid { display: none !important; }</style>
+      <main><div class="grid"><div class="rte">${DESCRIPTION}</div></div></main>`;
+    await start({ results: onCollection(testCollection({ description: DESCRIPTION })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description")?.textContent).toBe("Warm wool coats.");
+  });
+
+  it("takes no script's text for the description", async () => {
+    themePage(
+      "<h1>Coats</h1>",
+      '<div><script type="text/template">Warm wool coats.</script></div><a href="/products/a">A</a>',
+    );
+    await start({ results: onCollection(testCollection({ description: DESCRIPTION })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description")).toBeNull();
+  });
+
+  it("takes no product's words for the description", async () => {
+    themePage("<h1>Coats</h1>", '<a href="/products/a">Warm wool coats. Now 20% off</a>');
+    await start({ results: onCollection(testCollection({ description: DESCRIPTION })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description")).toBeNull();
+  });
+
+  it("shows no second description when a badge in the hidden grid reads the same", async () => {
+    themePage("<h1>Sale</h1><p>Sale</p>", '<a href="/products/a"><span class="badge">Sale</span></a>');
+    await start({ results: onCollection(testCollection({ description: "<p>Sale</p>" })) });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__description")).toBeNull();
+  });
+
+  it("shows the theme's results for a default order it cannot sort by", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    const { fail } = await start({
+      searchClient: client,
+      results: onCollection(testCollection({ default_sort_by: "relevance" })),
+    });
+    expect(fail).toHaveBeenCalledOnce();
+    expect(seen).toHaveLength(0);
   });
 });

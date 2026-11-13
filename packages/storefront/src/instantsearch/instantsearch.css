@@ -31,7 +31,8 @@
   color: inherit;
 }
 
-.ts-results__search {
+.ts-results__search,
+.ts-results__description {
   margin-bottom: 1.5em;
 }
 

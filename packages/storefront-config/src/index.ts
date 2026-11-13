@@ -12,6 +12,7 @@ export {
   type StorefrontMetafields,
   type StorefrontNode,
   type StorefrontProduct,
+  type StorefrontSortFields,
 } from "./storefrontConfig";
 
 export { PRICE_BUCKETS, priceBucketFor, type PriceBucket } from "./priceRange";

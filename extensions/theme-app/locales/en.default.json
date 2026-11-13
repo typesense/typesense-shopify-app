@@ -18,6 +18,7 @@
     "count_one": "1 result",
     "count_other": "{{ number }} results",
     "no_results": "No results for “{{ terms }}”",
+    "collection_empty": "No products found",
     "error": "Search is not available right now. Try again in a moment.",
     "show_more": "Show more",
     "show_less": "Show less",

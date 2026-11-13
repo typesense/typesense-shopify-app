@@ -89,6 +89,15 @@ export type MetafieldKind = "text" | "integer" | "decimal" | "boolean" | "metaob
 // the document fields the storefront filters on. the server's documents extend these
 export type StorefrontFilterFields = {
   readonly seo_hidden: boolean;
+  readonly collection_ids?: ReadonlyArray<string>;
+};
+
+// the document fields collection pages sort on. the server's documents extend these
+export type StorefrontSortFields = Pick<StorefrontProduct, "title" | "variants_min_price"> & {
+  readonly product_created_at: number;
+  readonly best_selling_rank?: number;
+  // by collection id, for collections sorted manually only
+  readonly collection_positions?: Readonly<Record<string, number>>;
 };
 
 // shopify's search leaves out what seo.hidden hides, its collection pages still show it

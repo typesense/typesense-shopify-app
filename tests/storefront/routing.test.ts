@@ -11,6 +11,7 @@ import {
 
 const params: RouteParams = {
   indexName: "s1_products",
+  query: true,
   lists: [
     { attribute: "vendor", param: fieldParam("vendor") },
     { attribute: "tags", param: fieldParam("tags") },
@@ -70,6 +71,18 @@ describe("results page routing", () => {
   it("ignores a page, a sort or a filter it does not know", () => {
     const url = "/search?page=two&sort_by=best-selling&filter.p.material=wool&filter.v.option.size=M";
     expect(routeToState(params, parseURL(params, at(url)))).toEqual({ s1_products: {} });
+  });
+
+  it("leaves a query to the url on a page that searches nothing", () => {
+    const collection: RouteParams = { ...params, query: false };
+    const location = at("/collections/coats?q=snow&filter.p.vendor=Summit");
+    expect(routeToState(collection, parseURL(collection, location))).toEqual({
+      s1_products: { refinementList: { vendor: ["Summit"] } },
+    });
+    const route = stateToRoute(collection, { s1_products: { query: "snow", refinementList: { vendor: ["Peak"] } } });
+    expect(createURL(collection, route, location)).toBe(
+      "https://shop.example.com/collections/coats?q=snow&filter.p.vendor=Peak",
+    );
   });
 
   it("keeps the parameters it does not own, such as the theme form's", () => {

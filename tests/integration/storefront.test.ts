@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { StorefrontMetafields } from "@typesense-shopify/storefront-config";
+import { SEARCHABLE_FILTER, type StorefrontMetafields } from "@typesense-shopify/storefront-config";
 import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Node } from "@server/domain/connection";
@@ -272,8 +272,8 @@ describe("storefront config", () => {
       { source: "option", name: "options", type: "disjunctive" },
     ]);
     expect(shop.metafield(0, "sort_orders")).toEqual([
-      { key: "price-ascending", field: "price", direction: "asc" },
-      { key: "price-descending", field: "price", direction: "desc" },
+      { key: "price-ascending", field: "variants_min_price", direction: "asc" },
+      { key: "price-descending", field: "variants_min_price", direction: "desc" },
       { key: "created-descending", field: "published_at", direction: "desc" },
     ]);
 
@@ -426,7 +426,7 @@ describe("storefront config", () => {
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const config = shop.config(0);
 
-    const names = await optionNames(createAdapter(config).typesenseClient, config, OPTION_LISTS);
+    const names = await optionNames(createAdapter(config).typesenseClient, config, OPTION_LISTS, SEARCHABLE_FILTER);
     expect(names.toSorted()).toEqual(["Color", "Size"]);
     const facets = filtersFor(shop.metafield(0, "facets"), names, {}).map((filter) => filter.attribute);
     expect(facets).toEqual([
@@ -455,13 +455,42 @@ describe("storefront config", () => {
     const sorted = await Promise.all(
       shop
         .metafield(0, "sort_orders")
-        .map((order) => searchWith({}, sortIndexName(indexName, order.field, order.direction))),
+        .map((order) => searchWith({}, sortIndexName(indexName, `${order.field}:${order.direction}`))),
     );
     expect(sorted.map((result) => result.hits.map((hit) => hit.handle))).toEqual([
       ["canvas-tote", "alpine-jacket"],
       ["alpine-jacket", "canvas-tote"],
       [expect.any(String), expect.any(String)],
     ]);
+  });
+
+  // shopify sorts a product by its lowest price both ways, checked on the dev store on 2026-11-12
+  it("sorts the results page by each product's lowest price", async () => {
+    const shop = publisherFor("990214");
+    const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });
+    const jacket = documents.find((document) => document.handle === "alpine-jacket");
+    expect([jacket?.variants_min_price, jacket?.variants_max_price]).toEqual([99.5, 120]);
+    // between the jacket's lowest and highest prices
+    for (const document of documents.filter((d) => d.handle === "canvas-tote")) {
+      await cluster.client
+        .collections(`${shop.ns}_products`)
+        .documents(document.id)
+        .update({ price: 110, variants_min_price: 110, variants_max_price: 110 });
+    }
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const searchWith = searcherFor(config, ["price"]);
+    const sorted = async (key: string) => {
+      const order = shop.metafield(0, "sort_orders").find((candidate) => candidate.key === key);
+      assert(order !== undefined, `no ${key} sort`);
+      const found = await searchWith(
+        {},
+        sortIndexName(config.collections.products, `${order.field}:${order.direction}`),
+      );
+      return found.hits.map((hit) => hit.handle);
+    };
+    expect(await sorted("price-ascending")).toEqual(["alpine-jacket", "canvas-tote"]);
+    expect(await sorted("price-descending")).toEqual(["canvas-tote", "alpine-jacket"]);
   });
 
   it("filters on a value that holds a colon, as structured tags do", async () => {
@@ -509,7 +538,7 @@ describe("storefront config", () => {
       );
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const config = shop.config(0);
-    expect(await optionNames(createAdapter(config).typesenseClient, config, 1)).toEqual(["Color"]);
+    expect(await optionNames(createAdapter(config).typesenseClient, config, 1, SEARCHABLE_FILTER)).toEqual(["Color"]);
   });
 
   it("finds no option names in a catalog whose products have no options", async () => {
@@ -518,7 +547,7 @@ describe("storefront config", () => {
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const config = shop.config(0);
     const adapter = createAdapter(config);
-    expect(await optionNames(adapter.typesenseClient, config, OPTION_LISTS)).toEqual([]);
+    expect(await optionNames(adapter.typesenseClient, config, OPTION_LISTS, SEARCHABLE_FILTER)).toEqual([]);
   });
 
   it("gives the storefront typesense's answer when a searched alias is missing", async () => {

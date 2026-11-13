@@ -351,6 +351,53 @@ export const rankedCollections = (): Array<RankedCollection> => [
   { handle: `${HANDLE_PREFIX}ranked-most-relevant`, title: "Most relevant", sortOrder: "MOST_RELEVANT" },
 ];
 
+// a collection sorted manually to check collection sorts against shopify's. its products join it in another order
+// than they are created in, one gains its newest variant last, and three share a price and three a title
+export const SORTS_COLLECTION = { handle: `${HANDLE_PREFIX}sorts`, title: "Sorts" } as const;
+
+export interface SortsProduct {
+  readonly handle: string;
+  readonly title: string;
+  readonly prices: ReadonlyArray<string>;
+}
+
+const sortsHandle = (key: string) => `${HANDLE_PREFIX}sort-${key}`;
+
+const sortsProduct = (key: string, title: string, prices: ReadonlyArray<string>): SortsProduct => ({
+  handle: sortsHandle(key),
+  title,
+  prices,
+});
+
+// in the order they are created
+export const SORTS_PRODUCTS: ReadonlyArray<SortsProduct> = [
+  sortsProduct("a", "Sorts Alpha", ["50.00"]),
+  sortsProduct("b", "Sorts Bravo", ["10.00", "100.00"]),
+  sortsProduct("c", "Sorts Charlie", ["30.00"]),
+  sortsProduct("d", "Sorts Delta", ["30.00"]),
+  sortsProduct("e", "Sorts Delta", ["70.00"]),
+  sortsProduct("f", "Sorts Delta", ["30.00"]),
+];
+
+export const SORTS_JOIN_ORDER: ReadonlyArray<string> = ["e", "d", "a", "c", "b", "f"].map(sortsHandle);
+
+// added to the first product after all are created
+export const SORTS_LATE_VARIANT = { handle: sortsHandle("a"), size: "L", price: "50.00" } as const;
+
+export const sortsProductInput = (product: SortsProduct): Record<string, unknown> => ({
+  title: product.title,
+  handle: product.handle,
+  status: "ACTIVE",
+  tags: [MARKER],
+  productOptions: [{ name: "Size", values: product.prices.map((_, i) => ({ name: at(SIZES, i) })) }],
+  variants: product.prices.map((price, i) => ({
+    optionValues: [{ optionName: "Size", name: at(SIZES, i) }],
+    price,
+    inventoryPolicy: "CONTINUE",
+    inventoryItem: { tracked: false },
+  })),
+});
+
 export const COLOR_PATTERN = "shopify--color-pattern";
 
 export interface PlannedSwatch {

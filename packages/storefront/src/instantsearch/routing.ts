@@ -7,6 +7,8 @@ type Address = Pick<Location, "href" | "search">;
 
 export interface RouteParams {
   readonly indexName: string;
+  // whether the page takes a query from the url
+  readonly query: boolean;
   // a refinement list's attribute and the url parameter that holds its values
   readonly lists: ReadonlyArray<{ readonly attribute: string; readonly param: string }>;
   // a slider's attribute and the parameter its bounds go under as gte and lte
@@ -25,8 +27,8 @@ export const fieldParam = (field: string): string => PRODUCT_PARAMS[field] ?? `f
 
 export const optionParam = (key: string): string => `filter.v.option.${key}`;
 
-const ownedParams = ({ lists, ranges }: RouteParams): ReadonlyArray<string> => [
-  QUERY,
+const ownedParams = ({ query, lists, ranges }: RouteParams): ReadonlyArray<string> => [
+  ...(query ? [QUERY] : []),
   PAGE,
   SORT,
   ...lists.map((list) => list.param),
@@ -36,7 +38,7 @@ const ownedParams = ({ lists, ranges }: RouteParams): ReadonlyArray<string> => [
 export const stateToRoute = (params: RouteParams, uiState: UiState): Route => {
   const state: IndexUiState = uiState[params.indexName] ?? {};
   const route: Record<string, ReadonlyArray<string>> = {};
-  if (state.query !== undefined && state.query !== "") {
+  if (params.query && state.query !== undefined && state.query !== "") {
     route[QUERY] = [state.query];
   }
   if (state.page !== undefined && state.page > 1) {

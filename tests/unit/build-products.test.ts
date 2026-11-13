@@ -189,6 +189,20 @@ describe("product documents", () => {
     expect(unranked.every((d) => !("best_selling_rank" in d))).toBe(true);
   });
 
+  // a product created on 2026-09-01 whose variants all came later, the last a month after the others
+  it("dates every variant with its product's creation as well as its own", () => {
+    const product = z
+      .looseObject({ variants: z.looseObject({ nodes: z.array(z.looseObject({})) }) })
+      .parse(structuredClone(raw("multi-variant")));
+    for (const [i, variant] of product.variants.nodes.entries()) {
+      variant.createdAt = i === product.variants.nodes.length - 1 ? "2026-10-15T09:30:00Z" : "2026-09-03T10:00:00Z";
+    }
+    const input = normalizeProduct(rawFromRefetch(RefetchProduct.parse(product), metafieldSelection([])).unwrap());
+    const docs = buildProductDocuments(withBestSellingRank(input, null), settings(), ctx);
+    expect(docs.map((d) => d.product_created_at)).toEqual([1788249600, 1788249600, 1788249600, 1788249600]);
+    expect(docs.map((d) => d.created_at)).toEqual([1788429600, 1788429600, 1788429600, 1792056600]);
+  });
+
   it("leaves collection fields out when collections are off", () => {
     const [doc] = buildProductDocuments(fixture("multi-variant"), settings({ collections: false }), ctx);
     expect(doc).not.toHaveProperty("collections");

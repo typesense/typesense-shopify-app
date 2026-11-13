@@ -26,6 +26,10 @@ import {
   BlogsQuery,
   CollectionCreate,
   CollectionCreateMutation,
+  CollectionAddProducts,
+  CollectionAddProductsMutation,
+  CollectionMembers,
+  CollectionMembersQuery,
   CollectionDelete,
   CollectionDeleteMutation,
   CollectionNode,
@@ -97,6 +101,8 @@ import {
   StandardMetaobjectEnableMutation,
   VariantInventory,
   VariantInventoryQuery,
+  VariantsBulkCreate,
+  VariantsBulkCreateMutation,
 } from "./queries";
 
 export const tagQuery = (tag: string) => `tag:'${tag}'`;
@@ -270,6 +276,53 @@ export const createCollection = (
           : Result.ok(collection),
       ),
     );
+
+// a collection's products in its manual order
+export const collectionMembers = (
+  admin: ShopifyAdmin,
+  gid: string,
+): Promise<Result<ReadonlyArray<string>, ShopifyAdminError>> =>
+  admin
+    .graphql(CollectionMembersQuery, { variables: { id: gid }, schema: CollectionMembers })
+    .then(Result.map((data) => data.collection?.products.nodes.map((node) => node.handle) ?? []));
+
+// a collection sorted manually lists the products it gains after the ones it has
+export const addToCollection = (
+  admin: ShopifyAdmin,
+  collectionGid: string,
+  productGids: ReadonlyArray<string>,
+): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(CollectionAddProductsMutation, {
+      variables: { id: collectionGid, productIds: productGids },
+      schema: CollectionAddProducts,
+    })
+    .then(Result.andThen((data) => accepted("collectionAddProducts", data.collectionAddProducts)))
+    .then(Result.map(() => undefined));
+
+export const addVariant = (
+  admin: ShopifyAdmin,
+  productGid: string,
+  option: { readonly name: string; readonly value: string },
+  price: string,
+): Promise<Result<void, HelperError>> =>
+  admin
+    .graphql(VariantsBulkCreateMutation, {
+      variables: {
+        productId: productGid,
+        variants: [
+          {
+            optionValues: [{ optionName: option.name, name: option.value }],
+            price,
+            inventoryPolicy: "CONTINUE",
+            inventoryItem: { tracked: false },
+          },
+        ],
+      },
+      schema: VariantsBulkCreate,
+    })
+    .then(Result.andThen((data) => accepted("productVariantsBulkCreate", data.productVariantsBulkCreate)))
+    .then(Result.map(() => undefined));
 
 export const deleteCollection = (admin: ShopifyAdmin, gid: string): Promise<Result<void, HelperError>> =>
   admin

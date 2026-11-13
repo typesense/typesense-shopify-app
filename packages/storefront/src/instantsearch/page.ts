@@ -5,10 +5,25 @@ export const ROOT_ELEMENT_ID = "typesense-shopify-results";
 // the style that hides the theme's own results
 export const HIDE_ELEMENT_ID = "typesense-shopify-hide";
 
+// what the results block writes on a collection page from liquid's collection
+export interface CollectionPage {
+  // null on the collection of all products
+  readonly id: number | null;
+  // html, as the merchant wrote it
+  readonly description: string;
+  readonly default_sort_by: string;
+  // the theme's sort options with shopify's names for them, in the shopper's language
+  readonly sort_options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+}
+
 // written by the results block from the facets and sort orders metafields and the extension's locale files
 export interface ResultsPage {
   readonly facets: StorefrontMetafields["facets"];
   readonly sort_orders: StorefrontMetafields["sort_orders"];
+  // null on the search page
+  readonly collection: CollectionPage | null;
+  // the theme editor renders the block's section again after an edit, with its style
+  readonly design_mode: boolean;
   readonly strings: {
     readonly placeholder: string;
     readonly filters: string;
@@ -21,6 +36,7 @@ export interface ResultsPage {
     readonly count_one: string;
     readonly count_other: string;
     readonly no_results: string;
+    readonly collection_empty: string;
     readonly error: string;
     readonly show_more: string;
     readonly show_less: string;
@@ -43,4 +59,62 @@ export const readResultsPage = (doc: Document): ResultsPage | null => {
 export const showThemeResults = (doc: Document): void => {
   doc.getElementById(HIDE_ELEMENT_ID)?.remove();
   doc.getElementById(ROOT_ELEMENT_ID)?.remove();
+};
+
+// what the results block's style hides
+const themeResults = (doc: Document): ReadonlyArray<Element> => {
+  const style = doc.getElementById(HIDE_ELEMENT_ID);
+  const rules = style instanceof HTMLStyleElement ? [...(style.sheet?.cssRules ?? [])] : [];
+  return rules.flatMap((rule) => (rule instanceof CSSStyleRule ? [...doc.querySelectorAll(rule.selectorText)] : []));
+};
+
+// the text a shopper reads in a node, one text node at a time, leaving out what scripts and styles hold
+const shownPieces = (doc: Document, node: Node): ReadonlyArray<string> => {
+  const walker = doc.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const pieces: Array<string> = [];
+  for (let current = walker.nextNode(); current !== null; current = walker.nextNode()) {
+    const parent = current.parentElement;
+    if (parent === null || parent.closest("script, style, noscript") === null) {
+      pieces.push(current.textContent ?? "");
+    }
+  }
+  return pieces;
+};
+
+const words = (pieces: ReadonlyArray<string>): string => pieces.join("").replace(/\s+/g, " ").trim();
+
+// whether the theme shows this html only in what the results block's style hides, as the whole text of an element.
+// a product title that holds the words among others is no match
+export const hidesHtml = (doc: Document, html: string): boolean => {
+  const template = doc.createElement("template");
+  template.innerHTML = html;
+  const pieces = shownPieces(doc, template.content);
+  const text = words(pieces);
+  if (text === "") {
+    return false;
+  }
+  const hidden = themeResults(doc);
+  // an element that shows the description holds the longest word of any of its text nodes in its whole text too, as
+  // no script or style can sit inside a text node. the whole text is far quicker to read for every element
+  const longest = pieces.flatMap((piece) => piece.split(/\s+/)).reduce((a, b) => (b.length > a.length ? b : a), "");
+  const showsText = (element: Element) =>
+    (element.textContent ?? "").includes(longest) && words(shownPieces(doc, element)) === text;
+  // an element around the hidden section reads its words too
+  const elsewhere = [...doc.body.querySelectorAll("*")].filter(
+    (element) => !hidden.some((h) => h.contains(element) || element.contains(h)),
+  );
+  return (
+    hidden.some((element) => showsText(element) || [...element.querySelectorAll("*")].some(showsText)) &&
+    !elsewhere.some(showsText)
+  );
+};
+
+// the theme's results go once the page's own show and the theme's scripts stop working on them. horizon's hidden list
+// keeps loading pages as the shopper scrolls and writes each page's number into the url. the style goes too, as it
+// would hide the section that comes before the block next
+export const removeThemeResults = (doc: Document): void => {
+  for (const element of themeResults(doc)) {
+    element.remove();
+  }
+  doc.getElementById(HIDE_ELEMENT_ID)?.remove();
 };

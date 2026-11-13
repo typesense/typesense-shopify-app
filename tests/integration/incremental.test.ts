@@ -22,6 +22,7 @@ import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { articleLine, collectionLine, type JsonlServer, pageLine, startJsonlServer } from "../support/bulk";
+import { collectionSort } from "../../packages/storefront/src/instantsearch/collection";
 import Documents from "typesense/lib/Typesense/Documents";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 import { idleTaskDeps } from "../support/tasks";
@@ -351,6 +352,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   variants_inventory_count: 0,
   position: 1,
   created_at: 0,
+  product_created_at: 0,
   updated_at: 0,
   popularity: 0,
   recently_ordered_count: 0,
@@ -798,6 +800,85 @@ describe("best-selling refresh", () => {
       ["10013", 1],
       ["10014", 1],
     ]);
+  });
+});
+
+// a collection's products, one per product, in a collection page's order
+const sorted = async (value: string, collection: { id: number; manual: boolean }) => {
+  const sortBy = collectionSort(value, collection.manual ? collection.id : null);
+  if (sortBy === null) {
+    throw new Error(`no sort for ${value}`);
+  }
+  const found = await cluster.client
+    .collections<{ product_id: string }>(PRODUCTS)
+    .documents()
+    .search({
+      q: "*",
+      filter_by: `collection_ids:=[${collection.id}]`,
+      group_by: "product_id",
+      group_limit: 1,
+      sort_by: sortBy,
+    });
+  return (found.grouped_hits ?? []).map((g) => g.group_key.join()).join(" ");
+};
+
+// the products of a dev store check on 2026-11-12, with the orders the theme showed for each sort
+describe("collection page sorts", () => {
+  const MANUAL = 501;
+  const SMART = 502;
+  const product = (
+    key: string,
+    title: string,
+    created: number,
+    prices: ReadonlyArray<number>,
+    position: number,
+    rank?: number,
+  ) =>
+    prices.map((price, i) =>
+      storedVariant(`${key}${i}`, key, {
+        title,
+        price,
+        variants_min_price: Math.min(...prices),
+        variants_max_price: Math.max(...prices),
+        product_created_at: created,
+        // a variant added later is no newer a product
+        created_at: created + i * 100,
+        collection_ids: [String(MANUAL), String(SMART)],
+        collection_positions: { [MANUAL]: position },
+        ...(rank === undefined ? {} : { best_selling_rank: rank }),
+      }),
+    );
+
+  beforeEach(async () => {
+    await seed(PRODUCTS, [
+      ...product("a", "Alpha", 1, [50, 50], 3, 2),
+      ...product("b", "Bravo", 2, [10, 100], 5),
+      ...product("c", "Charlie", 3, [30], 4, 1),
+      ...product("d", "Delta", 4, [30], 2),
+      ...product("e", "Delta", 5, [70], 1),
+      ...product("f", "Delta", 6, [30], 6),
+    ]);
+  });
+
+  it("orders a collection sorted manually as the theme does, ties in its manual order and reversed when descending", async () => {
+    const manual = { id: MANUAL, manual: true };
+    expect(await sorted("manual", manual)).toBe("e d a c b f");
+    expect(await sorted("title-ascending", manual)).toBe("a b c e d f");
+    expect(await sorted("title-descending", manual)).toBe("f d e c b a");
+    expect(await sorted("price-ascending", manual)).toBe("b d c f a e");
+    expect(await sorted("price-descending", manual)).toBe("e a f c d b");
+    expect(await sorted("created-ascending", manual)).toBe("a b c d e f");
+    expect(await sorted("created-descending", manual)).toBe("f e d c b a");
+    // the products without a rank follow the ranked ones, the last to join first
+    expect(await sorted("best-selling", manual)).toBe("c a f b d e");
+    expect(await sorted("most-relevant", manual)).toBe("c a f b d e");
+  });
+
+  it("breaks ties on another collection by creation", async () => {
+    const smart = { id: SMART, manual: false };
+    expect(await sorted("price-ascending", smart)).toBe("b c d f a e");
+    expect(await sorted("price-descending", smart)).toBe("e a f d c b");
+    expect(await sorted("best-selling", smart)).toBe("c a f e d b");
   });
 });
 

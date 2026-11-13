@@ -1,5 +1,5 @@
 import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
-import type { ResultsPage } from "../../packages/storefront/src/instantsearch/page";
+import type { CollectionPage, ResultsPage } from "../../packages/storefront/src/instantsearch/page";
 import type { Page } from "../../packages/storefront/src/page";
 
 export const testConfig = (overrides: Partial<StorefrontConfig> = {}): StorefrontConfig => ({
@@ -42,7 +42,9 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
     { source: "option", name: "options", type: "disjunctive" },
     { source: "field", name: "price", type: "slider" },
   ],
-  sort_orders: [{ key: "price-ascending", field: "price", direction: "asc" }],
+  sort_orders: [{ key: "price-ascending", field: "variants_min_price", direction: "asc" }],
+  collection: null,
+  design_mode: false,
   strings: {
     placeholder: "Search",
     filters: "Filters",
@@ -55,11 +57,29 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
     count_one: "1 result",
     count_other: "[count] results",
     no_results: "No results for “[terms]”",
+    collection_empty: "No products found",
     error: "Search is not available right now.",
     show_more: "Show more",
     show_less: "Show less",
     facets: { vendor: "Vendor", price: "Price" },
     sort_orders: { "price-ascending": "Price, low to high" },
   },
+  ...overrides,
+});
+
+// a collection page's own part, with the sort options dawn's theme lists and shopify's names for them
+export const testCollection = (overrides: Partial<CollectionPage> = {}): CollectionPage => ({
+  id: 501,
+  description: "",
+  default_sort_by: "best-selling",
+  sort_options: [
+    { value: "manual", name: "Featured" },
+    { value: "most-relevant", name: "Most relevant" },
+    { value: "best-selling", name: "Best selling" },
+    { value: "title-ascending", name: "Alphabetically, A-Z" },
+    { value: "price-ascending", name: "Price, low to high" },
+    { value: "price-descending", name: "Price, high to low" },
+    { value: "created-descending", name: "Date, new to old" },
+  ],
   ...overrides,
 });
