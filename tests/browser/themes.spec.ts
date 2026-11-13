@@ -363,6 +363,96 @@ test("Dawn: a collection lists search & discovery's filters as the theme does, a
     .toEqual(valuesOf(shopify, "Weight in grams")?.slice(0, 10));
 });
 
+interface ShownSwatches {
+  readonly label: string;
+  // each value's label and the color its swatch paints
+  readonly values: ReadonlyArray<readonly [string, string]>;
+}
+
+// the filters dawn draws swatches in
+const dawnSwatches = (page: Page): Promise<Array<ShownSwatches>> =>
+  page.locator('details[id^="Details-filter."]').evaluateAll((filters) =>
+    filters.flatMap((filter) => {
+      const values = [...filter.querySelectorAll("li")].flatMap((item) => {
+        const swatch = item.querySelector(".swatch");
+        const label = item.querySelector(".facet-checkbox__text-label")?.textContent?.trim();
+        return swatch === null || label === undefined
+          ? []
+          : [[label, getComputedStyle(swatch).backgroundColor] as const];
+      });
+      const label = filter.querySelector(".facets__summary span")?.textContent?.trim() ?? "";
+      return values.length === 0 ? [] : [{ label, values }];
+    }),
+  );
+
+// the filters the results page draws swatches in
+const ourSwatches = (page: Page): Promise<Array<ShownSwatches>> =>
+  page.locator("#typesense-shopify-results .ais-Panel").evaluateAll((panels) =>
+    panels.flatMap((panel) => {
+      const values = [...panel.querySelectorAll(".ais-RefinementList-item")].flatMap((item) => {
+        const swatch = item.querySelector(".ts-results__swatch");
+        const label = item.querySelector(".ais-RefinementList-labelText")?.textContent?.trim();
+        return swatch === null || label === undefined
+          ? []
+          : [[label, getComputedStyle(swatch).backgroundColor] as const];
+      });
+      const label = panel.querySelector(".ais-Panel-header")?.textContent?.trim() ?? "";
+      return values.length === 0 ? [] : [{ label, values }];
+    }),
+  );
+
+// the labels of a's filters that b shows too, in a's order
+const shownIn = (a: ReadonlyArray<ShownFilter>, b: ReadonlyArray<ShownFilter>) =>
+  a.map((filter) => filter.label).filter((label) => b.some((other) => other.label === label));
+
+// the fabric filter's values by label
+const fabrics = (swatches: ReadonlyArray<ShownSwatches>) =>
+  swatches.find((filter) => filter.label === "Fabric")?.values.toSorted(([a], [b]) => a.localeCompare(b));
+
+// the category metafield's colors come from shopify's taxonomy and the fabrics' from the merchant's metaobjects
+test("Dawn: a swatch filter shows each value in the color the theme draws it", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const shopify = await openReading(page, "/collections/all", dawn, dawnSwatches);
+  expect(shopify.length, "filters the theme draws swatches in").toBeGreaterThan(1);
+  expect(await ourSwatches(page)).toEqual(shopify);
+});
+
+// shopify leaves a true or false filter out of the store's list and keeps it in the query's, checked on 2026-11-13
+test("Dawn: the search page shows the true or false filter the theme's own search page shows", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const shopify = await openReading(page, "/search?q=shirt", dawn, dawnFilters);
+  const ours = await ourFilters(page);
+  expect(shopify.map((filter) => filter.label)).toContain("Featured");
+  expect(ours.map((filter) => filter.label)).toContain("Featured");
+  // a filter may have values in one page's products and none in the other's, and those both show keep one order
+  expect(shownIn(ours, shopify)).toEqual(shownIn(shopify, ours));
+});
+
+// store:themes gives each theme a collection template whose block shows the app's own filters
+test("Dawn: the app's own filters name each category and show each fabric in the color the theme draws it", async ({
+  page,
+}) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  const shopify = await openReading(page, "/collections/all?view=ts-own-filters", dawn, dawnSwatches);
+  const ours = await ourFilters(page);
+  expect(ours.map((filter) => filter.label)).toEqual(expect.arrayContaining(["Availability", "Category", "Fabric"]));
+  expect(valuesOf(ours, "Availability")).toContain("In stock");
+  expect(valuesOf(ours, "Category")).toContain("T-Shirts");
+  // the index holds each fabric's color, and orders the values by how many products have them
+  const theirs = fabrics(shopify);
+  expect(theirs?.length, "fabrics the theme draws").toBeGreaterThan(0);
+  expect(fabrics(await ourSwatches(page))).toEqual(theirs);
+});
+
 // on /fr shopify gives an option value its french name, which matches nothing in the index
 test("Dawn: in another language an option filter lists the store's own names and ignores a translated value in the url", async ({
   page,

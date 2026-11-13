@@ -5,8 +5,8 @@ import {
   type Facet,
   type StorefrontMetafields,
 } from "@typesense-shopify/storefront-config";
-import type { LiquidFilter, ResultsPage } from "./page";
-import { fieldParam, optionParam, type ValueCodec } from "./routing";
+import type { LiquidFilter, ResultsPage, Swatch } from "./page";
+import { SAME, fieldParam, optionParam, type ValueCodec } from "./routing";
 
 export interface Filter {
   readonly attribute: string;
@@ -21,12 +21,17 @@ export interface Filter {
   readonly codec?: ValueCodec;
   // whether shopify gives its values in the shopper's language, while the index holds the default language's
   readonly translatable?: boolean;
+  // whether its values are true and false, which liquid gives as 1 and 0
+  readonly booleans?: boolean;
+  // whether its values show as swatches
+  readonly swatches?: boolean;
 }
 
 export interface FilterValue {
   // as typesense's facet value
   readonly value: string;
   readonly label: string;
+  readonly swatch?: Swatch | null;
 }
 
 // liquid gives availability as 1 and 0, and true and false read the same
@@ -73,13 +78,13 @@ export const liquidFilters = (
     const toIndex = (url: string): string | null =>
       url.startsWith(GROUP) ? null : booleans ? (BOOLEANS.get(url) ?? null) : url;
     const urls = new Map<string, string>();
-    const values = filter.values.flatMap(({ value, label }) => {
+    const values = filter.values.flatMap(({ value, label, swatch }) => {
       const indexed = toIndex(value);
       if (indexed === null) {
         return [];
       }
       urls.set(indexed, value);
-      return [{ value: indexed, label }];
+      return [{ value: indexed, label, swatch }];
     });
     const toUrl = (value: string): string => urls.get(value) ?? (booleans ? (value === "true" ? "1" : "0") : value);
     return [
@@ -91,6 +96,8 @@ export const liquidFilters = (
         variant: filter.param_name.startsWith("filter.v."),
         values,
         codec: { toIndex, toUrl },
+        booleans,
+        swatches: filter.presentation === "swatch",
         translatable:
           filter.param_name.startsWith(OPTION_FILTER_PREFIX) ||
           attribute === STANDARD_FILTERS["filter.p.product_type"] ||
@@ -99,13 +106,39 @@ export const liquidFilters = (
     ];
   });
 
-// the fields of search & discovery's lists, which the adapter must know to keep a value's colons
-export const listFields = (results: Pick<ResultsPage, "filters" | "metafield_filters">): ReadonlyArray<string> =>
-  liquidFilters(results.filters, results.metafield_filters)
-    .filter((filter) => filter.type !== "slider")
-    .map((filter) => filter.attribute);
+// the store's list with each filter only the first query's list has, after the one before it there. shopify leaves a
+// true or false filter out of the store's list, and empties the store's list past 5,000 products
+export const withQueryFilters = (
+  store: ReadonlyArray<LiquidFilter>,
+  query: ReadonlyArray<LiquidFilter>,
+): ReadonlyArray<LiquidFilter> => {
+  const merged = [...store];
+  let at = 0;
+  for (const filter of query) {
+    const known = merged.findIndex((f) => f.param_name === filter.param_name);
+    if (known === -1) {
+      merged.splice(at, 0, filter);
+      at += 1;
+    } else {
+      at = known + 1;
+    }
+  }
+  return merged;
+};
+
+// the fields typesense names each value of through facet_return_parent, the category and the metaobject and taxonomy
+// metafields. a merchant metaobject's parent also holds its color
+export const parentFields = (results: Pick<ResultsPage, "metafield_filters">): ReadonlyArray<string> => [
+  STANDARD_FILTERS["filter.p.t.category"],
+  ...Object.values(results.metafield_filters ?? {})
+    .filter((filter) => filter.kind === "metaobject" || filter.kind === "taxonomy")
+    .map((filter) => filter.field),
+];
 
 const VARIANT_FIELDS: ReadonlySet<string> = new Set(["price"]);
+
+// shopify translates a product type, and the index holds the default language's
+const TRANSLATABLE_FIELDS: ReadonlySet<string> = new Set(["product_type"]);
 
 // an option facet becomes a list for each option name, titled with the name as the merchant wrote it
 export const filtersFor = (
@@ -123,6 +156,7 @@ export const filtersFor = (
           param: fieldParam(facet.name),
           variant: VARIANT_FIELDS.has(facet.name),
           values: null,
+          ...(TRANSLATABLE_FIELDS.has(facet.name) ? { codec: SAME, translatable: true } : {}),
         },
       ];
     }
@@ -133,10 +167,40 @@ export const filtersFor = (
       param: optionParam(optionKey(name)),
       variant: true,
       values: null,
+      codec: SAME,
+      translatable: true,
     }));
   });
   // names that differ only in case share a field
   return filters.filter((filter, index) => filters.findIndex((f) => f.attribute === filter.attribute) === index);
+};
+
+// a search engine setting the index holds, which no shopper filters by
+const SEO_HIDDEN = "filter.p.m.seo.hidden";
+
+// the app's own set, the published facets then availability, category and every metafield the index serves, each
+// under shopify's parameter
+export const ownFilters = (
+  results: Pick<ResultsPage, "facets" | "metafield_filters" | "strings">,
+  names: ReadonlyArray<string>,
+): ReadonlyArray<Filter> => {
+  const { facets: labels } = results.strings;
+  const lists = [
+    { label: labels.availability, param_name: "filter.v.availability" },
+    { label: labels.category, param_name: "filter.p.t.category" },
+    ...Object.entries(results.metafield_filters ?? {})
+      .filter(([param_name]) => param_name !== SEO_HIDDEN)
+      .map(([param_name, { label }]) => ({ label, param_name })),
+  ].map((list): LiquidFilter => ({ ...list, type: "list", operator: "OR", presentation: "text", values: [] }));
+  return [
+    ...filtersFor(results.facets, names, labels),
+    ...liquidFilters(lists, results.metafield_filters).map((filter) => ({
+      ...filter,
+      values: null,
+      // the index holds a merchant metaobject's color, as search & discovery shows it
+      swatches: results.metafield_filters?.[filter.param]?.kind === "metaobject",
+    })),
+  ];
 };
 
 export const sortIndexName = (indexName: string, sortBy: string): string => `${indexName}/sort/${sortBy}`;

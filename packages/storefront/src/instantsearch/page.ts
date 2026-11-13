@@ -11,6 +11,8 @@ export interface CollectionPage {
   readonly id: number | null;
   // html, as the merchant wrote it
   readonly description: string;
+  // the products on the online store, the count shopify's 5,000 limit on filters reads
+  readonly all_products_count: number;
   readonly default_sort_by: string;
   // the theme's sort options with shopify's names for them, in the shopper's language
   readonly sort_options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
@@ -24,19 +26,41 @@ export interface LiquidFilter {
   readonly type: "list" | "boolean" | "price_range";
   // null on a price range
   readonly operator: "AND" | "OR" | null;
+  // null on a price range and on a true or false filter
+  readonly presentation: "text" | "swatch" | "image" | null;
   // in the merchant's order, none on a price range
-  readonly values: ReadonlyArray<{ readonly label: string; readonly value: string }>;
+  readonly values: ReadonlyArray<LiquidFilterValue>;
+}
+
+export interface LiquidFilterValue {
+  readonly label: string;
+  readonly value: string;
+  // null unless the filter's presentation is swatch
+  readonly swatch: Swatch | null;
+}
+
+// a metaobject's color field, and an image as liquid's image_url gives it
+export interface Swatch {
+  readonly color: string | null;
+  readonly image: string | null;
 }
 
 // what search & discovery's empty values setting does with a value no product has once the shopper filters
 export type EmptyValues = "last" | "hide" | "show";
 
+// the results block's setting. the app's own set is the published facets, availability, category and the metafields
+export type FilterSource = "search_discovery" | "app";
+
 // written by the results block from the facets and sort orders metafields and the extension's locale files
 export interface ResultsPage {
   readonly facets: StorefrontMetafields["facets"];
   readonly sort_orders: StorefrontMetafields["sort_orders"];
-  // search & discovery's filters in the merchant's order. the page shows the published facets when there are none
+  readonly filter_source: FilterSource;
+  // search & discovery's filters in the merchant's order
   readonly filters: ReadonlyArray<LiquidFilter>;
+  // the search page's list for the first query, which holds the filters the store's list leaves out. empty on a
+  // collection page
+  readonly search_filters: ReadonlyArray<LiquidFilter>;
   // null when no server has published it
   readonly metafield_filters: StorefrontMetafields["metafield_filters"] | null;
   readonly empty_values: EmptyValues;
@@ -62,8 +86,13 @@ export interface ResultsPage {
     readonly error: string;
     readonly show_more: string;
     readonly show_less: string;
+    // availability's values and a true or false metafield's
+    readonly in_stock: string;
+    readonly out_of_stock: string;
+    readonly yes: string;
+    readonly no: string;
     // by facet name and by sort key. one without a label shows its name
-    readonly facets: Readonly<Record<string, string>>;
+    readonly facets: Readonly<Record<string, string>> & { readonly availability: string; readonly category: string };
     readonly sort_orders: Readonly<Record<string, string>>;
   };
 }

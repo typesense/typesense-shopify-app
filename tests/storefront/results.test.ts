@@ -1,8 +1,9 @@
+import MultiSearch from "typesense/lib/Typesense/MultiSearch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdapter, heldValues } from "../../packages/storefront/src/instantsearch/adapter";
-import { listFields } from "../../packages/storefront/src/instantsearch/filters";
+import { parentFields } from "../../packages/storefront/src/instantsearch/filters";
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
-import type { LiquidFilter } from "../../packages/storefront/src/instantsearch/page";
+import type { LiquidFilter, LiquidFilterValue } from "../../packages/storefront/src/instantsearch/page";
 import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
 import { testCollection, testConfig, testPage, testResultsPage } from "./support";
 
@@ -51,6 +52,7 @@ const answer = ({ indexName, params }: Request) => ({
     "options.size": { S: 1 },
     "p.m.ts_populate.care": { "Wool, wash cold": 1, "Cotton, wash cold": 1 },
     inventory_available: { true: 1 },
+    "category.id": { "aa-1-13-8": 1 },
   },
   facets_stats: { price: { min: 99.5, max: 120, avg: 110, sum: 219.5 } },
 });
@@ -103,10 +105,12 @@ const start = async (
   started = await startResults({
     root,
     page: testPage(),
-    results: testResultsPage(),
+    results: testResultsPage({ filter_source: "app" }),
     searchClient: scriptedClient([ok]).client,
     optionNames: () => Promise.resolve(["Color", "Size"]),
     heldValues: () => Promise.resolve({ ok: true, held: new Map() }),
+    facetParent: () => undefined,
+    keepColons: () => undefined,
     fail,
     replaced,
     ...context,
@@ -220,9 +224,9 @@ describe("results page", () => {
     expect(await shown(".ts-results__price")).toEqual(["$99.50"]);
   });
 
-  it("lists the filters in the published order, an option's titled with its name", async () => {
+  it("lists the app's own filters, the published ones in order with an option's titled by its name", async () => {
     await start();
-    expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Color", "Size", "Price"]);
+    expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Color", "Size", "Price", "Availability", "Category"]);
     // the slider moves in whole units of the shop's currency
     expect(await shown(".ais-Panel-footer")).toEqual(["$99.00 – $120.00"]);
     // the handles cover the rail with the page's background under the theme's text color
@@ -486,9 +490,12 @@ describe("results page", () => {
     const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
     await start({
       optionNames,
-      results: testResultsPage({ facets: [{ source: "field", name: "vendor", type: "disjunctive" }] }),
+      results: testResultsPage({
+        filter_source: "app",
+        facets: [{ source: "field", name: "vendor", type: "disjunctive" }],
+      }),
     });
-    expect(await shown(".ais-Panel-header")).toEqual(["Vendor"]);
+    expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Availability", "Category"]);
     expect(optionNames).not.toHaveBeenCalled();
   });
 });
@@ -527,6 +534,48 @@ const many: Reply = (requests) =>
     }),
   );
 
+// an answer whose values are true or false, as availability's and a boolean metafield's are
+const withBooleans: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { inventory_available: { true: 3, false: 1 }, "p.m.ts_populate.featured": { true: 3, false: 1 } },
+      })),
+    }),
+  );
+
+// the usual answer with a true or false metafield's counts
+const withFeatured: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { ...answer(request).facets, "p.m.ts_populate.featured": { true: 3, false: 1 } },
+      })),
+    }),
+  );
+
+const NAVY = "gid://shopify/TaxonomyValue/15";
+const RED = "gid://shopify/TaxonomyValue/13";
+
+// the usual answer with a category metafield's counts
+const withColours: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { ...answer(request).facets, "v.t.shopify.color-pattern.id": { [NAVY]: 3, [RED]: 1 } },
+      })),
+    }),
+  );
+
+// the usual answer with these facets in place of its own
+const withFacets =
+  (facets: Readonly<Record<string, Readonly<Record<string, number>>>>): Reply =>
+  (requests) =>
+    Promise.resolve(JSON.stringify({ results: requests.map((request) => ({ ...answer(request), facets })) }));
+
 // an answer with no products and no values
 const bare: Reply = (requests) =>
   Promise.resolve(
@@ -546,7 +595,10 @@ const liquidList = (
   param_name,
   type: "list",
   operator,
-  values: values.map((v) => (typeof v === "string" ? { label: v, value: v } : { label: v[0], value: v[1] })),
+  presentation: "text",
+  values: values.map((v) =>
+    typeof v === "string" ? { label: v, value: v, swatch: null } : { label: v[0], value: v[1], swatch: null },
+  ),
 });
 
 const PRICE: LiquidFilter = {
@@ -554,10 +606,13 @@ const PRICE: LiquidFilter = {
   param_name: "filter.v.price",
   type: "price_range",
   operator: null,
+  presentation: null,
   values: [],
 };
 
 const CARE = { field: "p.m.ts_populate.care", kind: "text", label: "Care" } as const;
+
+const FEATURED = { field: "p.m.ts_populate.featured", kind: "boolean", label: "Featured" } as const;
 
 // each value a filter shows, with its count
 const valuesOf = async (title: string) => {
@@ -572,7 +627,223 @@ const valuesOf = async (title: string) => {
   );
 };
 
+const FABRIC = { field: "p.m.ts_populate.fabric.id", kind: "metaobject", label: "Fabric" } as const;
+
+// the app's own set with a fabric filter, through the adapter, typesense giving one fabric with the parent asked for
+const withParents = async (parent: Readonly<Record<string, string>>) => {
+  const results = testResultsPage({
+    filter_source: "app",
+    metafield_filters: { "filter.p.m.ts_populate.fabric": FABRIC },
+  });
+  const canvas = "gid://shopify/Metaobject/1";
+  // under the adapter's own wrapper, which reads the answer typesense sends
+  const perform = vi.spyOn(MultiSearch.prototype, "perform").mockImplementation((requests) =>
+    Promise.resolve({
+      results: requests.searches.map(() => ({
+        ...counted(2),
+        facet_counts: [
+          {
+            field_name: FABRIC.field,
+            sampled: false,
+            stats: { total_values: 1 },
+            counts: [{ value: canvas, highlighted: canvas, count: 2, parent: { id: canvas, ...parent } }],
+          },
+        ],
+      })),
+    }),
+  );
+  const adapter = createAdapter(testConfig(), parentFields(results));
+  await start({
+    searchClient: adapter.searchClient,
+    facetParent: adapter.facetParent,
+    keepColons: adapter.keepColons,
+    results,
+  });
+  return perform;
+};
+
+// the swatch of a filter's first value
+const firstSwatch = async (title: string) => {
+  await valuesOf(title);
+  return document.querySelector<HTMLElement>(".ais-RefinementList-item .ts-results__swatch");
+};
+
+// a fabric filter as liquid gives it, whose one value has the swatch given
+const fabricList = (swatch: LiquidFilterValue["swatch"]) =>
+  testResultsPage({
+    filters: [
+      {
+        label: "Fabric",
+        param_name: "filter.p.m.ts_populate.fabric",
+        type: "list",
+        operator: "OR",
+        presentation: "swatch",
+        values: [{ label: "Canvas", value: "gid://shopify/Metaobject/1", swatch }],
+      },
+    ],
+    metafield_filters: { "filter.p.m.ts_populate.fabric": FABRIC },
+  });
+
+const withCanvas = withFacets({ [FABRIC.field]: { "gid://shopify/Metaobject/1": 2 } });
+
 describe("search & discovery filters", () => {
+  // a merchant can turn every filter off, and shopify empties the list only past 5,000 products
+  it("shows no filters on a collection of up to 5,000 products whose list liquid leaves empty", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
+    await start({ optionNames, results: onCollection(testCollection({ all_products_count: 5000 })) });
+    await shown(".ts-results__card");
+    expect(document.querySelectorAll(".ais-Panel")).toHaveLength(0);
+    expect(optionNames).not.toHaveBeenCalled();
+  });
+
+  it("shows the app's own filters on a collection past 5,000 products, whose list shopify empties", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    await start({
+      results: testResultsPage({
+        collection: testCollection({ all_products_count: 5001 }),
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).toEqual([
+      "Vendor",
+      "Color",
+      "Size",
+      "Price",
+      "Availability",
+      "Category",
+      "Care",
+    ]);
+  });
+
+  it("names a value that shares its name with an object's property as it is", async () => {
+    await start({ searchClient: scriptedClient([withFacets({ vendor: { constructor: 2, toString: 1 } })]).client });
+    expect(await valuesOf("Vendor")).toEqual(["constructor 2", "toString 1"]);
+  });
+
+  // a search engine setting, not something a shopper filters by
+  it("leaves seo.hidden out of the app's own filters", async () => {
+    await start({
+      searchClient: scriptedClient([withFacets({ vendor: { Summit: 1 }, "p.m.seo.hidden": { true: 1 } })]).client,
+      results: testResultsPage({
+        filter_source: "app",
+        metafield_filters: {
+          "filter.p.m.seo.hidden": { field: "p.m.seo.hidden", kind: "boolean", label: "SEO Hidden" },
+        },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).not.toContain("SEO Hidden");
+  });
+
+  it("sends typesense a tag and an option value that hold colons whole in the app's own set", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.tag=style%3Acasual&filter.v.option.size=EU%3A42");
+    const results = testResultsPage({
+      filter_source: "app",
+      facets: [
+        { source: "field", name: "tags", type: "disjunctive" },
+        { source: "option", name: "options", type: "disjunctive" },
+      ],
+    });
+    // under the adapter's own wrapper, which reads the answer typesense sends
+    const perform = vi
+      .spyOn(MultiSearch.prototype, "perform")
+      .mockImplementation((requests) => Promise.resolve({ results: requests.searches.map(() => counted(0)) }));
+    const adapter = createAdapter(testConfig(), parentFields(results));
+    await start({ searchClient: adapter.searchClient, keepColons: adapter.keepColons, results });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    const filterBy = perform.mock.calls[0]?.[0].searches[0]?.filter_by;
+    expect(filterBy).toContain("tags:=[`style:casual`]");
+    expect(filterBy).toContain("options.size:=[`EU:42`]");
+  });
+
+  it("names availability's values and a true or false metafield's in the shopper's language", async () => {
+    await start({
+      searchClient: scriptedClient([withBooleans]).client,
+      results: testResultsPage({
+        filter_source: "app",
+        metafield_filters: { "filter.p.m.ts_populate.featured": FEATURED },
+      }),
+    });
+    expect(await valuesOf("Availability")).toEqual(["In stock 3", "Out of stock 1"]);
+    expect(await valuesOf("Featured")).toEqual(["Yes 3", "No 1"]);
+  });
+
+  // past 5,000 products shopify empties the store's list, and the first query's lists only what that query found
+  it("shows no filters on the search page when both of liquid's lists are empty", async () => {
+    await start({ results: testResultsPage() });
+    await shown(".ts-results__card");
+    expect(document.querySelectorAll(".ais-Panel")).toHaveLength(0);
+  });
+
+  it("draws no filter column and no filters button when there are no filters", async () => {
+    await start({ results: testResultsPage() });
+    await shown(".ts-results__card");
+    expect(document.querySelector<HTMLElement>(".ts-results__aside")?.hidden).toBe(true);
+    expect(document.querySelector<HTMLElement>(".ts-results__toggle")?.hidden).toBe(true);
+  });
+
+  // past 5,000 products shopify empties the store's list, and the first query's is the whole list
+  it("lists the first query's filters on the search page when the store's list is empty", async () => {
+    await start({
+      results: testResultsPage({
+        search_filters: [
+          liquidList("Care", "filter.p.m.ts_populate.care", ["Wool, wash cold"]),
+          liquidList("Colour", "filter.v.option.color", ["Black"]),
+        ],
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).toEqual(["Care", "Colour"]);
+    expect(document.querySelector<HTMLElement>(".ts-results__aside")?.hidden).toBe(false);
+  });
+
+  it("keeps a filter only the store's list has, for a later query to find", async () => {
+    const care = liquidList("Care", "filter.p.m.ts_populate.care", ["Wool, wash cold"]);
+    const colour = liquidList("Colour", "filter.v.option.color", ["Black"]);
+    const size = liquidList("Size", "filter.v.option.size", ["S"]);
+    const featured: LiquidFilter = {
+      label: "Featured",
+      param_name: "filter.p.m.ts_populate.featured",
+      type: "boolean",
+      operator: "OR",
+      presentation: null,
+      values: [{ label: "No", value: "0", swatch: null }],
+    };
+    await start({
+      searchClient: scriptedClient([withFeatured]).client,
+      results: testResultsPage({
+        filters: [care, colour, size],
+        search_filters: [care, featured, colour],
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE, "filter.p.m.ts_populate.featured": FEATURED },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).toEqual(["Care", "Featured", "Colour", "Size"]);
+  });
+
+  // checked on the dev store on 2026-11-13, with a true or false metafield
+  it("adds a filter only the first query's list has, as shopify leaves a true or false one out of the store's", async () => {
+    const care = liquidList("Care", "filter.p.m.ts_populate.care", ["Wool, wash cold"]);
+    const colour = liquidList("Colour", "filter.v.option.color", ["Black"]);
+    const featured: LiquidFilter = {
+      label: "Featured",
+      param_name: "filter.p.m.ts_populate.featured",
+      type: "boolean",
+      operator: "OR",
+      presentation: null,
+      values: [{ label: "No", value: "0", swatch: null }],
+    };
+    await start({
+      searchClient: scriptedClient([withFeatured]).client,
+      results: testResultsPage({
+        filters: [care, colour],
+        search_filters: [care, featured, colour],
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE, "filter.p.m.ts_populate.featured": FEATURED },
+      }),
+    });
+    expect(await shown(".ais-Panel-header")).toEqual(["Care", "Featured", "Colour"]);
+    expect(await valuesOf("Featured")).toEqual(["No 1", "Yes 3"]);
+  });
+
   it("lists liquid's filters in its order under its labels, and leaves out one the index cannot serve", async () => {
     await start({
       results: testResultsPage({
@@ -767,7 +1038,7 @@ describe("search & discovery filters", () => {
         "filter.v.t.shopify.color-pattern": { field: "v.t.shopify.color-pattern.id", kind: "taxonomy", label: "Color" },
       },
     });
-    const adapter = createAdapter(testConfig(), listFields(results));
+    const adapter = createAdapter(testConfig());
     const empty = {
       hits: [],
       facet_counts: [],
@@ -780,9 +1051,125 @@ describe("search & discovery filters", () => {
     const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
       results: [empty, empty],
     });
-    await start({ searchClient: adapter.searchClient, results });
+    await start({ searchClient: adapter.searchClient, keepColons: adapter.keepColons, results });
     await vi.waitFor(() => expect(perform).toHaveBeenCalled());
     expect(perform.mock.calls[0]?.[0].searches[0]?.filter_by).toContain(`v.t.shopify.color-pattern.id:=[\`${navy}\`]`);
+  });
+
+  it("sends typesense a metaobject's id whole when the app's own set refines it", async () => {
+    const fabric = "gid://shopify/Metaobject/1";
+    window.history.replaceState({}, "", `/search?q=jack&filter.p.m.ts_populate.fabric=${encodeURIComponent(fabric)}`);
+    const results = testResultsPage({
+      filter_source: "app",
+      metafield_filters: {
+        "filter.p.m.ts_populate.fabric": { field: "p.m.ts_populate.fabric.id", kind: "metaobject", label: "Fabric" },
+      },
+    });
+    const adapter = createAdapter(testConfig());
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
+      results: [counted(0), counted(0)],
+    });
+    await start({ searchClient: adapter.searchClient, keepColons: adapter.keepColons, results });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    expect(perform.mock.calls[0]?.[0].searches[0]?.filter_by).toContain(`p.m.ts_populate.fabric.id:=[\`${fabric}\`]`);
+  });
+
+  // typesense-instantsearch-adapter 3.0.2 drops the parent a facet value comes with
+  it("names a metaobject's value by its parent in typesense's answer, as the index holds it", async () => {
+    const perform = await withParents({ name: "Canvas" });
+    expect(await valuesOf("Fabric")).toEqual(["Canvas 2"]);
+    // a metaobject with no color shows as text
+    expect(document.querySelectorAll(".ts-results__swatch")).toHaveLength(0);
+    expect(perform.mock.calls[0]?.[0].searches[0]?.facet_return_parent).toContain(FABRIC.field);
+  });
+
+  it("shows a metaobject's value with the color its parent in typesense's answer holds", async () => {
+    await withParents({ name: "Canvas", color: "#b5a27a" });
+    await valuesOf("Fabric");
+    const swatches = [...document.querySelectorAll<HTMLElement>(".ais-RefinementList-item .ts-results__swatch")];
+    expect(swatches.map((swatch) => swatch.style.backgroundColor)).toEqual(["rgb(181, 162, 122)"]);
+  });
+
+  // liquid gives a value's swatch only when the filter's presentation is swatch. checked on the dev store on 2026-11-13
+  it("shows each value liquid lists with the swatch color liquid gives it", async () => {
+    await start({
+      searchClient: scriptedClient([withColours]).client,
+      results: testResultsPage({
+        filters: [
+          {
+            label: "Color",
+            param_name: "filter.v.t.shopify.color-pattern",
+            type: "list",
+            operator: "OR",
+            presentation: "swatch",
+            values: [{ label: "Navy", value: NAVY, swatch: { color: "#282099", image: null } }],
+          },
+        ],
+        metafield_filters: {
+          "filter.v.t.shopify.color-pattern": {
+            field: "v.t.shopify.color-pattern.id",
+            kind: "taxonomy",
+            label: "Color",
+          },
+        },
+      }),
+    });
+    expect(await valuesOf("Color")).toEqual(["Navy 3", `${RED} 1`]);
+    // the index holds no color for a taxonomy value, and red's swatch stays empty
+    const swatches = [...document.querySelectorAll<HTMLElement>(".ais-RefinementList-item .ts-results__swatch")];
+    expect(swatches.map((swatch) => swatch.style.backgroundColor)).toEqual(["rgb(40, 32, 153)", ""]);
+  });
+
+  it("keeps liquid's swatch for a value it lists over the index's color", async () => {
+    await start({
+      searchClient: scriptedClient([withCanvas]).client,
+      facetParent: () => ({ color: "#222222" }),
+      results: fabricList({ color: "#111111", image: null }),
+    });
+    expect((await firstSwatch("Fabric"))?.style.backgroundColor).toBe("rgb(17, 17, 17)");
+  });
+
+  // dawn draws an empty swatch for a value with none, which keeps the labels in line
+  it("draws an empty swatch for a value liquid lists without one, whatever the index holds", async () => {
+    await start({
+      searchClient: scriptedClient([withCanvas]).client,
+      facetParent: () => ({ color: "#222222" }),
+      results: fabricList(null),
+    });
+    const empty = await firstSwatch("Fabric");
+    expect(empty?.classList.contains("ts-results__swatch--empty")).toBe(true);
+    expect(empty?.style.backgroundColor).toBe("");
+  });
+
+  // no value on the dev store had one on 2026-11-13, and dawn draws the image in place of the color
+  it("shows a value's swatch image in place of its color when liquid gives one", async () => {
+    const image = "//shop.example.com/cdn/shop/files/canvas.png?v=1&width=64";
+    await start({
+      searchClient: scriptedClient([withColours]).client,
+      results: testResultsPage({
+        filters: [
+          {
+            label: "Color",
+            param_name: "filter.v.t.shopify.color-pattern",
+            type: "list",
+            operator: "OR",
+            presentation: "swatch",
+            values: [{ label: "Navy", value: NAVY, swatch: { color: "#282099", image } }],
+          },
+        ],
+        metafield_filters: {
+          "filter.v.t.shopify.color-pattern": {
+            field: "v.t.shopify.color-pattern.id",
+            kind: "taxonomy",
+            label: "Color",
+          },
+        },
+      }),
+    });
+    await valuesOf("Color");
+    const swatch = document.querySelector<HTMLElement>(".ais-RefinementList-item .ts-results__swatch");
+    expect(swatch?.style.backgroundImage).toContain(image);
+    expect(swatch?.style.backgroundColor).toBe("");
   });
 
   // search & discovery's empty values setting, checked on the dev store on 2026-11-13
@@ -878,6 +1265,20 @@ describe("search & discovery filters", () => {
     expect(held).toHaveBeenCalledWith(new Map([["options.color", ["Sarcelle", "Black"]]]), "seo_hidden:false");
     expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["options.color:Black"]]);
     // the url keeps only what the index holds, and the router reads it as it would any other
+    expect(new URLSearchParams(window.location.search).getAll("filter.v.option.color")).toEqual(["Black"]);
+  });
+
+  it("leaves a url value of an option the index does not hold out of the app's own set in another language", async () => {
+    window.history.replaceState({}, "", "/fr/search?q=jack&filter.v.option.color=Sarcelle&filter.v.option.color=Black");
+    const held = vi.fn<ResultsContext["heldValues"]>(() =>
+      Promise.resolve({ ok: true, held: new Map([["options.color", new Set(["Black"])]]) }),
+    );
+    await start({
+      heldValues: held,
+      results: testResultsPage({ filter_source: "app", primary_locale: false }),
+    });
+    await shown(".ts-results__card");
+    expect(held).toHaveBeenCalledWith(new Map([["options.color", ["Sarcelle", "Black"]]]), "seo_hidden:false");
     expect(new URLSearchParams(window.location.search).getAll("filter.v.option.color")).toEqual(["Black"]);
   });
 
@@ -1020,7 +1421,7 @@ describe("collection page", () => {
 
   it("lists the options of the collection's products", async () => {
     const optionNames = vi.fn<ResultsContext["optionNames"]>(() => Promise.resolve(["Color"]));
-    await start({ optionNames, results: onCollection() });
+    await start({ optionNames, results: { ...onCollection(), filter_source: "app" } });
     expect(optionNames).toHaveBeenCalledWith(OPTION_LISTS, "collection_ids:=[501]");
   });
 
@@ -1036,7 +1437,10 @@ describe("collection page", () => {
     await start({
       searchClient: client,
       optionNames,
-      results: onCollection(testCollection({ id: null, default_sort_by: "title-ascending" })),
+      results: {
+        ...onCollection(testCollection({ id: null, default_sort_by: "title-ascending" })),
+        filter_source: "app",
+      },
     });
     await shown(".ts-results__card");
     const requests = seen.flat();

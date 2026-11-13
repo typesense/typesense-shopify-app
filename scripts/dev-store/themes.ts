@@ -304,7 +304,16 @@ const findAppBlocks = (
   return Result.ok(null);
 };
 
-const BlockMap = z.record(z.string(), z.object({ type: z.string(), disabled: z.boolean().optional() }).loose());
+const BlockMap = z.record(
+  z.string(),
+  z
+    .object({
+      type: z.string(),
+      disabled: z.boolean().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    })
+    .loose(),
+);
 
 // current is an object once the theme is saved, a preset's name before
 const SettingsData = z.object({ current: z.object({ blocks: BlockMap.optional() }).loose() }).loose();
@@ -351,7 +360,7 @@ const withResults = (
   template: z.infer<typeof Template>,
   appsSection: string,
   blocks: AppBlocks,
-): Record<string, unknown> | null => {
+): z.infer<typeof Template> | null => {
   const showsResults = (section: z.infer<typeof Section> | undefined) =>
     section !== undefined &&
     section.disabled !== true &&
@@ -383,6 +392,32 @@ const withResults = (
   };
 };
 
+// a copy of the collection template whose results block shows the app's own filters, which the browser tests open
+// with view=ts-own-filters
+const OWN_FILTERS_TEMPLATE = "templates/collection.ts-own-filters.json";
+
+const withOwnFilters = (template: z.infer<typeof Template>, blocks: AppBlocks): z.infer<typeof Template> => ({
+  ...template,
+  sections: Object.fromEntries(
+    Object.entries(template.sections).map(([id, section]) => [
+      id,
+      section.blocks === undefined
+        ? section
+        : {
+            ...section,
+            blocks: Object.fromEntries(
+              Object.entries(section.blocks).map(([key, block]) => [
+                key,
+                block.type === blocks.results
+                  ? { ...block, settings: { ...block.settings, filter_source: "app" } }
+                  : block,
+              ]),
+            ),
+          },
+    ]),
+  ),
+});
+
 const sortedKeys = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(sortedKeys)
@@ -398,7 +433,10 @@ const sortedKeys = (value: unknown): unknown =>
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(sortedKeys(a)) === JSON.stringify(sortedKeys(b));
 
 const configure = (shop: string, copy: StoreTheme, plan: ThemePlan, blocks: AppBlocks): Result<void, Failure> => {
-  const files = ["config/settings_data.json", ...(plan.appsSection === null ? [] : RESULTS_TEMPLATES)];
+  const files = [
+    "config/settings_data.json",
+    ...(plan.appsSection === null ? [] : [...RESULTS_TEMPLATES, OWN_FILTERS_TEMPLATE]),
+  ];
   return pullFiles(shop, copy.id, files).andThen((pulled) => {
     const changed = new Map<string, string>();
     const settings = parseThemeJson(SettingsData, pulled, "config/settings_data.json");
@@ -418,6 +456,22 @@ const configure = (shop: string, copy: StoreTheme, plan: ThemePlan, blocks: AppB
       }
       if (template.value !== null) {
         changed.set(path, JSON.stringify(template.value, null, 2));
+      }
+    }
+    if (plan.appsSection !== null) {
+      const collection = parseThemeJson(Template, pulled, "templates/collection.json");
+      if (collection.isErr()) {
+        return collection;
+      }
+      const own = withOwnFilters(withResults(collection.value, plan.appsSection, blocks) ?? collection.value, blocks);
+      const existing = pulled.has(OWN_FILTERS_TEMPLATE)
+        ? parseThemeJson(Template, pulled, OWN_FILTERS_TEMPLATE)
+        : Result.ok(null);
+      if (existing.isErr()) {
+        return existing;
+      }
+      if (existing.value === null || !sameJson(own, existing.value)) {
+        changed.set(OWN_FILTERS_TEMPLATE, JSON.stringify(own, null, 2));
       }
     }
     if (changed.size === 0) {

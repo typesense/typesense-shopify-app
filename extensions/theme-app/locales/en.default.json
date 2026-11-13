@@ -22,11 +22,17 @@
     "error": "Search is not available right now. Try again in a moment.",
     "show_more": "Show more",
     "show_less": "Show less",
+    "in_stock": "In stock",
+    "out_of_stock": "Out of stock",
+    "yes": "Yes",
+    "no": "No",
     "facets": {
       "vendor": "Vendor",
       "product_type": "Product type",
       "tags": "Tags",
-      "price": "Price"
+      "price": "Price",
+      "availability": "Availability",
+      "category": "Category"
     },
     "sort_orders": {
       "price_ascending": "Price, low to high",

@@ -26,16 +26,18 @@
 {%- if runs -%}
   {%- comment -%}
     search & discovery's filters. a page's own list follows the filters in its url, and the global lookup gives the
-    list before them. the search page takes the store's list, which does not depend on the query either. shopify
-    empties it on a store past 5,000 products, which then gets the first query's list
+    list before them. the search page takes the store's list, which does not depend on the query either, and the first
+    query's list for the filters shopify leaves out of the store's. shopify empties a collection's list past 5,000
+    products, and the store's past 5,000 in all
   {%- endcomment -%}
+  {%- assign search_discovery = true -%}
+  {%- if block.settings.filter_source == 'app' -%}
+    {%- assign search_discovery = false -%}
+  {%- endif -%}
   {%- if on_collection -%}
-    {%- assign filters = collections[collection.handle].filters -%}
+    {%- assign listed = collections[collection.handle] -%}
   {%- else -%}
-    {%- assign filters = collections.all.filters -%}
-    {%- if filters.size == 0 -%}
-      {%- assign filters = search.filters -%}
-    {%- endif -%}
+    {%- assign listed = collections.all -%}
   {%- endif -%}
   {%- comment -%} the theme's results stay hidden while the results page loads, and come back if it cannot run {%- endcomment -%}
   <style id="typesense-shopify-hide">
@@ -52,23 +54,56 @@
     {
       "facets": {{ facets | json }},
       "sort_orders": {{ sort_orders | json }},
-      "filters": [
-        {%- for filter in filters -%}
-          {
-            "label": {{ filter.label | json }},
-            "param_name": {{ filter.param_name | json }},
-            "type": {{ filter.type | json }},
-            "operator": {{ filter.operator | json }},
-            "values": [
-              {%- for value in filter.values -%}
-                { "label": {{ value.label | json }}, "value": {{ value.value | json }} }
-                {%- unless forloop.last -%},{%- endunless -%}
-              {%- endfor -%}
-            ]
-          }
-          {%- unless forloop.last -%},{%- endunless -%}
-        {%- endfor -%}
-      ],
+      "filter_source": {{ block.settings.filter_source | json }},
+      {%- comment -%}
+        the store's or the collection's list, then the first query's. a value's swatch is null unless its filter's
+        presentation is swatch, and its color prints as hex. shopify wraps a rendered snippet in comments, which
+        would break the json
+      {%- endcomment -%}
+      {%- for pass in (1..2) -%}
+        {%- assign list = nil -%}
+        {%- if pass == 1 -%}
+          "filters":
+          {%- if search_discovery -%}
+            {%- assign list = listed.filters -%}
+          {%- endif -%}
+        {%- else -%}
+          "search_filters":
+          {%- if search_discovery and on_collection == false -%}
+            {%- assign list = search.filters -%}
+          {%- endif -%}
+        {%- endif -%}
+        [
+          {%- for filter in list -%}
+            {
+              "label": {{ filter.label | json }},
+              "param_name": {{ filter.param_name | json }},
+              "type": {{ filter.type | json }},
+              "operator": {{ filter.operator | json }},
+              "presentation": {{ filter.presentation | json }},
+              "values": [
+                {%- for value in filter.values -%}
+                  {
+                    "label": {{ value.label | json }},
+                    "value": {{ value.value | json }},
+                    "swatch":
+                    {%- if value.swatch -%}
+                      {
+                        "color": {% if value.swatch.color %}{{ value.swatch.color | append: '' | json }}{% else %}null{% endif %},
+                        "image": {% if value.swatch.image %}{{ value.swatch.image | image_url: width: 64 | json }}{% else %}null{% endif %}
+                      }
+                    {%- else -%}
+                      null
+                    {%- endif -%}
+                  }
+                  {%- unless forloop.last -%},{%- endunless -%}
+                {%- endfor -%}
+              ]
+            }
+            {%- unless forloop.last -%},{%- endunless -%}
+          {%- endfor -%}
+        ],
+      {%- endfor -%}
       "metafield_filters": {{ app.metafields.storefront.metafield_filters.value | json }},
       "empty_values": {{ block.settings.empty_values | json }},
       "primary_locale": {{ request.locale.primary | json }},
@@ -77,6 +112,7 @@
         {
           "id": {{ collection.id | json }},
           "description": {{ collection.description | json }},
+          "all_products_count": {{ listed.all_products_count | json }},
           "default_sort_by": {{ collection.default_sort_by | json }},
           "sort_options": [
             {%- for option in collection.sort_options -%}
@@ -105,11 +141,17 @@
         "error": {{ 'results.error' | t | json }},
         "show_more": {{ 'results.show_more' | t | json }},
         "show_less": {{ 'results.show_less' | t | json }},
+        "in_stock": {{ 'results.in_stock' | t | json }},
+        "out_of_stock": {{ 'results.out_of_stock' | t | json }},
+        "yes": {{ 'results.yes' | t | json }},
+        "no": {{ 'results.no' | t | json }},
         "facets": {
           "vendor": {{ 'results.facets.vendor' | t | json }},
           "product_type": {{ 'results.facets.product_type' | t | json }},
           "tags": {{ 'results.facets.tags' | t | json }},
-          "price": {{ 'results.facets.price' | t | json }}
+          "price": {{ 'results.facets.price' | t | json }},
+          "availability": {{ 'results.facets.availability' | t | json }},
+          "category": {{ 'results.facets.category' | t | json }}
         },
         "sort_orders": {
           "price-ascending": {{ 'results.sort_orders.price_ascending' | t | json }},
@@ -139,6 +181,17 @@
       "id": "results_selector",
       "label": "Theme results to hide",
       "info": "CSS selector of the theme's own results. Leave empty to hide the other sections of a search page, or the section above this one on a collection page"
+    },
+    {
+      "type": "select",
+      "id": "filter_source",
+      "label": "Filters",
+      "options": [
+        { "value": "search_discovery", "label": "Search & Discovery" },
+        { "value": "app", "label": "This app's own" }
+      ],
+      "default": "search_discovery",
+      "info": "Search & Discovery shows the filters you set up in Shopify's Search & Discovery app. This app's own shows vendor, product type, tags, price, options, availability, category and every metafield Search & Discovery can filter on"
     },
     {
       "type": "select",

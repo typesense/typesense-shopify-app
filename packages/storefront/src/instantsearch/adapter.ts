@@ -1,5 +1,6 @@
 import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
 import TypesenseInstantSearchAdapter from "typesense-instantsearch-adapter";
+import type { DocumentSchema, SearchResponseFacetCountSchema } from "typesense/lib/Typesense/Documents";
 import type SearchClient from "typesense/lib/Typesense/SearchClient";
 import { PRODUCT_FIELDS } from "../search";
 
@@ -8,8 +9,8 @@ const grouped = (config: StorefrontConfig) => (config.show_products ? { group_by
 
 // the adapter's search client is typesense's, which sends the key in the query string and the body as text/plain. a
 // refinement on a field it is not told about splits at the value's last colon, which a metaobject's gid holds
-const adapterOptions = (config: StorefrontConfig, listFields: ReadonlyArray<string>) => ({
-  facetableFieldsWithSpecialCharacters: [...listFields],
+const adapterOptions = (config: StorefrontConfig, listFields: Array<string>, parentFields: ReadonlyArray<string>) => ({
+  facetableFieldsWithSpecialCharacters: listFields,
   server: {
     apiKey: config.connection.search_api_key,
     nodes: [...config.connection.nodes],
@@ -23,6 +24,7 @@ const adapterOptions = (config: StorefrontConfig, listFields: ReadonlyArray<stri
     highlight_fields: "title",
     highlight_full_fields: "title",
     ...grouped(config),
+    ...(parentFields.length === 0 ? {} : { facet_return_parent: parentFields.join(",") }),
   },
 });
 
@@ -40,32 +42,85 @@ interface FilteredSearches {
   readonly searches: ReadonlyArray<{ readonly filter_by?: string }>;
 }
 
+// a facet value's parent in typesense's answer, the metaobject, taxonomy value or category the value is the id of
+export interface FacetParent {
+  readonly name?: string;
+  readonly color?: string;
+}
+
+export type FacetParentOf = (attribute: string, value: string) => FacetParent | undefined;
+
+interface FacetedAnswer {
+  readonly results?: ReadonlyArray<{
+    readonly facet_counts?: ReadonlyArray<{
+      readonly field_name: string;
+      readonly counts: SearchResponseFacetCountSchema<DocumentSchema>["counts"];
+    }>;
+  }>;
+}
+
+const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+// each value's parent as the latest answer to give one had it, by field
+const recordParents = (parents: Map<string, Map<string, FacetParent>>, answer: FacetedAnswer): void => {
+  for (const result of answer.results ?? []) {
+    for (const facet of result.facet_counts ?? []) {
+      for (const { value, parent } of facet.counts) {
+        if (parent !== undefined) {
+          const values = parents.get(facet.field_name) ?? new Map<string, FacetParent>();
+          values.set(value, { name: text(parent["name"]), color: text(parent["color"]) });
+          parents.set(facet.field_name, values);
+        }
+      }
+    }
+  }
+};
+
 // the client's overloads take no one wrapper, and the adapter calls the method through the object
-const plainHyphens = (client: SearchClient): void => {
+const wrapSearches = (client: SearchClient, parents: Map<string, Map<string, FacetParent>>): void => {
   const { multiSearch } = client;
   const perform = multiSearch.perform.bind(multiSearch);
-  Reflect.set(multiSearch, "perform", (requests: FilteredSearches, ...rest: ReadonlyArray<unknown>): unknown =>
-    Reflect.apply(perform, undefined, [
-      {
-        ...requests,
-        searches: requests.searches.map((search) =>
-          search.filter_by === undefined
-            ? search
-            : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) },
-        ),
-      },
-      ...rest,
-    ]),
+  Reflect.set(
+    multiSearch,
+    "perform",
+    async (requests: FilteredSearches, ...rest: ReadonlyArray<unknown>): Promise<unknown> => {
+      const answer: FacetedAnswer = await Reflect.apply(perform, undefined, [
+        {
+          ...requests,
+          searches: requests.searches.map((search) =>
+            search.filter_by === undefined
+              ? search
+              : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) },
+          ),
+        },
+        ...rest,
+      ]);
+      recordParents(parents, answer);
+      return answer;
+    },
   );
 };
 
+// the adapter, the parent typesense gave each value of the parent fields, and a call that names the list fields whose
+// values keep their colons
 export const createAdapter = (
   config: StorefrontConfig,
-  listFields: ReadonlyArray<string> = [],
-): TypesenseInstantSearchAdapter => {
-  const adapter = new TypesenseInstantSearchAdapter(adapterOptions(config, listFields));
-  plainHyphens(adapter.typesenseClient);
-  return adapter;
+  parentFields: ReadonlyArray<string> = [],
+): TypesenseInstantSearchAdapter & {
+  readonly facetParent: FacetParentOf;
+  readonly keepColons: (fields: ReadonlyArray<string>) => void;
+} => {
+  // the adapter reads this list on every search, and the results page fills it once it knows its filters
+  const listFields: Array<string> = [];
+  const adapter = new TypesenseInstantSearchAdapter(adapterOptions(config, listFields, parentFields));
+  const parents = new Map<string, Map<string, FacetParent>>();
+  wrapSearches(adapter.typesenseClient, parents);
+  return Object.assign(adapter, {
+    facetParent: (attribute: string, value: string) => parents.get(attribute)?.get(value),
+    keepColons: (fields: ReadonlyArray<string>) => {
+      listFields.push(...fields.filter((field) => !listFields.includes(field)));
+    },
+  });
 };
 
 // the option names of the products the page shows, the most common first

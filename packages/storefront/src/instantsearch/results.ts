@@ -1,6 +1,7 @@
 import {
   OPTION_FILTER_PREFIX,
   SEARCHABLE_FILTER,
+  STANDARD_FILTERS,
   optionKey,
   type StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
@@ -26,9 +27,9 @@ import { formatMoney, sizedImage, textOf, withTerms } from "../format";
 import type { Page } from "../page";
 import { productImage, productPrice, productUrl } from "../product";
 import { collectionFilter, collectionSort } from "./collection";
-import { filtersFor, liquidFilters, sortIndexName, type Filter, type FilterValue } from "./filters";
+import { liquidFilters, ownFilters, sortIndexName, withQueryFilters, type Filter, type FilterValue } from "./filters";
 import { hidesHtml, type EmptyValues, type ResultsPage } from "./page";
-import type { Held } from "./adapter";
+import type { FacetParentOf, Held } from "./adapter";
 import {
   createURL,
   parseURL,
@@ -46,6 +47,9 @@ export const OPTION_LISTS = 10;
 
 // option names read from the index to check search & discovery's option filters against
 const INDEXED_OPTIONS = 250;
+
+// shopify empties a collection's filters past this many products, checked on the dev store on 2026-11-13
+const SHOPIFY_FILTER_LIMIT = 5000;
 
 // css pixels of a card's image at its widest, requested at twice the size for dense screens
 const IMAGE_WIDTH = 300;
@@ -128,6 +132,8 @@ const merchantOrder = (
   state: ListState,
   // the values the shopper picked. instantsearch drops a picked value of an and list that no product has
   refined: () => ReadonlySet<string>,
+  // the label of a value liquid does not list
+  nameOf: (value: string) => string,
 ) => {
   const positions = new Map(values.map(({ value }, i) => [value, i]));
   const labels = new Map(values.map(({ value, label }) => [value, label]));
@@ -150,7 +156,7 @@ const merchantOrder = (
     // a picked value liquid does not list, as a group's member, under its index value
     const extra = [...picked]
       .filter((value) => !byName.has(value) && !positions.has(value))
-      .map((value) => missing({ value, label: value }));
+      .map((value) => missing({ value, label: nameOf(value) }));
     const complete = found.length < FACET_VALUES;
     if (empties === null || empties === "hide" || !complete) {
       return [
@@ -176,7 +182,7 @@ const merchantOrder = (
     transformItems: (items: Array<RefinementListItem>) => {
       const all = merged(
         items.map((item) => {
-          const label = labels.get(item.label) ?? item.label;
+          const label = labels.get(item.label) ?? nameOf(item.label);
           return { name: item.label, item: { ...item, label, highlighted: label } };
         }),
       );
@@ -237,6 +243,10 @@ export interface ResultsContext {
   readonly optionNames: (limit: number, filterBy: string | null) => Promise<ReadonlyArray<string>>;
   // which of the wanted values the products the page shows hold, by attribute
   readonly heldValues: (wanted: ReadonlyMap<string, ReadonlyArray<string>>, filterBy: string | null) => Promise<Held>;
+  // what typesense's answers gave as a value's parent, which names a metaobject, taxonomy value or category
+  readonly facetParent: FacetParentOf;
+  // names the list fields whose values keep their colons, as a metaobject's id or a structured tag holds them
+  readonly keepColons: (fields: ReadonlyArray<string>) => void;
   // shows the theme's own results
   readonly fail: () => void;
   // the first results are on screen in place of the theme's
@@ -250,6 +260,8 @@ export const startResults = async ({
   searchClient,
   optionNames,
   heldValues,
+  facetParent,
+  keepColons,
   fail,
   replaced,
 }: ResultsContext): Promise<{ readonly dispose: () => void } | null> => {
@@ -268,11 +280,14 @@ export const startResults = async ({
   const rootUrl = page.root_url.endsWith("/") ? page.root_url : `${page.root_url}/`;
   const moneyFormat = textOf(page.money_format);
 
-  const fromLiquid = results.filters.length > 0;
+  const liquid = collection === null ? withQueryFilters(results.filters, results.search_filters) : results.filters;
+  const fromLiquid =
+    results.filter_source !== "app" &&
+    (collection === null || liquid.length > 0 || collection.all_products_count <= SHOPIFY_FILTER_LIMIT);
   // liquid lists an option some unindexed product has, as gift cards, and a facet on a field the index lacks fails the
   // whole search. the published facets list the options of the page's products
   const options = fromLiquid
-    ? results.filters.some((filter) => filter.param_name.startsWith(OPTION_FILTER_PREFIX))
+    ? liquid.some((filter) => filter.param_name.startsWith(OPTION_FILTER_PREFIX))
     : results.facets.some((facet) => facet.source === "option");
   let names: ReadonlyArray<string> = [];
   if (options) {
@@ -288,11 +303,11 @@ export const startResults = async ({
   // an answer at its limit may have left out an option the index has
   const allOptions = names.length < INDEXED_OPTIONS;
   const filters = fromLiquid
-    ? liquidFilters(results.filters, results.metafield_filters).filter(
+    ? liquidFilters(liquid, results.metafield_filters).filter(
         (filter) =>
           !allOptions || !filter.param.startsWith(OPTION_FILTER_PREFIX) || indexedOptions.has(filter.attribute),
       )
-    : filtersFor(results.facets, names, strings.facets);
+    : ownFilters(results, names);
   if (!results.primary_locale && !(await dropUnheld(filters, heldValues, scope))) {
     fail();
     return null;
@@ -305,6 +320,7 @@ export const startResults = async ({
     ranges: filters.filter((filter) => filter.type === "slider"),
     sorts,
   };
+  keepColons(params.lists.map((list) => list.attribute));
 
   const box = collection === null ? el("div", { class: "ts-results__search" }) : null;
   const description = collection === null ? null : hiddenDescription(collection.description);
@@ -322,6 +338,9 @@ export const startResults = async ({
     { type: "button", class: "ts-results__toggle", "aria-haspopup": "dialog" },
     strings.filters,
   );
+  // dawn's search page draws no filters when liquid lists none
+  aside.hidden = filters.length === 0;
+  toggle.hidden = filters.length === 0;
   const sortBox = el("div", {});
   const toolbar = el(
     "div",
@@ -404,6 +423,23 @@ export const startResults = async ({
   const emptiesOf = (filter: Filter): EmptyValues | null =>
     collection === null || (!results.primary_locale && filter.translatable === true) ? null : results.empty_values;
 
+  // the label of a value liquid does not list
+  const nameOf = (filter: Filter): ((value: string) => string) => {
+    const fixed: ReadonlyMap<string, string> =
+      filter.booleans !== true
+        ? new Map()
+        : filter.attribute === STANDARD_FILTERS["filter.v.availability"]
+          ? new Map([
+              ["true", strings.in_stock],
+              ["false", strings.out_of_stock],
+            ])
+          : new Map([
+              ["true", strings.yes],
+              ["false", strings.no],
+            ]);
+    return (value) => fixed.get(value) ?? facetParent(filter.attribute, value)?.name ?? value;
+  };
+
   const picked = (attribute: string): ReadonlySet<string> =>
     new Set((search.getUiState()[indexName]?.refinementList?.[attribute] ?? []).map(unescapeValue));
 
@@ -423,6 +459,22 @@ export const startResults = async ({
     }
     const limit = config.instant_search.default_facet_limit;
     const state: ListState = { open: false, total: 0 };
+    const named = nameOf(filter);
+    const swatches = new Map((filter.values ?? []).map(({ value, swatch }) => [value, swatch]));
+    // liquid's swatch for a value it lists, its image in place of its color as dawn draws it, and the index's color for
+    // the rest. in a list liquid gives, a value with neither gets dawn's dashed empty swatch
+    const swatchLook = (value: string): { readonly style: Readonly<Record<string, string>> } | "empty" | null => {
+      const swatch = swatches.has(value)
+        ? swatches.get(value)
+        : { color: facetParent(filter.attribute, value)?.color ?? null, image: null };
+      return typeof swatch?.image === "string"
+        ? { style: { backgroundImage: `url(${JSON.stringify(swatch.image)})` } }
+        : typeof swatch?.color === "string"
+          ? { style: { backgroundColor: swatch.color } }
+          : filter.values === null
+            ? null
+            : "empty";
+    };
     const merchant = filter.values !== null;
     return panel<typeof refinementList>({
       templates: {
@@ -455,23 +507,39 @@ export const startResults = async ({
       templates: {
         showMoreText: ({ isShowingMore }, { html }) => html`${isShowingMore ? strings.show_less : strings.show_more}`,
         // a value no product has stays in view and cannot be picked, as dawn shows it
-        item: ({ cssClasses, value, highlighted, count, isRefined }, { html }) =>
-          html`<label class=${cssClasses.label}>
+        item: ({ cssClasses, value, highlighted, count, isRefined }, { html }) => {
+          const look = filter.swatches === true ? swatchLook(unescapeValue(value)) : null;
+          return html`<label class=${cssClasses.label}>
             <input
               type="checkbox"
               class=${cssClasses.checkbox}
               value=${value}
               checked=${isRefined}
               disabled=${count === 0 && !isRefined}
-            /><span class=${cssClasses.labelText}>${highlighted}</span
+            />${
+              look === null
+                ? ""
+                : look === "empty"
+                  ? html`<span class="ts-results__swatch ts-results__swatch--empty" aria-hidden="true"></span>`
+                  : html`<span class="ts-results__swatch" style=${look.style} aria-hidden="true"></span>`
+            }<span class=${cssClasses.labelText}>${highlighted}</span
             ><span class=${cssClasses.count}>${formatCount(count)}</span>
-          </label>`,
+          </label>`;
+        },
       },
       ...(filter.values === null
-        ? { limit, showMore: true }
+        ? {
+            limit,
+            showMore: true,
+            transformItems: (items) =>
+              items.map((item) => {
+                const label = named(item.label);
+                return { ...item, label, highlighted: label };
+              }),
+          }
         : {
             limit: FACET_VALUES,
-            ...merchantOrder(filter.values, emptiesOf(filter), limit, state, () => picked(filter.attribute)),
+            ...merchantOrder(filter.values, emptiesOf(filter), limit, state, () => picked(filter.attribute), named),
           }),
     });
   };

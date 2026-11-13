@@ -1,6 +1,7 @@
 import type { Facet } from "@typesense-shopify/storefront-config";
 import { describe, expect, it } from "vitest";
 import { filtersFor } from "../../packages/storefront/src/instantsearch/filters";
+import { SAME } from "../../packages/storefront/src/instantsearch/routing";
 
 const facets: ReadonlyArray<Facet> = [
   { source: "field", name: "vendor", type: "disjunctive" },
@@ -26,6 +27,8 @@ describe("results page filters", () => {
         param: "filter.v.option.color",
         variant: true,
         values: null,
+        codec: SAME,
+        translatable: true,
       },
       {
         attribute: "options.shoe size",
@@ -34,6 +37,8 @@ describe("results page filters", () => {
         param: "filter.v.option.shoe size",
         variant: true,
         values: null,
+        codec: SAME,
+        translatable: true,
       },
       { attribute: "price", title: "price", type: "slider", param: "filter.v.price", variant: true, values: null },
     ]);

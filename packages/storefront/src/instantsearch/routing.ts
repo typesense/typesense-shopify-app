@@ -12,7 +12,7 @@ export interface ValueCodec {
   readonly toUrl: (value: string) => string;
 }
 
-const SAME: ValueCodec = { toIndex: (url) => url, toUrl: (value) => value };
+export const SAME: ValueCodec = { toIndex: (url) => url, toUrl: (value) => value };
 
 // instantsearch's state holds a value that starts with a hyphen escaped, and shopify's url and the index hold it whole
 export const unescapeValue = (value: string): string => value.replace(/^\\-/, "-");
