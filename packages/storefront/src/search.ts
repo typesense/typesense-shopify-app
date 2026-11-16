@@ -1,5 +1,7 @@
 import {
-  SEARCHABLE_FILTER,
+  relevanceSort,
+  searchableFilter,
+  type SoldOut,
   type StorefrontCollection,
   type StorefrontConfig,
   type StorefrontNode,
@@ -46,7 +48,9 @@ const COLLECTIONS_QUERY_BY = "title,handle,body_html_safe";
 
 const highlighted = { highlight_fields: "title", highlight_full_fields: "title" };
 
-export const searchesFor = (config: StorefrontConfig, q: string) => ({
+const sortedBy = (sort: string | null) => (sort === null ? {} : { sort_by: sort });
+
+export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOut) => ({
   searches: [
     {
       collection: config.collections.products,
@@ -55,7 +59,8 @@ export const searchesFor = (config: StorefrontConfig, q: string) => ({
       query_by: config.query.query_by.join(","),
       query_by_weights: config.query.query_by_weights.join(","),
       per_page: config.autocomplete.hits_per_page.products,
-      filter_by: SEARCHABLE_FILTER,
+      filter_by: searchableFilter(soldOut),
+      ...sortedBy(relevanceSort(soldOut)),
       include_fields: Object.keys(PRODUCT_FIELDS).join(","),
       ...highlighted,
       ...(config.show_products ? { group_by: "product_id", group_limit: 1 } : {}),
@@ -112,10 +117,15 @@ const urlOf = (node: StorefrontNode): string => `${node.protocol}://${node.host}
 // as typesense's search client does, the key goes in the query string and the body as text/plain, which spares the
 // browser a cors preflight. the nearest node is tried first, and a node that does not answer or answers 5xx hands the
 // request to the next one
-export const search = async (config: StorefrontConfig, q: string, signal: AbortSignal): Promise<SearchOutcome> => {
+export const search = async (
+  config: StorefrontConfig,
+  q: string,
+  soldOut: SoldOut,
+  signal: AbortSignal,
+): Promise<SearchOutcome> => {
   const { nodes, nearest_node, search_api_key } = config.connection;
   const query = new URLSearchParams({ "x-typesense-api-key": search_api_key });
-  const body = JSON.stringify(searchesFor(config, q));
+  const body = JSON.stringify(searchesFor(config, q, soldOut));
   let outcome = failed("no typesense node");
   for (const node of nearest_node === undefined ? nodes : [nearest_node, ...nodes]) {
     const url = `${urlOf(node)}/multi_search`;

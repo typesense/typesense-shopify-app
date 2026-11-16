@@ -272,19 +272,25 @@ describe.skipIf(!pre.ok)("sync against the dev store", () => {
       waitFor(
         `stock ${quantity}`,
         docsOf(product),
-        allVariants(product, (d) => d.inventory_quantity === quantity && d.inventory_available === quantity > 0),
+        allVariants(
+          product,
+          (d) =>
+            d.inventory_quantity === quantity &&
+            d.inventory_available === quantity > 0 &&
+            d.product_available === quantity > 0,
+        ),
         { timeoutMs: VISIBLE_TIMEOUT, from: Date.now() },
       );
 
     (await setAvailable(env().admin, variant, 5)).unwrap();
     const inStock = await stocked(5);
     recordTiming("inStockVisibleMs", inStock.elapsedMs);
-    expect(inStock.value.map((d) => d.inventory_available)).toEqual([true]);
+    expect(inStock.value.map((d) => [d.inventory_available, d.product_available])).toEqual([[true, true]]);
 
     (await setAvailable(env().admin, variant, 0)).unwrap();
     const outOfStock = await stocked(0);
     recordTiming("outOfStockVisibleMs", outOfStock.elapsedMs);
-    expect(outOfStock.value.map((d) => d.inventory_available)).toEqual([false]);
+    expect(outOfStock.value.map((d) => [d.inventory_available, d.product_available])).toEqual([[false, false]]);
   });
 
   it("marks a product hidden from search with seo.hidden, and searchable again once the value is removed", async () => {

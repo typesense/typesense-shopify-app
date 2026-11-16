@@ -25,6 +25,7 @@ export const ProductDoc = z.object({
   title: z.string(),
   inventory_quantity: z.number(),
   inventory_available: z.boolean(),
+  product_available: z.boolean(),
   seo_hidden: z.boolean(),
 });
 export type ProductDoc = z.infer<typeof ProductDoc>;
@@ -89,7 +90,7 @@ export const readIndex = (nodes: ReadonlyArray<Node>, apiKey: string, namespace:
       productsAlias,
       {
         filterBy: filterIn("product_id", [productId]),
-        includeFields: "id,product_id,title,inventory_quantity,inventory_available,seo_hidden",
+        includeFields: "id,product_id,title,inventory_quantity,inventory_available,product_available,seo_hidden",
         schema: ProductDoc,
       },
       (doc) => {

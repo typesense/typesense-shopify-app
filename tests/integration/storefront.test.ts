@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
-import { SEARCHABLE_FILTER, type StorefrontMetafields } from "@typesense-shopify/storefront-config";
+import {
+  SEARCHABLE_FILTER,
+  searchableFilter,
+  type SoldOut,
+  type StorefrontMetafields,
+} from "@typesense-shopify/storefront-config";
 import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Node } from "@server/domain/connection";
@@ -27,7 +32,7 @@ import { createCluster, type TypesenseCluster } from "@server/typesense/cluster"
 import { createSearchKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { createAdapter, optionNames } from "../../packages/storefront/src/instantsearch/adapter";
-import { filtersFor, sortIndexName } from "../../packages/storefront/src/instantsearch/filters";
+import { filtersFor, relevanceIndexName, sortIndexName } from "../../packages/storefront/src/instantsearch/filters";
 import { OPTION_LISTS } from "../../packages/storefront/src/instantsearch/results";
 import { search } from "../../packages/storefront/src/search";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
@@ -390,7 +395,7 @@ describe("storefront config", () => {
     const config = shop.config(0);
 
     // the preset is not created until relevance settings exist, and typesense ignores it
-    const outcome = await search(config, "jack", new AbortController().signal);
+    const outcome = await search(config, "jack", "last", new AbortController().signal);
     assert(outcome.ok, "search failed");
     const [first] = documents;
     expect(outcome.results.products).toEqual([
@@ -413,7 +418,7 @@ describe("storefront config", () => {
       { document: { id: "7", handle: "jackets", title: "Jackets" }, title: "<mark>Jack</mark>ets" },
     ]);
 
-    const variants = await search({ ...config, show_products: false }, "jack", new AbortController().signal);
+    const variants = await search({ ...config, show_products: false }, "jack", "last", new AbortController().signal);
     assert(variants.ok, "search failed");
     expect(variants.results.products.map((hit) => hit.document.id).toSorted()).toEqual(
       documents.map((document) => document.id).toSorted(),
@@ -491,6 +496,64 @@ describe("storefront config", () => {
     };
     expect(await sorted("price-ascending")).toEqual(["alpine-jacket", "canvas-tote"]);
     expect(await sorted("price-descending")).toEqual(["canvas-tote", "alpine-jacket"]);
+  });
+
+  // shopify lists sold-out products last when it ranks by relevance, in its search and its predictive search, checked
+  // on the dev store on 2026-11-13
+  it("lists a sold-out product last by relevance or hides it, in the autocomplete and on the results page", async () => {
+    const shop = publisherFor("990218");
+    const documents = await seedCatalog(shop.ns, { products: ["multi-variant", "single-default-variant"] });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const suggested = async (soldOut: SoldOut) => {
+      const outcome = await search(config, "summit", soldOut, new AbortController().signal);
+      assert(outcome.ok, "search failed");
+      return outcome.results.products.map((hit) => hit.document.handle);
+    };
+    const searchWith = searcherFor(config, ["vendor", "price"]);
+    const results = (soldOut: SoldOut) =>
+      searchWith(
+        { query: "summit", filters: searchableFilter(soldOut) },
+        relevanceIndexName(config.collections.products, soldOut),
+      );
+
+    const [first, second] = await suggested("show");
+    assert(first !== undefined && second !== undefined, "both products match");
+    expect((await results("show")).hits.map((hit) => hit.handle)).toEqual([first, second]);
+    // the product typesense ranks first runs out
+    for (const document of documents.filter((d) => d.handle === first)) {
+      await cluster.client
+        .collections(`${shop.ns}_products`)
+        .documents(document.id)
+        .update({ inventory_available: false, product_available: false });
+    }
+
+    expect(await suggested("show")).toEqual([first, second]);
+    expect(await suggested("last")).toEqual([second, first]);
+    expect(await suggested("hide")).toEqual([second]);
+    expect((await results("show")).hits.map((hit) => hit.handle)).toEqual([first, second]);
+    expect((await results("last")).hits.map((hit) => hit.handle)).toEqual([second, first]);
+    const hidden = await results("hide");
+    expect(hidden.hits.map((hit) => hit.handle)).toEqual([second]);
+    expect([hidden.nbHits, hidden.facets["vendor"]]).toEqual([1, { Summit: 1 }]);
+  });
+
+  // shopify kept a product whose only navy variant was sold out in place under a navy filter, checked on the dev store
+  // on 2026-11-13
+  it("keeps a product with a variant that can be sold, under a filter only its sold-out variant matches", async () => {
+    const shop = publisherFor("990219");
+    const documents = await seedCatalog(shop.ns);
+    expect(documents.find((d) => d.options["color"] === "Black" && d.options["size"] === "M")).toMatchObject({
+      inventory_available: false,
+      product_available: true,
+    });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const found = await searcherFor(config, ["vendor", "price"])(
+      { filters: searchableFilter("hide"), facetFilters: [["options.color:Black"], ["options.size:M"]] },
+      relevanceIndexName(config.collections.products, "last"),
+    );
+    expect(found.hits.map((hit) => hit.handle)).toEqual(["alpine-jacket"]);
   });
 
   // the ids search & discovery's category filter carries, checked on the dev store on 2026-11-13. the field splits on
@@ -618,7 +681,7 @@ describe("storefront config", () => {
     const shop = publisherFor("990206");
     await seedCatalog(shop.ns, { collections: false });
     expect((await shop.publisher.publish()).isOk()).toBe(true);
-    const outcome = await search(shop.config(0), "jack", new AbortController().signal);
+    const outcome = await search(shop.config(0), "jack", "last", new AbortController().signal);
     expect(!outcome.ok && outcome.error.message).toBe("typesense answered 404 Collection not found");
   });
 

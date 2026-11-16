@@ -571,6 +571,42 @@ export const fixedPrices = (variantGids: ReadonlyArray<string>) =>
     price: { amount: `${19 + i * 10}.50`, currencyCode: MARKET.currency },
   }));
 
+// a hat that cannot be sold, named after the query, and one in stock that only mentions it. typesense ranks the sold-out
+// one first unless the search lists sold-out products last
+export const SOLD_OUT_QUERY = "quillon";
+export const SOLD_OUT_HANDLE = `${HANDLE_PREFIX}quillon-hat`;
+export const IN_STOCK_HANDLE = `${HANDLE_PREFIX}felt-hat`;
+
+const hat = (handle: string, title: string, descriptionHtml: string, sellable: boolean) => ({
+  title,
+  handle,
+  vendor: at(VENDORS, 0),
+  productType: "Hat",
+  status: "ACTIVE",
+  tags: [MARKER],
+  descriptionHtml,
+  productOptions: [{ name: "Title", values: [{ name: "Default Title" }] }],
+  variants: [
+    {
+      optionValues: [{ optionName: "Title", name: "Default Title" }],
+      price: "30.00",
+      inventoryPolicy: sellable ? "CONTINUE" : "DENY",
+      inventoryItem: { sku: handle.toUpperCase(), tracked: !sellable },
+    },
+  ],
+});
+
+export const soldOutProducts = (): ReadonlyArray<{
+  readonly handle: string;
+  readonly input: Record<string, unknown>;
+}> => [
+  { handle: SOLD_OUT_HANDLE, input: hat(SOLD_OUT_HANDLE, "Quillon Hat", "<p>A hat that has sold out.</p>", false) },
+  {
+    handle: IN_STOCK_HANDLE,
+    input: hat(IN_STOCK_HANDLE, "Felt Hat", "<p>Cut like a quillon hat, and in stock.</p>", true),
+  },
+];
+
 // a left to right and a right to left language, each at its /<locale> subfolder
 export const LANGUAGES = ["fr", "ar"] as const;
 

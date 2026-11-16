@@ -38,6 +38,7 @@ import {
   type PlannedProduct,
   TRANSLATED_NAMES,
   TRANSLATED_PRODUCT_HANDLE,
+  soldOutProducts,
   translatedProduct,
   UNLINKED_PRODUCT_HANDLE,
   unlinkedColorProduct,
@@ -459,6 +460,40 @@ const populateMetafieldValues = async (
   return (await setMetafields(admin, values)).map(() => products.value.length);
 };
 
+// creates the planned products the store lacks, publishes all of them and counts those it created
+const ensureProducts = async (
+  admin: ShopifyAdmin,
+  publicationId: string,
+  label: string,
+  planned: ReadonlyArray<{ readonly handle: string; readonly input: Record<string, unknown> }>,
+): Promise<Result<number, HelperError>> => {
+  const existing = await productsByHandle(
+    admin,
+    planned.map((p) => p.handle),
+  );
+  if (existing.isErr()) {
+    return existing;
+  }
+  let created = 0;
+  for (const { handle, input } of planned) {
+    const found = existing.value.find((p) => p.handle === handle);
+    if (found === undefined) {
+      console.log(`${label}: creating ${handle}`);
+      created += 1;
+    }
+    const made = found === undefined ? await setProduct(admin, input) : Result.ok({ gid: found.id });
+    if (made.isErr()) {
+      return made;
+    }
+    // again on every run, in case a run stopped between creating and publishing
+    const published = await publish(admin, publicationId, made.value.gid);
+    if (published.isErr()) {
+      return published;
+    }
+  }
+  return Result.ok(created);
+};
+
 // the swatch entries, brought back to the plan on every run, and the product linked to them
 const populateLinked = async (admin: ShopifyAdmin, publicationId: string): Promise<Result<number, HelperError>> => {
   const enabled = await enableStandardMetaobject(admin, COLOR_PATTERN);
@@ -474,36 +509,11 @@ const populateLinked = async (admin: ShopifyAdmin, publicationId: string): Promi
     gids.push(entry.value.id);
   }
   const [red = "", navy = ""] = gids;
-  const planned = [
+  return ensureProducts(admin, publicationId, "colour product", [
     { handle: LINKED_PRODUCT_HANDLE, input: linkedColorProduct(gids) },
     { handle: PARTIAL_PRODUCT_HANDLE, input: partialColorProduct(red, navy) },
     { handle: UNLINKED_PRODUCT_HANDLE, input: unlinkedColorProduct(red, navy) },
-  ];
-  const existing = await productsByHandle(
-    admin,
-    planned.map((p) => p.handle),
-  );
-  if (existing.isErr()) {
-    return existing;
-  }
-  let created = 0;
-  for (const { handle, input } of planned) {
-    const found = existing.value.find((p) => p.handle === handle);
-    if (found === undefined) {
-      console.log(`colour product: creating ${handle}`);
-      created += 1;
-    }
-    const made = found === undefined ? await setProduct(admin, input) : Result.ok({ gid: found.id });
-    if (made.isErr()) {
-      return made;
-    }
-    // again on every run, in case a run stopped between creating and publishing
-    const published = await publish(admin, publicationId, made.value.gid);
-    if (published.isErr()) {
-      return published;
-    }
-  }
-  return Result.ok(created);
+  ]);
 };
 
 const populateMarket = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
@@ -727,6 +737,10 @@ run(async () => {
   if (translated.isErr()) {
     return translated;
   }
+  const soldOut = await ensureProducts(admin, publicationId.value, "sold-out product", soldOutProducts());
+  if (soldOut.isErr()) {
+    return soldOut;
+  }
   const content = await populateContent(admin);
   if (content.isErr()) {
     return content;
@@ -736,7 +750,7 @@ run(async () => {
     return orders;
   }
   console.log(
-    `\ncreated ${products.value + linked.value + sorts.value.products + translated.value} products, ${collections.value + ranked.value + sorts.value.collections} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
+    `\ncreated ${products.value + linked.value + sorts.value.products + translated.value + soldOut.value} products, ${collections.value + ranked.value + sorts.value.collections} collections, ${definitions.value.created} metafield definitions, ${market.value} markets, ${languages.value} languages, ${content.value} articles and pages and ${orders.value} orders`,
   );
   return (await countStore(admin)).map(printCounts);
 });

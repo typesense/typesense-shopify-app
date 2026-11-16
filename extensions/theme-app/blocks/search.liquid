@@ -18,6 +18,7 @@
       "input_selector": {{ block.settings.input_selector | json }},
       "money_format": {{ shop.money_format | json }},
       "root_url": {{ routes.root_url | json }},
+      "sold_out": {{ block.settings.sold_out | json }},
       "strings": {
         "label": {{ 'autocomplete.label' | t | json }},
         "collections": {{ 'autocomplete.collections' | t | json }},
@@ -42,6 +43,18 @@
       "label": "Search inputs",
       "info": "CSS selector of the theme's search inputs that get the autocomplete",
       "default": "form[action$=\"/search\"] input[name=\"q\"]"
+    },
+    {
+      "type": "select",
+      "id": "sold_out",
+      "label": "Sold-out products",
+      "info": "In search results and suggestions. Pick what Search & Discovery's out-of-stock setting says. Show last works only in relevance order, and collection pages keep their own order",
+      "options": [
+        { "value": "last", "label": "Show last" },
+        { "value": "hide", "label": "Hide" },
+        { "value": "show", "label": "Show in place" }
+      ],
+      "default": "last"
     },
     {
       "type": "header",

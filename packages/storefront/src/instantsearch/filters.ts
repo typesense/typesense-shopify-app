@@ -2,7 +2,9 @@ import {
   OPTION_FILTER_PREFIX,
   STANDARD_FILTERS,
   optionKey,
+  relevanceSort,
   type Facet,
+  type SoldOut,
   type StorefrontMetafields,
 } from "@typesense-shopify/storefront-config";
 import type { LiquidFilter, ResultsPage, Swatch } from "./page";
@@ -204,3 +206,9 @@ export const ownFilters = (
 };
 
 export const sortIndexName = (indexName: string, sortBy: string): string => `${indexName}/sort/${sortBy}`;
+
+// the search page's relevance, typesense's own order unless sold-out products go last
+export const relevanceIndexName = (indexName: string, soldOut: SoldOut): string => {
+  const sort = relevanceSort(soldOut);
+  return sort === null ? indexName : sortIndexName(indexName, sort);
+};

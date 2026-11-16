@@ -74,6 +74,36 @@ describe("storefront entry", () => {
     expect(document.querySelector(".ts-autocomplete__price")?.textContent).toBe("€120.00");
   });
 
+  it("searches with the app embed's sold-out setting", async () => {
+    document.body.innerHTML = THEME;
+    const script = document.createElement("script");
+    script.type = "application/json";
+    script.id = PAGE_ELEMENT_ID;
+    script.textContent = JSON.stringify(testPage({ sold_out: "hide" }));
+    document.body.append(script);
+    const bodies: Array<unknown> = [];
+    vi.stubGlobal("fetch", async (_: string, init?: RequestInit) => {
+      bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : init?.body);
+      return new Response(
+        JSON.stringify({
+          results: [
+            { found: 0, hits: [] },
+            { found: 0, hits: [] },
+          ],
+        }),
+      );
+    });
+
+    await runEntry();
+    const { search } = inputs();
+    search.value = "jack";
+    search.dispatchEvent(new Event("input"));
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(bodies).toMatchObject([
+      { searches: [{ filter_by: "seo_hidden:false && product_available:true" }, { collection: "s1_collections" }] },
+    ]);
+  });
+
   it("leaves the theme alone without the app embed's config", async () => {
     document.body.innerHTML = THEME;
     await runEntry();

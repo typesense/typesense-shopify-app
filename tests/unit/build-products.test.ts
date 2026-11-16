@@ -43,6 +43,26 @@ const withSeoHidden = (value: string) =>
     null,
   );
 
+const Stocked = z.looseObject({
+  variants: z.looseObject({
+    nodes: z.array(z.looseObject({ title: z.string(), inventoryItem: z.looseObject({}) })),
+  }),
+});
+
+// a fixture whose tracked variants have stock only where sellable is true
+const withStock = (name: string, sellable: (title: string) => boolean) => {
+  const product = Stocked.parse(structuredClone(raw(name)));
+  for (const variant of product.variants.nodes) {
+    variant.inventoryQuantity = sellable(variant.title) ? 4 : 0;
+    variant.inventoryPolicy = "DENY";
+    variant.inventoryItem.tracked = true;
+  }
+  return withBestSellingRank(
+    normalizeProduct(rawFromRefetch(RefetchProduct.parse(product), metafieldSelection([])).unwrap()),
+    null,
+  );
+};
+
 const settings = (overrides: Partial<IndexSettings> = {}): IndexSettings => ({
   ...defaultIndexSettings,
   ...overrides,
@@ -204,6 +224,43 @@ describe("product documents", () => {
     const docs = buildProductDocuments(withBestSellingRank(input, null), settings(), ctx);
     expect(docs.map((d) => d.product_created_at)).toEqual([1788249600, 1788249600, 1788249600, 1788249600]);
     expect(docs.map((d) => d.created_at)).toEqual([1788429600, 1788429600, 1788429600, 1792056600]);
+  });
+
+  // shopify counts a product as sold out only when none of its variants can be sold, checked on the dev store on
+  // 2026-11-13
+  it("tells every variant whether any variant of its product can be sold", () => {
+    const partly = buildProductDocuments(fixture("multi-variant"), settings(), ctx);
+    expect(partly.map((d) => [d.inventory_available, d.product_available])).toEqual([
+      [true, true],
+      [false, true],
+      [true, true],
+      [true, true],
+    ]);
+    const soldOut = buildProductDocuments(
+      withStock("multi-variant", () => false),
+      settings(),
+      ctx,
+    );
+    expect(soldOut.map((d) => [d.inventory_available, d.product_available])).toEqual([
+      [false, false],
+      [false, false],
+      [false, false],
+      [false, false],
+    ]);
+  });
+
+  // shopify's product page still sells a variant the index leaves out
+  it("counts a product sold out when only a hidden variant can be sold", () => {
+    const docs = buildProductDocuments(
+      withStock("hidden-variant", (title) => title.includes("[hidden]")),
+      settings(),
+      ctx,
+    );
+    expect(docs.map((d) => [d.id, d.inventory_available, d.product_available])).toEqual([
+      ["2001", false, false],
+      ["2003", false, false],
+      ["2004", false, false],
+    ]);
   });
 
   it("leaves collection fields out when collections are off", () => {

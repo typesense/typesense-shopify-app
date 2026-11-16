@@ -71,7 +71,6 @@ interface ProductDocumentFields
   readonly published_at?: number;
   readonly collections?: ReadonlyArray<string>;
   readonly category?: ProductCategory;
-  readonly recently_ordered_count: number;
   readonly popularity: number;
 }
 
@@ -144,6 +143,9 @@ const categoryFields = (category: ProductInput["category"]): ProductCategory | u
   return { ...levels, id: category.id, name: category.name };
 };
 
+const canSell = (variant: VariantInput): boolean =>
+  variant.inventoryQuantity > 0 || variant.inventoryPolicy === "CONTINUE" || !variant.inventoryItem.tracked;
+
 const min = (values: ReadonlyArray<number>): number | undefined =>
   values.length === 0 ? undefined : Math.min(...values);
 const max = (values: ReadonlyArray<number>): number | undefined =>
@@ -209,6 +211,8 @@ export const buildProductDocuments = (
       : {}),
     option_names: optionNames,
     variants_inventory_count: inventoryCount,
+    // a hidden variant shopify still sells does not count, as results show only indexed variants
+    product_available: variants.some(canSell),
     ...(input.templateSuffix !== null ? { template_suffix: input.templateSuffix } : {}),
     product_created_at: epochSeconds(input.createdAt),
     ...(input.publishedAt !== null ? { published_at: epochSeconds(input.publishedAt) } : {}),
@@ -256,10 +260,7 @@ export const buildProductDocuments = (
       ...(image !== undefined ? { image } : {}),
       inventory_quantity: variant.inventoryQuantity,
       inventory_policy: variant.inventoryPolicy === "CONTINUE" ? "continue" : "deny",
-      inventory_available:
-        variant.inventoryQuantity > 0 ||
-        variant.inventoryPolicy === "CONTINUE" ||
-        !variant.inventoryItem.tracked,
+      inventory_available: canSell(variant),
       position: variant.position,
       ...metafieldsOf(variant),
       created_at: epochSeconds(variant.createdAt),

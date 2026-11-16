@@ -123,7 +123,7 @@ export const createAdapter = (
   });
 };
 
-// the option names of the products the page shows, the most common first
+// the option names of the products filterBy matches, the most common first
 export const optionNames = async (
   client: SearchClient,
   config: StorefrontConfig,
@@ -158,7 +158,7 @@ export type Held =
   | { readonly ok: true; readonly held: ReadonlyMap<string, ReadonlySet<string>> }
   | { readonly ok: false; readonly error: unknown };
 
-// which of the wanted values the products the page shows hold, by attribute. a facet would count a product's other
+// which of the wanted values the products filterBy matches hold, by attribute. a facet would count a product's other
 // values of a list field too, and each value is searched on its own
 export const heldValues = async (
   client: SearchClient,

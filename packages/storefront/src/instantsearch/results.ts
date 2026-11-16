@@ -3,6 +3,8 @@ import {
   SEARCHABLE_FILTER,
   STANDARD_FILTERS,
   optionKey,
+  searchableFilter,
+  type SoldOut,
   type StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
 import type { InstantSearchOptions, UiState, Widget } from "instantsearch.js";
@@ -27,7 +29,15 @@ import { formatMoney, sizedImage, textOf, withTerms } from "../format";
 import type { Page } from "../page";
 import { productImage, productPrice, productUrl } from "../product";
 import { collectionFilter, collectionSort } from "./collection";
-import { liquidFilters, ownFilters, sortIndexName, withQueryFilters, type Filter, type FilterValue } from "./filters";
+import {
+  liquidFilters,
+  ownFilters,
+  relevanceIndexName,
+  sortIndexName,
+  withQueryFilters,
+  type Filter,
+  type FilterValue,
+} from "./filters";
 import { hidesHtml, type EmptyValues, type ResultsPage } from "./page";
 import type { FacetParentOf, Held } from "./adapter";
 import {
@@ -76,11 +86,12 @@ interface Sort {
 const sortsFor = (
   results: ResultsPage,
   products: string,
+  soldOut: SoldOut,
 ): { readonly initial: string; readonly sorts: ReadonlyArray<Sort> } | null => {
   const { collection, strings } = results;
   if (collection === null) {
     return {
-      initial: products,
+      initial: relevanceIndexName(products, soldOut),
       sorts: results.sort_orders.map((order) => ({
         key: order.key,
         label: strings.sort_orders[order.key] ?? order.key,
@@ -241,7 +252,7 @@ export interface ResultsContext {
   readonly results: ResultsPage;
   readonly searchClient: InstantSearchOptions["searchClient"];
   readonly optionNames: (limit: number, filterBy: string | null) => Promise<ReadonlyArray<string>>;
-  // which of the wanted values the products the page shows hold, by attribute
+  // which of the wanted values the products filterBy matches hold, by attribute
   readonly heldValues: (wanted: ReadonlyMap<string, ReadonlyArray<string>>, filterBy: string | null) => Promise<Held>;
   // what typesense's answers gave as a value's parent, which names a metaobject, taxonomy value or category
   readonly facetParent: FacetParentOf;
@@ -267,7 +278,7 @@ export const startResults = async ({
 }: ResultsContext): Promise<{ readonly dispose: () => void } | null> => {
   const { config } = page;
   const { strings, collection } = results;
-  const ordered = sortsFor(results, config.collections.products);
+  const ordered = sortsFor(results, config.collections.products, page.sold_out);
   if (ordered === null) {
     fail();
     return null;
@@ -275,7 +286,14 @@ export const startResults = async ({
   const { initial: indexName, sorts } = ordered;
   // the products the page shows, every product on the collection of all products
   const scope =
-    collection === null ? SEARCHABLE_FILTER : collection.id === null ? null : collectionFilter(collection.id);
+    collection === null
+      ? searchableFilter(page.sold_out)
+      : collection.id === null
+        ? null
+        : collectionFilter(collection.id);
+  // the products whose options and values the page's filters name. a url filter on what only sold-out products have
+  // still filters when they are hidden, and finds nothing
+  const filterScope = collection === null ? SEARCHABLE_FILTER : scope;
   const grouped = config.show_products;
   const rootUrl = page.root_url.endsWith("/") ? page.root_url : `${page.root_url}/`;
   const moneyFormat = textOf(page.money_format);
@@ -292,7 +310,7 @@ export const startResults = async ({
   let names: ReadonlyArray<string> = [];
   if (options) {
     try {
-      names = fromLiquid ? await optionNames(INDEXED_OPTIONS, null) : await optionNames(OPTION_LISTS, scope);
+      names = fromLiquid ? await optionNames(INDEXED_OPTIONS, null) : await optionNames(OPTION_LISTS, filterScope);
     } catch (error) {
       console.error(error);
       fail();
@@ -308,7 +326,7 @@ export const startResults = async ({
           !allOptions || !filter.param.startsWith(OPTION_FILTER_PREFIX) || indexedOptions.has(filter.attribute),
       )
     : ownFilters(results, names);
-  if (!results.primary_locale && !(await dropUnheld(filters, heldValues, scope))) {
+  if (!results.primary_locale && !(await dropUnheld(filters, heldValues, filterScope))) {
     fail();
     return null;
   }

@@ -95,6 +95,8 @@ export type StorefrontFilterFields = {
   readonly tags: ReadonlyArray<string>;
   readonly price: number;
   readonly inventory_available: boolean;
+  // whether any indexed variant of the product can be sold, the same on every variant
+  readonly product_available: boolean;
   readonly category?: { readonly id: string; readonly name: string };
 };
 
@@ -115,8 +117,9 @@ export const STANDARD_FILTERS = {
 // an option filter's parameter is this and the option's name lowercased, spaces and accents kept
 export const OPTION_FILTER_PREFIX = "filter.v.option.";
 
-// the document fields collection pages sort on. the server's documents extend these
+// the document fields the storefront sorts on. the server's documents extend these
 export type StorefrontSortFields = Pick<StorefrontProduct, "title" | "variants_min_price"> & {
+  readonly recently_ordered_count: number;
   readonly product_created_at: number;
   readonly best_selling_rank?: number;
   // by collection id, for collections sorted manually only
@@ -125,6 +128,24 @@ export type StorefrontSortFields = Pick<StorefrontProduct, "title" | "variants_m
 
 // shopify's search leaves out what seo.hidden hides, its collection pages still show it
 export const SEARCHABLE_FILTER = "seo_hidden:false" satisfies `${keyof StorefrontFilterFields}:false`;
+
+// typesense sorts by it after the text match when a search gives no sort_by
+export const DEFAULT_SORTING_FIELD = "recently_ordered_count" satisfies keyof StorefrontSortFields;
+
+// the app embed's setting for products none of whose indexed variants can be sold, on the search page and in the
+// autocomplete. shopify's collection pages keep them in place, checked on the dev store on 2026-11-13
+export type SoldOut = "last" | "hide" | "show";
+
+const AVAILABLE = "product_available" satisfies keyof StorefrontFilterFields;
+
+// a hidden product leaves the filter counts too
+export const searchableFilter = (soldOut: SoldOut): string =>
+  soldOut === "hide" ? `${SEARCHABLE_FILTER} && ${AVAILABLE}:true` : SEARCHABLE_FILTER;
+
+// shopify lists sold-out products last when it ranks by relevance and kept them in place sorted by price, low to high,
+// checked on the dev store on 2026-11-13. null leaves typesense's own order
+export const relevanceSort = (soldOut: SoldOut): string | null =>
+  soldOut === "last" ? `${AVAILABLE}:desc,_text_match:desc,${DEFAULT_SORTING_FIELD}:desc` : null;
 
 export type StorefrontCollection = {
   readonly id: string;

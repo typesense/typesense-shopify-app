@@ -26,6 +26,7 @@ export const testPage = (overrides: Partial<Page> = {}): Page => ({
   input_selector: 'form[action$="/search"] input[name="q"]',
   money_format: "${{amount}}",
   root_url: "/",
+  sold_out: "last",
   strings: {
     label: "Search suggestions",
     collections: "Collections",

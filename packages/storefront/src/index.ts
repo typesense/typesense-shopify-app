@@ -9,7 +9,7 @@ if (page !== null) {
   const context = {
     page,
     moneyFormat: textOf(page.money_format),
-    search: (q: string, signal: AbortSignal) => search(page.config, q, signal),
+    search: (q: string, signal: AbortSignal) => search(page.config, q, page.sold_out, signal),
   };
   for (const input of document.querySelectorAll(page.input_selector)) {
     if (input instanceof HTMLInputElement) {

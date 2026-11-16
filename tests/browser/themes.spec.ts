@@ -1,9 +1,12 @@
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { z } from "zod";
 import {
+  IN_STOCK_HANDLE,
   LINKED_PRODUCT_HANDLE,
   PARTIAL_PRODUCT_HANDLE,
   rankedCollections,
+  SOLD_OUT_HANDLE,
+  SOLD_OUT_QUERY,
   SORTS_COLLECTION,
   TRANSLATED_NAMES,
   UNLINKED_PRODUCT_HANDLE,
@@ -418,6 +421,33 @@ test("Dawn: a swatch filter shows each value in the color the theme draws it", a
   const shopify = await openReading(page, "/collections/all", dawn, dawnSwatches);
   expect(shopify.length, "filters the theme draws swatches in").toBeGreaterThan(1);
   expect(await ourSwatches(page)).toEqual(shopify);
+});
+
+// shopify lists a product none of whose variants can be sold last when it ranks by relevance, as the app embed does by
+// default. typesense ranks it first otherwise, as its title holds the query
+test("Dawn: the search page and the header search list a sold-out product after one in stock", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  await page.goto(previewUrl(`/search?q=${SOLD_OUT_QUERY}`, dawn));
+  await expect(ourCards(page)).toHaveCount(2);
+  expect(await handlesOf(ourCards(page))).toEqual([IN_STOCK_HANDLE, SOLD_OUT_HANDLE]);
+
+  await page.goto(previewUrl("/", dawn));
+  await page
+    .locator(SEARCH_TOGGLES["Dawn"] ?? "")
+    .filter({ visible: true })
+    .first()
+    .click();
+  const input = page.locator(SEARCH_INPUT).filter({ visible: true }).first();
+  await input.fill(SOLD_OUT_QUERY);
+  const suggested = page
+    .locator(`[id="${await input.getAttribute("aria-controls")}"]`)
+    .getByRole("group", { name: "Products" })
+    .getByRole("option");
+  await expect(suggested).toHaveCount(2);
+  expect(await handlesOf(suggested)).toEqual([IN_STOCK_HANDLE, SOLD_OUT_HANDLE]);
 });
 
 // shopify leaves a true or false filter out of the store's list and keeps it in the query's, checked on 2026-11-13

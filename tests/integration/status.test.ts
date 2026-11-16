@@ -63,6 +63,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   inventory_quantity: 0,
   inventory_policy: "deny",
   inventory_available: false,
+  product_available: false,
   seo_hidden: false,
   variants_inventory_count: 0,
   position: 1,

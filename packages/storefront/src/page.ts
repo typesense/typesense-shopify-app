@@ -1,4 +1,4 @@
-import { STOREFRONT_CONFIG_VERSION, type StorefrontConfig } from "@typesense-shopify/storefront-config";
+import { type SoldOut, STOREFRONT_CONFIG_VERSION, type StorefrontConfig } from "@typesense-shopify/storefront-config";
 
 export const PAGE_ELEMENT_ID = "typesense-shopify";
 
@@ -8,6 +8,7 @@ export interface Page {
   readonly input_selector: string;
   readonly money_format: string;
   readonly root_url: string;
+  readonly sold_out: SoldOut;
   readonly strings: {
     readonly label: string;
     readonly collections: string;

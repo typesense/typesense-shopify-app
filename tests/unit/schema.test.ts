@@ -55,6 +55,14 @@ describe("products schema", () => {
     expect(fields.get("seo_hidden")).toEqual({ name: "seo_hidden", type: "bool" });
   });
 
+  // every product carries it. the search surfaces sort on it to list sold-out products last and filter on it to hide them
+  it("declares product_available as a required boolean", () => {
+    const fields = new Map(
+      productsSchema("p", settings, { primaryLocale: "en", metafields: [] }).fields?.map((f) => [f.name, f]),
+    );
+    expect(fields.get("product_available")).toEqual({ name: "product_available", type: "bool" });
+  });
+
   // a product the ranking does not list has no value, which a numeric sort puts last
   it("declares best_selling_rank as an optional integer", () => {
     const fields = new Map(

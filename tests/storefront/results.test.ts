@@ -286,6 +286,75 @@ describe("results page", () => {
     expect(optionNames).toHaveBeenCalledWith(OPTION_LISTS, "seo_hidden:false");
   });
 
+  // shopify lists sold-out products last when it ranks by relevance and kept them in place sorted by price, low to
+  // high, checked on the dev store on 2026-11-13
+  it("lists sold-out products last in relevance by default, and keeps them in the price sorts", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]).toMatchObject({
+      indexName: "s1_products/sort/product_available:desc,_text_match:desc,recently_ordered_count:desc",
+      params: { filters: "seo_hidden:false" },
+    });
+    expect(sortOptions()).toEqual(["Relevance", "Price, low to high"]);
+
+    const select = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+    if (select === null) {
+      throw new Error("no sort select");
+    }
+    select.value = "s1_products/sort/variants_min_price:asc";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(seen.at(-1)?.[0]?.indexName).toBe("s1_products/sort/variants_min_price:asc"));
+    await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("sort_by")).toBe("price-ascending"));
+
+    select.value = "s1_products/sort/product_available:desc,_text_match:desc,recently_ordered_count:desc";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(new URLSearchParams(window.location.search).has("sort_by")).toBe(false));
+  });
+
+  it("hides sold-out products from every search when the app embed says so", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&options%5Bprefix%5D=last");
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, page: testPage({ sold_out: "hide" }) });
+    await shown(".ts-results__card");
+    const requests = seen.flat();
+    expect(requests.map((request) => [request.indexName, request.params?.filters])).toEqual(
+      requests.map(() => ["s1_products", "seo_hidden:false && product_available:true"]),
+    );
+
+    const select = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+    if (select === null) {
+      throw new Error("no sort select");
+    }
+    select.value = "s1_products/sort/variants_min_price:asc";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(seen.at(-1)?.[0]).toMatchObject({
+        indexName: "s1_products/sort/variants_min_price:asc",
+        params: { filters: "seo_hidden:false && product_available:true" },
+      }),
+    );
+  });
+
+  it("keeps a url value of an option only sold-out products have when the app embed hides them", async () => {
+    window.history.replaceState({}, "", "/search?q=hat&filter.v.option.color=Navy");
+    const { client, seen } = scriptedClient([ok]);
+    // only sold-out products have a color
+    const optionNames = vi.fn<ResultsContext["optionNames"]>((_, scope) =>
+      Promise.resolve(scope?.includes("product_available") === true ? [] : ["Color"]),
+    );
+    await start({ searchClient: client, optionNames, page: testPage({ sold_out: "hide" }) });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["options.color:Navy"]]);
+  });
+
+  it("keeps sold-out products in typesense's order when the app embed says so", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, page: testPage({ sold_out: "show" }) });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]).toMatchObject({ indexName: "s1_products", params: { filters: "seo_hidden:false" } });
+  });
+
   it("sends typesense the filter joined to the refinements, through the adapter", async () => {
     window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&options%5Bprefix%5D=last");
     const adapter = createAdapter(testConfig());
@@ -1282,6 +1351,30 @@ describe("search & discovery filters", () => {
     expect(new URLSearchParams(window.location.search).getAll("filter.v.option.color")).toEqual(["Black"]);
   });
 
+  it("keeps a url value only sold-out products have in another language when the app embed hides them", async () => {
+    window.history.replaceState({}, "", "/fr/search?q=hat&filter.v.option.color=Navy");
+    const { client, seen } = scriptedClient([ok]);
+    // navy is on sold-out products only
+    const held = vi.fn<ResultsContext["heldValues"]>((_, scope) =>
+      Promise.resolve({
+        ok: true,
+        held: new Map([["options.color", new Set(scope?.includes("product_available") === true ? [] : ["Navy"])]]),
+      }),
+    );
+    await start({
+      searchClient: client,
+      heldValues: held,
+      page: testPage({ sold_out: "hide" }),
+      results: testResultsPage({
+        primary_locale: false,
+        filters: [liquidList("Couleur", "filter.v.option.color", ["Navy"])],
+      }),
+    });
+    await shown(".ts-results__card");
+    expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["options.color:Navy"]]);
+    expect(new URLSearchParams(window.location.search).getAll("filter.v.option.color")).toEqual(["Navy"]);
+  });
+
   it("asks the index for no values in the store's own language", async () => {
     window.history.replaceState({}, "", "/search?q=jack&filter.v.option.color=Black");
     const held = vi.fn<ResultsContext["heldValues"]>(() => Promise.resolve({ ok: true, held: new Map() }));
@@ -1368,6 +1461,17 @@ describe("collection page", () => {
       requests.map(() => "s1_products/sort/best_selling_rank:asc,product_created_at:desc"),
     );
     expect(document.querySelector(".ais-SearchBox")).toBeNull();
+  });
+
+  // shopify's collection pages keep sold-out products in their order, checked on the dev store on 2026-11-13
+  it("keeps sold-out products in the collection whatever the app embed says", async () => {
+    const { client, seen } = scriptedClient([ok]);
+    await start({ searchClient: client, results: onCollection(), page: testPage({ sold_out: "hide" }) });
+    await shown(".ts-results__card");
+    const requests = seen.flat();
+    expect(requests.map((request) => [request.indexName, request.params?.filters])).toEqual(
+      requests.map(() => ["s1_products/sort/best_selling_rank:asc,product_created_at:desc", "collection_ids:=[501]"]),
+    );
   });
 
   it("offers the theme's sort options by shopify's names, without a manual order the index lacks", async () => {

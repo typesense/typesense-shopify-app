@@ -7,7 +7,7 @@ import { Redacted } from "@server/lib/redacted";
 import { createBulk } from "@server/shopify/bulk";
 import { createCatalog, PUBLISHED } from "@server/shopify/catalog";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
-import { SEARCHABLE_FILTER } from "@typesense-shopify/storefront-config";
+import { SEARCHABLE_FILTER, searchableFilter } from "@typesense-shopify/storefront-config";
 import { RefetchProduct } from "@server/shopify/normalize";
 import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
@@ -51,6 +51,17 @@ const productNode = (id: string, extra: Partial<RefetchProduct> = {}): RefetchPr
   },
   ...extra,
 });
+
+const oneVariantStocked = (id: string, quantity: number): RefetchProduct => {
+  const base = productNode(id);
+  const nodes = base.variants.nodes.map((v, i) => ({
+    ...v,
+    inventoryQuantity: i === 2 ? quantity : 0,
+    inventoryPolicy: "DENY" as const,
+    inventoryItem: { ...v.inventoryItem, tracked: true },
+  }));
+  return { ...base, variants: { ...base.variants, nodes } };
+};
 
 const shop = {
   products: new Map<string, unknown>(),
@@ -348,6 +359,7 @@ const storedVariant = (id: string, productId: string, extra: Record<string, unkn
   inventory_quantity: 0,
   inventory_policy: "deny",
   inventory_available: false,
+  product_available: false,
   seo_hidden: false,
   variants_inventory_count: 0,
   position: 1,
@@ -558,6 +570,32 @@ describe("product refetch", () => {
       ["10014", false],
     ]);
     expect(await productsWhere(SEARCHABLE_FILTER)).toEqual(["1001"]);
+  });
+
+  it("marks every variant of a product sold out once none can be sold, and available again once one restocks", async () => {
+    await seed(PRODUCTS, [storedVariant("10011", "1001")]);
+    shop.inventoryItems.set("71", ["1001"]);
+    const flags = async () => (await docsIn(PRODUCTS)).map((d) => [d.id, d.inventory_available, d.product_available]);
+
+    shop.products.set("1001", oneVariantStocked("1001", 0));
+    expect((await services().refetch.inventoryItems(["71"])).unwrap()).toMatchObject({ written: 4, deleted: 0 });
+    expect(await flags()).toEqual([
+      ["10011", false, false],
+      ["10012", false, false],
+      ["10013", false, false],
+      ["10014", false, false],
+    ]);
+    expect(await productsWhere(searchableFilter("hide"))).toEqual([]);
+
+    shop.products.set("1001", oneVariantStocked("1001", 2));
+    expect((await services().refetch.inventoryItems(["71"])).unwrap()).toMatchObject({ written: 4, deleted: 0 });
+    expect(await flags()).toEqual([
+      ["10011", false, true],
+      ["10012", false, true],
+      ["10013", true, true],
+      ["10014", false, true],
+    ]);
+    expect(await productsWhere(searchableFilter("hide"))).toEqual(["1001"]);
   });
 
   it("keeps a product's best-selling rank on every variant, and gives a product new to the index none", async () => {

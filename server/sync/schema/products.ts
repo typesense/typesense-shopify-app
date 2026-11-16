@@ -1,4 +1,4 @@
-import type { StorefrontFilterFields } from "@typesense-shopify/storefront-config";
+import { DEFAULT_SORTING_FIELD, type StorefrontFilterFields } from "@typesense-shopify/storefront-config";
 import type { CollectionFieldSchema } from "typesense/lib/Typesense/Collection";
 import type { CollectionCreateSchema } from "typesense/lib/Typesense/Collections";
 import { isIndexingModeAvailable, UNAVAILABLE_INDEXING_MODE, type IndexSettings } from "../../domain/indexSettings";
@@ -148,6 +148,7 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("inventory_quantity", "int32"),
   field("inventory_policy", "string", facet),
   field("inventory_available", "bool", facet),
+  field("product_available" satisfies keyof StorefrontFilterFields, "bool"),
   field("seo_hidden" satisfies keyof StorefrontFilterFields, "bool"),
   field("variants_inventory_count", "int32"),
   field("locations_inventory.*", "int32", optional),
@@ -157,7 +158,7 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("product_created_at", "int64"),
   field("updated_at", "int64"),
   field("published_at", "int64", optional),
-  field("recently_ordered_count", "int32"),
+  field(DEFAULT_SORTING_FIELD, "int32"),
   field("popularity", "int32", optional),
   field("collections", "string[]", { facet: true, optional: true }),
   field("collection_ids", "string[]", { facet: true, optional: true }),
@@ -183,7 +184,7 @@ export const productsSchema = (name: string, settings: IndexSettings, ctx: Schem
   return {
     name,
     enable_nested_fields: true,
-    default_sorting_field: "recently_ordered_count",
+    default_sorting_field: DEFAULT_SORTING_FIELD,
     token_separators: ["-", "/"],
     fields: [...variantFields(ctx)],
   };
