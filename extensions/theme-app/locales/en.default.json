@@ -4,6 +4,8 @@
     "label": "Search suggestions",
     "collections": "Collections",
     "products": "Products",
+    "pages": "Pages",
+    "articles": "Blog posts",
     "see_all": "See all results for “{{ terms }}”",
     "no_results": "No results for “{{ terms }}”"
   },

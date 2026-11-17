@@ -21,6 +21,8 @@ export interface Page {
     readonly label: string;
     readonly collections: string;
     readonly products: string;
+    readonly pages: string;
+    readonly articles: string;
     readonly see_all: string;
     readonly no_results: string;
   };

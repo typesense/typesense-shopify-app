@@ -1,4 +1,5 @@
 import {
+  CONTENT_HITS_PER_PAGE,
   STOREFRONT_CONFIG_VERSION,
   type Facet,
   type MetafieldFilter,
@@ -55,7 +56,7 @@ export const PRODUCTS_QUERY: StorefrontConfig["query"] = {
 
 export const AUTOCOMPLETE: StorefrontConfig["autocomplete"] = {
   min_chars: 1,
-  hits_per_page: { products: 6, collections: 3 },
+  hits_per_page: { products: 6, collections: 3, pages: CONTENT_HITS_PER_PAGE, articles: CONTENT_HITS_PER_PAGE },
 };
 
 // dawn and horizon both page their search results by 24. 10 values is algolia's facet limit
@@ -139,7 +140,7 @@ export interface ConfigPublisherDeps {
   readonly keys: SearchKeys;
   readonly namespace: ShopNamespace;
   readonly shopDetails: ShopDetails;
-  readonly settings: Pick<IndexSettings, "collections">;
+  readonly settings: Pick<IndexSettings, "collections" | "pages" | "articles">;
   readonly storefront: StorefrontNodes;
   readonly log: Logger;
 }
@@ -166,8 +167,13 @@ export const createConfigPublisher = ({
       ...(storefront.nearestNode !== undefined ? { nearest_node: storefront.nearestNode } : {}),
       search_api_key: scopedKey(parent),
     },
-    collections: { products: resourceName(ns, "products"), collections: resourceName(ns, "collections") },
-    index: { products: true, collections: settings.collections },
+    collections: {
+      products: resourceName(ns, "products"),
+      collections: resourceName(ns, "collections"),
+      pages: resourceName(ns, "pages"),
+      articles: resourceName(ns, "articles"),
+    },
+    index: { products: true, collections: settings.collections, pages: settings.pages, articles: settings.articles },
     show_products: true,
     presets: { search: resourceName(ns, "search"), autocomplete: resourceName(ns, "autocomplete") },
     query: PRODUCTS_QUERY,

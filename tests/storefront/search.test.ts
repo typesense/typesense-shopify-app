@@ -1,4 +1,9 @@
-import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify/storefront-config";
+import type {
+  StorefrontArticle,
+  StorefrontCollection,
+  StorefrontPage,
+  StorefrontProduct,
+} from "@typesense-shopify/storefront-config";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { search, searchesFor } from "../../packages/storefront/src/search";
 import { testConfig } from "./support";
@@ -32,6 +37,15 @@ const product: StorefrontProduct = {
 
 const collection: StorefrontCollection = { id: "7", handle: "jackets", title: "Jackets" };
 
+const page: StorefrontPage = { id: "5", handle: "jacket-care", title: "Jacket care" };
+
+const article: StorefrontArticle = {
+  id: "3",
+  handle: "how-we-test-our-jackets",
+  title: "How we test our jackets",
+  blog: { handle: "journal" },
+};
+
 const answered = {
   results: [
     {
@@ -44,6 +58,11 @@ const answered = {
       ],
     },
     { found: 1, hits: [{ document: collection, highlight: { title: { snippet: "<mark>Jack</mark>ets" } } }] },
+    { found: 1, hits: [{ document: page, highlight: { title: { value: "<mark>Jack</mark>et care" } } }] },
+    {
+      found: 1,
+      hits: [{ document: article, highlight: { title: { value: "How we test our <mark>jack</mark>ets" } } }],
+    },
   ],
 };
 
@@ -51,10 +70,11 @@ const signal = () => new AbortController().signal;
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("storefront search", () => {
-  it("asks for products grouped by product, sold-out ones last and those seo.hidden hides left out, and for collections in one multi_search", () => {
+  it("asks for products grouped by product, sold-out ones last and those seo.hidden hides left out, for collections, and for pages and blog posts by their titles in one multi_search", () => {
     expect(searchesFor(testConfig(), "jack", "last")).toEqual({
       searches: [
         {
@@ -81,6 +101,24 @@ describe("storefront search", () => {
           highlight_fields: "title",
           highlight_full_fields: "title",
         },
+        {
+          collection: "s1_pages",
+          q: "jack",
+          query_by: "title",
+          per_page: 2,
+          include_fields: "id,handle,title",
+          highlight_fields: "title",
+          highlight_full_fields: "title",
+        },
+        {
+          collection: "s1_articles",
+          q: "jack",
+          query_by: "title",
+          per_page: 2,
+          include_fields: "id,handle,title,blog.handle",
+          highlight_fields: "title",
+          highlight_full_fields: "title",
+        },
       ],
     });
   });
@@ -94,15 +132,35 @@ describe("storefront search", () => {
     expect(mixed).not.toHaveProperty("sort_by");
   });
 
-  it("asks for variants and leaves collections out when the config says so", () => {
+  it("asks for variants and leaves collections, pages and blog posts out when the config says so", () => {
     const { searches } = searchesFor(
-      testConfig({ show_products: false, index: { products: true, collections: false } }),
+      testConfig({
+        show_products: false,
+        index: { products: true, collections: false, pages: false, articles: false },
+      }),
       "jack",
       "last",
     );
     expect(searches).toHaveLength(1);
     expect(searches[0]).not.toHaveProperty("group_by");
     expect(searches[0]).not.toHaveProperty("group_limit");
+  });
+
+  it("leaves pages and blog posts out of a config from a server that predates them", () => {
+    const config = testConfig();
+    const { pages: _pages, articles: _articles, ...aliases } = config.collections;
+    const { pages: _pagesIndexed, articles: _articlesIndexed, ...indexed } = config.index;
+    const { pages: _pageRows, articles: _articleRows, ...rows } = config.autocomplete.hits_per_page;
+    const older = {
+      ...config,
+      collections: aliases,
+      index: indexed,
+      autocomplete: { ...config.autocomplete, hits_per_page: rows },
+    };
+    expect(searchesFor(older, "jack", "last").searches).toEqual([
+      expect.objectContaining({ collection: "s1_products" }),
+      expect.objectContaining({ collection: "s1_collections" }),
+    ]);
   });
 
   it("sends the key in the query string and the body as text", async () => {
@@ -124,7 +182,22 @@ describe("storefront search", () => {
       results: {
         products: [{ document: product, title: "Alpine <mark>Jack</mark>et" }],
         collections: [{ document: collection, title: "<mark>Jack</mark>ets" }],
+        pages: [{ document: page, title: "<mark>Jack</mark>et care" }],
+        articles: [{ document: article, title: "How we test our <mark>jack</mark>ets" }],
       },
+    });
+  });
+
+  it("reads each answer as the section it was asked for when the config leaves sections out", async () => {
+    const [products, , , articles] = answered.results;
+    stubFetch(() => json({ results: [products, articles] }));
+    const config = testConfig({ index: { products: true, collections: false, pages: false, articles: true } });
+    const outcome = await search(config, "jack", "last", signal());
+    expect(outcome.ok && outcome.results).toEqual({
+      products: [{ document: product, title: "Alpine <mark>Jack</mark>et" }],
+      collections: [],
+      pages: [],
+      articles: [{ document: article, title: "How we test our <mark>jack</mark>ets" }],
     });
   });
 
@@ -133,6 +206,8 @@ describe("storefront search", () => {
       json({
         results: [
           { found: 1, hits: [{ document: product, highlight: {} }] },
+          { found: 0, hits: [] },
+          { found: 0, hits: [] },
           { found: 0, hits: [] },
         ],
       }),
@@ -193,13 +268,28 @@ describe("storefront search", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("fails when typesense refuses one of the searches", async () => {
-    stubFetch(() => json({ results: [answered.results[0], { code: 404, error: "Not found." }] }));
-    const outcome = await search(testConfig(), "jack", "last", signal());
-    expect(!outcome.ok && outcome.error.message).toBe("typesense answered 404 Not found.");
-    stubFetch(() => json({ results: [{ code: 400, error: "Bad query." }, answered.results[1]] }));
+  it("fails when typesense refuses the products search", async () => {
+    stubFetch(() => json({ results: [{ code: 400, error: "Bad query." }, ...answered.results.slice(1)] }));
     const refused = await search(testConfig(), "jack", "last", signal());
     expect(!refused.ok && refused.error.message).toBe("typesense answered 400 Bad query.");
+  });
+
+  // a section turned on in the config file has no collection until its first build
+  it("leaves out a section whose search typesense refuses, keeps the rest and logs why", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    stubFetch(() =>
+      json({ results: [answered.results[0], { code: 404, error: "Not found." }, ...answered.results.slice(2)] }),
+    );
+    const outcome = await search(testConfig(), "jack", "last", signal());
+    expect(outcome.ok && outcome.results).toEqual({
+      products: [{ document: product, title: "Alpine <mark>Jack</mark>et" }],
+      collections: [],
+      pages: [{ document: page, title: "<mark>Jack</mark>et care" }],
+      articles: [{ document: article, title: "How we test our <mark>jack</mark>ets" }],
+    });
+    expect(logged.mock.calls.map(([error]) => (error instanceof Error ? error.message : error))).toEqual([
+      "typesense answered 404 Not found. for collections",
+    ]);
   });
 
   it("fails when the body cannot be read", async () => {
@@ -208,5 +298,15 @@ describe("storefront search", () => {
     expect(!outcome.ok && outcome.error.message).toBe(
       "typesense at https://a.example.com:443/multi_search answered with an unreadable body",
     );
+  });
+
+  it("fails when the body does not answer every search", async () => {
+    for (const results of [[], {}, answered.results.slice(0, 3)]) {
+      stubFetch(() => json({ results }));
+      const outcome = await search(testConfig(), "jack", "last", signal());
+      expect(!outcome.ok && outcome.error.message).toBe(
+        "typesense at https://a.example.com:443/multi_search answered with an unreadable body",
+      );
+    }
   });
 });

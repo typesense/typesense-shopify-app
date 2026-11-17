@@ -1,13 +1,17 @@
 import {
+  CONTENT_HITS_PER_PAGE,
   relevanceSort,
   searchableFilter,
   type SoldOut,
+  type StorefrontArticle,
   type StorefrontCollection,
   type StorefrontConfig,
   type StorefrontNode,
+  type StorefrontPage,
   type StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
 import type { SearchResponse } from "typesense/lib/Typesense/Documents";
+import type { MultiSearchRequestSchema, MultiSearchRequestWithPresetSchema } from "typesense/lib/Typesense/Types";
 
 export class SearchFailed extends Error {
   override readonly name = "SearchFailed";
@@ -19,10 +23,17 @@ export interface Hit<T> {
   readonly title: string;
 }
 
-export interface Results {
-  readonly products: ReadonlyArray<Hit<StorefrontProduct>>;
-  readonly collections: ReadonlyArray<Hit<StorefrontCollection>>;
+// what each section of the autocomplete lists
+interface Documents {
+  readonly products: StorefrontProduct;
+  readonly collections: StorefrontCollection;
+  readonly pages: StorefrontPage;
+  readonly articles: StorefrontArticle;
 }
+
+type Section = keyof Documents;
+
+export type Results = { readonly [S in Section]: ReadonlyArray<Hit<Documents[S]>> };
 
 // better-result would take a third of the bundle's budget
 export type SearchOutcome =
@@ -43,6 +54,14 @@ export const PRODUCT_FIELDS: Record<keyof StorefrontProduct, true> = {
 
 const COLLECTION_FIELDS: Record<keyof StorefrontCollection, true> = { id: true, handle: true, title: true };
 
+const PAGE_FIELDS: Record<keyof StorefrontPage, true> = { id: true, handle: true, title: true };
+
+// typesense returns only the named fields of a nested object
+const ARTICLE_FIELDS: Record<
+  Exclude<keyof StorefrontArticle, "blog"> | `blog.${keyof StorefrontArticle["blog"]}`,
+  true
+> = { id: true, handle: true, title: true, "blog.handle": true };
+
 // the collection fields algolia's shopify app searches. without weights typesense ranks them in this order
 const COLLECTIONS_QUERY_BY = "title,handle,body_html_safe";
 
@@ -50,8 +69,41 @@ const highlighted = { highlight_fields: "title", highlight_full_fields: "title" 
 
 const sortedBy = (sort: string | null) => (sort === null ? {} : { sort_by: sort });
 
-export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOut) => ({
-  searches: [
+// a search the config asks for, with the section its answer fills
+type SectionSearch = readonly [
+  Section,
+  MultiSearchRequestSchema<Documents[Section], string> | MultiSearchRequestWithPresetSchema<Documents[Section], string>,
+];
+
+// shopify's predictive search matches pages and blog posts by their titles, and every row then shows the words it
+// matched. a config an older server wrote has no keys for them, and they stay out
+const byTitle = (
+  section: "pages" | "articles",
+  { collections, index, autocomplete }: StorefrontConfig,
+  q: string,
+  fields: Readonly<Record<string, true>>,
+): ReadonlyArray<SectionSearch> => {
+  const collection = collections[section];
+  return index[section] && collection !== undefined
+    ? [
+        [
+          section,
+          {
+            collection,
+            q,
+            query_by: "title",
+            per_page: autocomplete.hits_per_page[section] ?? CONTENT_HITS_PER_PAGE,
+            include_fields: Object.keys(fields).join(","),
+            ...highlighted,
+          },
+        ],
+      ]
+    : [];
+};
+
+const sectionSearches = (config: StorefrontConfig, q: string, soldOut: SoldOut): ReadonlyArray<SectionSearch> => [
+  [
+    "products",
     {
       collection: config.collections.products,
       q,
@@ -65,8 +117,11 @@ export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOu
       ...highlighted,
       ...(config.show_products ? { group_by: "product_id", group_limit: 1 } : {}),
     },
-    ...(config.index.collections
-      ? [
+  ],
+  ...(config.index.collections
+    ? [
+        [
+          "collections",
           {
             collection: config.collections.collections,
             q,
@@ -75,40 +130,57 @@ export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOu
             include_fields: Object.keys(COLLECTION_FIELDS).join(","),
             ...highlighted,
           },
-        ]
-      : []),
-  ],
+        ] as const,
+      ]
+    : []),
+  ...byTitle("pages", config, q, PAGE_FIELDS),
+  ...byTitle("articles", config, q, ARTICLE_FIELDS),
+];
+
+export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOut) => ({
+  searches: sectionSearches(config, q, soldOut).map(([, params]) => params),
 });
 
-type SearchResult<T extends StorefrontProduct | StorefrontCollection> =
-  | SearchResponse<T>
-  | { readonly code: number; readonly error: string };
+type SearchResult<T extends Documents[Section]> = SearchResponse<T> | { readonly code: number; readonly error: string };
 
-interface MultiSearchBody {
-  readonly results: readonly [SearchResult<StorefrontProduct>, SearchResult<StorefrontCollection>?];
-}
+type Answers = { readonly [S in Section]?: SearchResult<Documents[S]> };
 
-const hitsOf = <T extends StorefrontProduct | StorefrontCollection>(result: SearchResponse<T>): ReadonlyArray<Hit<T>> =>
-  (result.grouped_hits?.flatMap((group) => group.hits) ?? result.hits ?? []).map((hit) => ({
-    document: hit.document,
-    title: hit.highlight.title?.value ?? hit.highlight.title?.snippet ?? hit.document.title,
-  }));
+const hitsOf = <T extends Documents[Section]>(answer: SearchResult<T> | undefined): ReadonlyArray<Hit<T>> =>
+  answer === undefined || "error" in answer
+    ? []
+    : (answer.grouped_hits?.flatMap((group) => group.hits) ?? answer.hits ?? []).map((hit) => ({
+        document: hit.document,
+        title: hit.highlight.title?.value ?? hit.highlight.title?.snippet ?? hit.document.title,
+      }));
 
 const failed = (message: string, cause?: unknown): SearchOutcome => ({
   ok: false,
   error: new SearchFailed(message, { cause }),
 });
 
-const outcomeOf = ({ results: [products, collections] }: MultiSearchBody): SearchOutcome => {
-  if ("error" in products) {
-    return failed(`typesense answered ${products.code} ${products.error}`);
+const refusal = ({ code, error }: { readonly code?: number; readonly error?: string }): string =>
+  `typesense answered ${code} ${error}`;
+
+// only a refused products search fails the list. another section's refusal leaves that section out, as for one the
+// config file turned on before its first build
+const outcomeOf = (answers: Answers): SearchOutcome => {
+  const { products } = answers;
+  if (products !== undefined && "error" in products) {
+    return failed(refusal(products));
   }
-  if (collections !== undefined && "error" in collections) {
-    return failed(`typesense answered ${collections.code} ${collections.error}`);
+  for (const [section, answer] of Object.entries(answers)) {
+    if (answer !== undefined && "error" in answer) {
+      console.error(new SearchFailed(`${refusal(answer)} for ${section}`));
+    }
   }
   return {
     ok: true,
-    results: { products: hitsOf(products), collections: collections === undefined ? [] : hitsOf(collections) },
+    results: {
+      products: hitsOf(answers.products),
+      collections: hitsOf(answers.collections),
+      pages: hitsOf(answers.pages),
+      articles: hitsOf(answers.articles),
+    },
   };
 };
 
@@ -125,7 +197,8 @@ export const search = async (
 ): Promise<SearchOutcome> => {
   const { nodes, nearest_node, search_api_key } = config.connection;
   const query = new URLSearchParams({ "x-typesense-api-key": search_api_key });
-  const body = JSON.stringify(searchesFor(config, q, soldOut));
+  const sent = sectionSearches(config, q, soldOut);
+  const body = JSON.stringify({ searches: sent.map(([, params]) => params) });
   let outcome = failed("no typesense node");
   for (const node of nearest_node === undefined ? nodes : [nearest_node, ...nodes]) {
     const url = `${urlOf(node)}/multi_search`;
@@ -147,8 +220,13 @@ export const search = async (
       continue;
     }
     try {
-      const answered: MultiSearchBody = await response.json();
-      return outcomeOf(answered);
+      const { results }: { readonly results: unknown } = await response.json();
+      if (!Array.isArray(results) || results.length !== sent.length) {
+        return failed(`typesense at ${url} answered with an unreadable body`);
+      }
+      // typesense answers the searches in the order they were sent
+      const answers: Answers = Object.fromEntries(sent.map(([section], index) => [section, results[index]]));
+      return outcomeOf(answers);
     } catch (cause) {
       return failed(`typesense at ${url} answered with an unreadable body`, cause);
     }

@@ -22,6 +22,8 @@ const Setup = z.object({
   localNodes: z.array(z.string()),
   // the index the app writes, which a test reads with the admin key from .env
   products: z.object({ alias: z.string(), url: z.string() }).nullable(),
+  // whether the config file indexes pages and blog posts
+  content: z.boolean(),
 });
 export type Setup = z.infer<typeof Setup>;
 

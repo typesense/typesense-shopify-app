@@ -57,6 +57,8 @@ describe("storefront entry", () => {
           results: [
             { found: 1, grouped_hits: [{ group_key: ["1"], hits: [{ document: product, highlight: {} }] }] },
             { found: 0, hits: [] },
+            { found: 0, hits: [] },
+            { found: 0, hits: [] },
           ],
         }),
       );
@@ -89,6 +91,8 @@ describe("storefront entry", () => {
           results: [
             { found: 0, hits: [] },
             { found: 0, hits: [] },
+            { found: 0, hits: [] },
+            { found: 0, hits: [] },
           ],
         }),
       );
@@ -100,7 +104,14 @@ describe("storefront entry", () => {
     search.dispatchEvent(new Event("input"));
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(bodies).toMatchObject([
-      { searches: [{ filter_by: "seo_hidden:false && product_available:true" }, { collection: "s1_collections" }] },
+      {
+        searches: [
+          { filter_by: "seo_hidden:false && product_available:true" },
+          { collection: "s1_collections" },
+          { collection: "s1_pages" },
+          { collection: "s1_articles" },
+        ],
+      },
     ]);
   });
 

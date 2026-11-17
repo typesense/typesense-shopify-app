@@ -59,11 +59,11 @@ const IndexingSeed = z.strictObject({
   }),
   articles: z.boolean().default(defaultIndexSettings.articles).meta({
     description:
-      "Index published blog posts. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
+      "Index published blog posts, for the autocomplete's blog post results. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
   }),
   pages: z.boolean().default(defaultIndexSettings.pages).meta({
     description:
-      "Index published pages. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
+      "Index published pages, for the autocomplete's page results. Shopify sends no webhook for them, so they are reconciled every `shopify.reconcile.content_interval_minutes` minutes.",
   }),
   namedTags: z.boolean().default(defaultIndexSettings.namedTags).meta({
     description:

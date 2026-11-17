@@ -1,4 +1,9 @@
-import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify/storefront-config";
+import type {
+  StorefrontArticle,
+  StorefrontCollection,
+  StorefrontPage,
+  StorefrontProduct,
+} from "@typesense-shopify/storefront-config";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachAutocomplete, DEBOUNCE_MS, type Search } from "../../packages/storefront/src/autocomplete";
 import type { Page } from "../../packages/storefront/src/page";
@@ -58,9 +63,25 @@ const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct 
 
 const collection: StorefrontCollection = { id: "7", handle: "jackets", title: "Jackets" };
 
+const jacketCare: StorefrontPage = { id: "5", handle: "jacket-care", title: "Jacket care" };
+
+const testingJackets: StorefrontArticle = {
+  id: "3",
+  handle: "how-we-test-our-jackets",
+  title: "How we test our jackets",
+  blog: { handle: "journal" },
+};
+
+const pagesAndPosts = {
+  pages: [{ document: jacketCare, title: "<mark>Jack</mark>et care" }],
+  articles: [{ document: testingJackets, title: "How we test our <mark>jack</mark>ets" }],
+};
+
 const results = (overrides: Partial<Results> = {}): Results => ({
   products: [{ document: product(), title: "Alpine <mark>Jack</mark>et" }],
   collections: [{ document: collection, title: "<mark>Jack</mark>ets" }],
+  pages: [],
+  articles: [],
   ...overrides,
 });
 
@@ -179,7 +200,9 @@ describe("searching", () => {
 
   it("searches the trimmed terms once they reach the minimum length", async () => {
     const page = testPage({
-      config: testConfig({ autocomplete: { min_chars: 3, hits_per_page: { products: 6, collections: 3 } } }),
+      config: testConfig({
+        autocomplete: { min_chars: 3, hits_per_page: { products: 6, collections: 3, pages: 2, articles: 2 } },
+      }),
     });
     const { type, pending } = mount({ page });
     await type(" ja ");
@@ -238,17 +261,28 @@ describe("searching", () => {
 });
 
 describe("results", () => {
-  it("lists collections, then products, then the full search", async () => {
+  it("lists collections, products, pages and blog posts, then the full search", async () => {
     const { open, options, listbox } = mount();
-    await open();
+    await open("jack", ok(results(pagesAndPosts)));
     expect([...listbox.querySelectorAll(".ts-autocomplete__heading")].map((h) => h.textContent)).toEqual([
       "Collections",
       "Products",
+      "Pages",
+      "Blog posts",
     ]);
     expect(options().map((option) => option.getAttribute("href"))).toEqual([
       "/collections/jackets",
       "/products/alpine-jacket",
+      "/pages/jacket-care",
+      "/blogs/journal/how-we-test-our-jackets",
       "http://localhost:3000/search?q=jack&options%5Bprefix%5D=last",
+    ]);
+    expect(options().map((option) => option.querySelector("mark")?.textContent ?? null)).toEqual([
+      "Jack",
+      "Jack",
+      "Jack",
+      "jack",
+      null,
     ]);
     expect(options().at(-1)?.textContent).toBe("See all results for “jack”");
     // the main color paints the text, not the row's line or its selected background
@@ -259,9 +293,28 @@ describe("results", () => {
 
   it("links under the locale's root", async () => {
     const { open, options } = mount({ page: testPage({ root_url: "/fr" }) });
-    await open();
-    expect(options()[0]?.getAttribute("href")).toBe("/fr/collections/jackets");
-    expect(options()[1]?.getAttribute("href")).toBe("/fr/products/alpine-jacket");
+    await open("jack", ok(results(pagesAndPosts)));
+    expect(
+      options()
+        .map((option) => option.getAttribute("href"))
+        .slice(0, 4),
+    ).toEqual([
+      "/fr/collections/jackets",
+      "/fr/products/alpine-jacket",
+      "/fr/pages/jacket-care",
+      "/fr/blogs/journal/how-we-test-our-jackets",
+    ]);
+  });
+
+  it("lists the pages or the blog posts that matched when nothing else did", async () => {
+    const { open, listbox } = mount();
+    const headings = () => [...listbox.querySelectorAll(".ts-autocomplete__heading")].map((h) => h.textContent);
+    await open("care", ok(results({ products: [], collections: [], pages: pagesAndPosts.pages })));
+    expect(headings()).toEqual(["Pages"]);
+    expect(listbox.querySelector(".ts-autocomplete__empty")).toBeNull();
+    await open("test", ok(results({ products: [], collections: [], articles: pagesAndPosts.articles })));
+    expect(headings()).toEqual(["Blog posts"]);
+    expect(listbox.querySelector(".ts-autocomplete__empty")).toBeNull();
   });
 
   it("shows a product's image, highlighted title, vendor and price", async () => {
@@ -578,7 +631,7 @@ describe("accessibility and keys", () => {
     expect(listbox.hidden).toBe(true);
   });
 
-  it("lets keys reach the theme unless the open list handles them", async () => {
+  it("lets key presses reach the theme unless the open list handles them", async () => {
     const { key, open, options } = mount();
     const theme = listenLikeATheme();
     const reached = (name: string) => {
@@ -600,6 +653,30 @@ describe("accessibility and keys", () => {
     expect(reached("Escape")).toBe(0);
     expect(reached("Escape")).toBe(3);
     theme.stop();
+  });
+
+  // debut searches when a key is released, and opens its own suggestion when enter is
+  it("keeps key releases from the theme, except an escape it leaves to the theme", async () => {
+    const { input, key, open } = mount();
+    const theme = listenLikeATheme();
+    const release = (name: string) => input.dispatchEvent(new KeyboardEvent("keyup", { key: name, bubbles: true }));
+    for (const name of ["j", "Backspace", "ArrowDown", "Enter"]) {
+      release(name);
+    }
+    await open();
+    for (const name of ["ArrowDown", "ArrowUp", "Enter"]) {
+      release(name);
+    }
+    key("Escape");
+    release("Escape");
+    key("Escape");
+    release("Escape");
+    theme.stop();
+    expect(theme.heard.filter((entry) => entry.includes("keyup"))).toEqual([
+      "input keyup Escape",
+      "ancestor keyup Escape",
+      "document keyup Escape",
+    ]);
   });
 
   it("empties the input and closes the list on escape, and leaves the next one to the theme", async () => {

@@ -1,4 +1,4 @@
-import type { StorefrontCollection } from "@typesense-shopify/storefront-config";
+import type { StorefrontArticle, StorefrontCollection, StorefrontPage } from "@typesense-shopify/storefront-config";
 import type { ArticleInput, CollectionInput, PageInput } from "../../shopify/normalize";
 import { stripHtml, truncate } from "./html";
 import { namedTagFields, parseTags, type NamedTagFieldsOrNone } from "./namedTags";
@@ -18,7 +18,7 @@ export interface CollectionDocument extends StorefrontCollection {
   readonly updated_at: number;
 }
 
-interface ArticleDocumentFields {
+interface ArticleDocumentFields extends StorefrontArticle {
   readonly id: string;
   readonly title: string;
   readonly handle: string;
@@ -43,7 +43,7 @@ interface ArticleDocumentFields {
 
 export type ArticleDocument = ArticleDocumentFields & NamedTagFieldsOrNone;
 
-export interface PageDocument {
+export interface PageDocument extends StorefrontPage {
   readonly id: string;
   readonly title: string;
   readonly handle: string;

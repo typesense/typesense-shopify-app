@@ -1,4 +1,5 @@
 export {
+  CONTENT_HITS_PER_PAGE,
   DEFAULT_SORTING_FIELD,
   OPTION_FILTER_PREFIX,
   SEARCHABLE_FILTER,
@@ -12,11 +13,13 @@ export {
   type MetafieldKind,
   type SoldOut,
   type SortOrder,
+  type StorefrontArticle,
   type StorefrontCollection,
   type StorefrontConfig,
   type StorefrontFilterFields,
   type StorefrontMetafields,
   type StorefrontNode,
+  type StorefrontPage,
   type StorefrontProduct,
   type StorefrontSortFields,
 } from "./storefrontConfig";

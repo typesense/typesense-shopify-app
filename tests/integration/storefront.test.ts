@@ -5,7 +5,7 @@ import {
   type SoldOut,
   type StorefrontMetafields,
 } from "@typesense-shopify/storefront-config";
-import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Node } from "@server/domain/connection";
 import { defaultIndexSettings } from "@server/domain/indexSettings";
@@ -24,9 +24,9 @@ import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
 import { createConfigPublisher, type StorefrontNodes } from "@server/storefront/configPublisher";
-import type { CollectionDocument } from "@server/sync/build/content";
+import type { ArticleDocument, CollectionDocument, PageDocument } from "@server/sync/build/content";
 import { buildProductDocuments } from "@server/sync/build/products";
-import { collectionsSchema } from "@server/sync/schema/content";
+import { articlesSchema, collectionsSchema, pagesSchema } from "@server/sync/schema/content";
 import { productsSchema } from "@server/sync/schema/products";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { createSearchKeys } from "@server/typesense/keys";
@@ -47,6 +47,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await ts?.stop();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const Metafields = z.object({
@@ -97,11 +101,15 @@ const publisherFor = (
   {
     setConfig = accepted,
     collections = true,
+    pages = false,
+    articles = false,
     storefront,
     definitions = [],
   }: {
     readonly setConfig?: FakeResponse;
     readonly collections?: boolean;
+    readonly pages?: boolean;
+    readonly articles?: boolean;
     readonly storefront?: StorefrontNodes;
     readonly definitions?: ReadonlyArray<ReturnType<typeof definitionNode>>;
   } = {},
@@ -129,7 +137,7 @@ const publisherFor = (
     keys,
     namespace,
     shopDetails,
-    settings: { ...defaultIndexSettings, collections },
+    settings: { ...defaultIndexSettings, collections, pages, articles },
     storefront: storefront ?? { nodes: ts.nodes, nearestNode: undefined },
     log: silentLogger,
   });
@@ -188,13 +196,36 @@ const jackets: CollectionDocument = {
   updated_at: 1_790_000_000,
 };
 
+const jacketCare: PageDocument = {
+  id: "5",
+  title: "Jacket care",
+  handle: "jacket-care",
+  body_html: "",
+  body_html_safe: "Wash cold",
+  created_at: 1_790_000_000,
+  updated_at: 1_790_000_000,
+};
+
+const testingJackets: ArticleDocument = {
+  id: "3",
+  title: "How we test our jackets",
+  handle: "how-we-test-our-jackets",
+  body_html: "",
+  body_html_safe: "In the rain",
+  tags: [],
+  blog: { id: "2", title: "Journal", handle: "journal", commentable: false, created_at: 1_790_000_000 },
+  created_at: 1_790_000_000,
+  updated_at: 1_790_000_000,
+};
+
 // the catalog as the full reindex builds it, with the schemas and documents it writes
 const seedCatalog = async (
   ns: string,
   {
     collections = true,
+    content = false,
     products: fixtures = ["multi-variant"],
-  }: { collections?: boolean; products?: ReadonlyArray<string> } = {},
+  }: { collections?: boolean; content?: boolean; products?: ReadonlyArray<string> } = {},
 ) => {
   const ctx = {
     shopCurrency: "USD",
@@ -218,6 +249,14 @@ const seedCatalog = async (
     await cluster.client.collections().create(collectionsSchema(physical, ctx));
     await cluster.client.aliases().upsert(`${ns}_collections`, { collection_name: physical });
     await cluster.client.collections(physical).documents().create(jackets);
+  }
+  if (content) {
+    await cluster.client.collections().create(pagesSchema(`${ns}_pages__1`, ctx));
+    await cluster.client.aliases().upsert(`${ns}_pages`, { collection_name: `${ns}_pages__1` });
+    await cluster.client.collections(`${ns}_pages__1`).documents().create(jacketCare);
+    await cluster.client.collections().create(articlesSchema(`${ns}_articles__1`, ctx));
+    await cluster.client.aliases().upsert(`${ns}_articles`, { collection_name: `${ns}_articles__1` });
+    await cluster.client.collections(`${ns}_articles__1`).documents().create(testingJackets);
   }
   return documents;
 };
@@ -248,8 +287,13 @@ describe("storefront config", () => {
     expect(config).toEqual({
       version: 1,
       connection: { nodes: ts.nodes, search_api_key: config.connection.search_api_key },
-      collections: { products: `${shop.ns}_products`, collections: `${shop.ns}_collections` },
-      index: { products: true, collections: true },
+      collections: {
+        products: `${shop.ns}_products`,
+        collections: `${shop.ns}_collections`,
+        pages: `${shop.ns}_pages`,
+        articles: `${shop.ns}_articles`,
+      },
+      index: { products: true, collections: true, pages: false, articles: false },
       show_products: true,
       presets: { search: `${shop.ns}_search`, autocomplete: `${shop.ns}_autocomplete` },
       query: {
@@ -266,7 +310,7 @@ describe("storefront config", () => {
         ],
         query_by_weights: [8, 6, 5, 5, 4, 3, 3, 3, 1],
       },
-      autocomplete: { min_chars: 1, hits_per_page: { products: 6, collections: 3 } },
+      autocomplete: { min_chars: 1, hits_per_page: { products: 6, collections: 3, pages: 2, articles: 2 } },
       instant_search: { hits_per_page: { products: 24 }, default_facet_limit: 10 },
     });
     expect(shop.metafield(0, "facets")).toEqual([
@@ -308,15 +352,15 @@ describe("storefront config", () => {
     expect(shop.config(2).connection.search_api_key).not.toBe(first.connection.search_api_key);
   });
 
-  it("publishes the storefront's nodes and whether collections are searched", async () => {
+  it("publishes the storefront's nodes and whether collections, pages and blog posts are searched", async () => {
     const nodes: ReadonlyArray<Node> = [{ host: "search.example.com", port: 443, protocol: "https", path: "/ts" }];
     const nearestNode: Node = { host: "near.example.com", port: 443, protocol: "https" };
-    const shop = publisherFor("990203", { collections: false, storefront: { nodes, nearestNode } });
+    const shop = publisherFor("990203", { collections: false, pages: true, storefront: { nodes, nearestNode } });
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const { connection, index } = shop.config(0);
     expect(connection.nodes).toEqual(nodes);
     expect(connection.nearest_node).toEqual(nearestNode);
-    expect(index).toEqual({ products: true, collections: false });
+    expect(index).toEqual({ products: true, collections: false, pages: true, articles: false });
   });
 
   it("publishes the filter parameter of each metafield the products index has, with its field, kind and current name", async () => {
@@ -388,9 +432,9 @@ describe("storefront config", () => {
     expect(shop.metafield(0, "metafield_filters")).toEqual({});
   });
 
-  it("lets the storefront search products once each and collections with the published config", async () => {
-    const shop = publisherFor("990205");
-    const documents = await seedCatalog(shop.ns);
+  it("lets the storefront search products once each, collections, pages and blog posts with the published config", async () => {
+    const shop = publisherFor("990205", { pages: true, articles: true });
+    const documents = await seedCatalog(shop.ns, { content: true });
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const config = shop.config(0);
 
@@ -416,6 +460,20 @@ describe("storefront config", () => {
     ]);
     expect(outcome.results.collections).toEqual([
       { document: { id: "7", handle: "jackets", title: "Jackets" }, title: "<mark>Jack</mark>ets" },
+    ]);
+    expect(outcome.results.pages).toEqual([
+      { document: { id: "5", handle: "jacket-care", title: "Jacket care" }, title: "<mark>Jack</mark>et care" },
+    ]);
+    expect(outcome.results.articles).toEqual([
+      {
+        document: {
+          id: "3",
+          handle: "how-we-test-our-jackets",
+          title: "How we test our jackets",
+          blog: { handle: "journal" },
+        },
+        title: "How we test our <mark>jack</mark>ets",
+      },
     ]);
 
     const variants = await search({ ...config, show_products: false }, "jack", "last", new AbortController().signal);
@@ -677,9 +735,25 @@ describe("storefront config", () => {
     expect(await optionNames(adapter.typesenseClient, config, OPTION_LISTS, SEARCHABLE_FILTER)).toEqual([]);
   });
 
-  it("gives the storefront typesense's answer when a searched alias is missing", async () => {
-    const shop = publisherFor("990206");
+  // the config file can turn a section on before its first build makes the alias
+  it("lets the storefront list products when another searched alias is missing, and logs typesense's answer", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const shop = publisherFor("990206", { pages: true });
     await seedCatalog(shop.ns, { collections: false });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const outcome = await search(shop.config(0), "jack", "last", new AbortController().signal);
+    assert(outcome.ok, "search failed");
+    expect(outcome.results.products.map((hit) => hit.document.handle)).toEqual(["alpine-jacket"]);
+    expect(outcome.results.collections).toEqual([]);
+    expect(outcome.results.pages).toEqual([]);
+    expect(logged.mock.calls.map(([error]) => (error instanceof Error ? error.message : error))).toEqual([
+      "typesense answered 404 Collection not found for collections",
+      "typesense answered 404 Collection not found for pages",
+    ]);
+  });
+
+  it("gives the storefront typesense's answer when the products alias is missing", async () => {
+    const shop = publisherFor("990220");
     expect((await shop.publisher.publish()).isOk()).toBe(true);
     const outcome = await search(shop.config(0), "jack", "last", new AbortController().signal);
     expect(!outcome.ok && outcome.error.message).toBe("typesense answered 404 Collection not found");

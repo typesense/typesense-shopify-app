@@ -1,4 +1,9 @@
-import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify/storefront-config";
+import type {
+  StorefrontArticle,
+  StorefrontCollection,
+  StorefrontPage,
+  StorefrontProduct,
+} from "@typesense-shopify/storefront-config";
 import { backgroundOf, el, parentOf } from "./dom";
 import { highlightParts, sizedImage, withTerms } from "./format";
 import type { Page } from "./page";
@@ -92,8 +97,9 @@ const capture = (type: string, handle: (event: Event, owner: Owner) => boolean):
 
 let listening = false;
 
-// the theme never sees typing in an input the autocomplete owns, which keeps its own suggestions from running whatever
-// its code. keys reach it unless the open list handles them
+// the theme never sees typing or a released key in an input the autocomplete owns, which keeps its own suggestions
+// from running whether they search on input or on keyup as debut's do. a pressed key reaches it unless the open list
+// handles it. the release of an escape the list leaves to the theme reaches it too
 const listen = (): void => {
   if (listening) {
     return;
@@ -264,6 +270,11 @@ export const attachAutocomplete = (
   const collectionUrl = (collection: StorefrontCollection): string =>
     `${rootUrl}collections/${encodeURIComponent(collection.handle)}`;
 
+  const pageUrl = ({ handle }: StorefrontPage): string => `${rootUrl}pages/${encodeURIComponent(handle)}`;
+
+  const articleUrl = ({ handle, blog }: StorefrontArticle): string =>
+    `${rootUrl}blogs/${encodeURIComponent(blog.handle)}/${encodeURIComponent(handle)}`;
+
   const priceOf = (product: StorefrontProduct): string =>
     productPrice(prices.of(product), config.show_products, moneyFormat);
 
@@ -311,7 +322,7 @@ export const attachAutocomplete = (
         ];
 
   // gives each product's price element, which fills in once the price is known
-  const render = (q: string, { products, collections }: Results): ReadonlyArray<PricedProduct> => {
+  const render = (q: string, { products, collections, pages, articles }: Results): ReadonlyArray<PricedProduct> => {
     const created: Array<HTMLAnchorElement> = [];
     const priced: Array<PricedProduct> = [];
     const option = (href: string, className: string, ...children: ReadonlyArray<Node | string>): HTMLAnchorElement => {
@@ -331,8 +342,10 @@ export const attachAutocomplete = (
     };
     // the shopper's words, in the page's language rather than the locale file's
     const terms = () => el("bdi", { lang: document.documentElement.lang }, q);
+    const titled = <T>(hits: ReadonlyArray<Hit<T>>, url: (document: T) => string): ReadonlyArray<HTMLElement> =>
+      hits.map((hit) => option(url(hit.document), "ts-autocomplete__option", highlightedTitle(hit.title)));
     const content =
-      products.length === 0 && collections.length === 0
+      products.length === 0 && collections.length === 0 && pages.length === 0 && articles.length === 0
         ? [
             el(
               "div",
@@ -347,13 +360,7 @@ export const attachAutocomplete = (
             ),
           ]
         : [
-            ...group(
-              "collections",
-              strings.collections,
-              collections.map((hit) =>
-                option(collectionUrl(hit.document), "ts-autocomplete__option", highlightedTitle(hit.title)),
-              ),
-            ),
+            ...group("collections", strings.collections, titled(collections, collectionUrl)),
             ...group(
               "products",
               strings.products,
@@ -365,6 +372,8 @@ export const attachAutocomplete = (
                 ),
               ),
             ),
+            ...group("pages", strings.pages, titled(pages, pageUrl)),
+            ...group("articles", strings.articles, titled(articles, articleUrl)),
             option(
               searchUrl(input, rootUrl),
               "ts-autocomplete__option ts-autocomplete__all",
@@ -484,7 +493,7 @@ export const attachAutocomplete = (
 
   const onKeyup = (event: KeyboardEvent): boolean => {
     if (event.key !== "Escape") {
-      return false;
+      return true;
     }
     const handled = closing;
     closing = false;

@@ -38,7 +38,14 @@ const trialThemes = (value: string | undefined): Result<Array<TestTheme>, Decode
 // a vintage theme has no json templates, so it gets the autocomplete only
 const VINTAGE = new Set(["Debut"]);
 
-const skip = (reason: string): Setup => ({ skip: reason, themes: [], nodes: [], localNodes: [], products: null });
+const skip = (reason: string): Setup => ({
+  skip: reason,
+  themes: [],
+  nodes: [],
+  localNodes: [],
+  products: null,
+  content: false,
+});
 
 const prepare = async (baseURL: string, storageState: string): Promise<Setup> => {
   const env = process.env;
@@ -111,12 +118,14 @@ const prepare = async (baseURL: string, storageState: string): Promise<Setup> =>
 
   const { nodes, nearest_node } = config.value.storefront ?? config.value.typesense;
   const searched = nearest_node === undefined ? nodes : [nearest_node, ...nodes];
+  const indexing = config.value.settings?.indexing;
   return {
     skip: null,
     themes: [...copies, ...trials.value],
     nodes: searched.map((node) => `${node.host}:${node.port}`),
     localNodes: searched.filter((node) => node.protocol === "http").map((node) => `${node.host}:${node.port}`),
     products,
+    content: indexing !== undefined && indexing.articles && indexing.pages,
   };
 };
 

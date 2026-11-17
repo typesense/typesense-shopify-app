@@ -7,7 +7,8 @@ export interface StorefrontNode {
   readonly path?: string;
 }
 
-// the app-data metafield storefront.config. a release adds keys and never renames one
+// the app-data metafield storefront.config. a release adds keys and never renames one. a key added after v0.1 is
+// optional, as a config an older server wrote lacks it
 export interface StorefrontConfig {
   readonly version: typeof STOREFRONT_CONFIG_VERSION;
   readonly connection: {
@@ -17,8 +18,18 @@ export interface StorefrontConfig {
     readonly search_api_key: string;
   };
   // alias names
-  readonly collections: { readonly products: string; readonly collections: string };
-  readonly index: { readonly products: true; readonly collections: boolean };
+  readonly collections: {
+    readonly products: string;
+    readonly collections: string;
+    readonly pages?: string;
+    readonly articles?: string;
+  };
+  readonly index: {
+    readonly products: true;
+    readonly collections: boolean;
+    readonly pages?: boolean;
+    readonly articles?: boolean;
+  };
   // one hit per product through group_by product_id
   readonly show_products: boolean;
   // typesense ignores a preset that does not exist
@@ -27,7 +38,12 @@ export interface StorefrontConfig {
   readonly query: { readonly query_by: ReadonlyArray<string>; readonly query_by_weights: ReadonlyArray<number> };
   readonly autocomplete: {
     readonly min_chars: number;
-    readonly hits_per_page: { readonly products: number; readonly collections: number };
+    readonly hits_per_page: {
+      readonly products: number;
+      readonly collections: number;
+      readonly pages?: number;
+      readonly articles?: number;
+    };
   };
   readonly instant_search: {
     readonly hits_per_page: { readonly products: number };
@@ -151,4 +167,20 @@ export type StorefrontCollection = {
   readonly id: string;
   readonly handle: string;
   readonly title: string;
+};
+
+// the autocomplete's rows of pages and of blog posts. shopify's search page shows at most two of them
+export const CONTENT_HITS_PER_PAGE = 2;
+
+export type StorefrontPage = {
+  readonly id: string;
+  readonly handle: string;
+  readonly title: string;
+};
+
+export type StorefrontArticle = {
+  readonly id: string;
+  readonly handle: string;
+  readonly title: string;
+  readonly blog: { readonly handle: string };
 };

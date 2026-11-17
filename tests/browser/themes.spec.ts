@@ -1,9 +1,12 @@
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { z } from "zod";
 import {
+  articles,
+  BLOG,
   IN_STOCK_HANDLE,
   LINKED_PRODUCT_HANDLE,
   MARKET,
+  pages,
   PARTIAL_PRODUCT_HANDLE,
   rankedCollections,
   rankedProductHandles,
@@ -17,6 +20,8 @@ import { MARKER } from "../../scripts/dev-store/helper";
 import { isSearch, previewUrl, reachLocalTypesense, readSetup } from "./support/storefront";
 
 const setup = readSetup();
+
+const dawn = setup.themes.find((theme) => theme.name === "Dawn");
 
 // the embed's default input_selector
 const SEARCH_INPUT = 'form[action$="/search"] input[name="q"]';
@@ -48,24 +53,80 @@ test.beforeEach(async ({ page, browserName }) => {
   }
 });
 
+// the header's search input, opened as a shopper opens it
+const openHeaderSearch = async (page: Page, theme: (typeof setup.themes)[number]): Promise<Locator> => {
+  const toggle = SEARCH_TOGGLES[theme.name];
+  if (toggle === undefined) {
+    throw new Error(`no search toggle known for ${theme.name}, add it to SEARCH_TOGGLES`);
+  }
+  await page.goto(previewUrl("/", theme));
+  await page.locator(toggle).filter({ visible: true }).first().click();
+  return page.locator(SEARCH_INPUT).filter({ visible: true }).first();
+};
+
+// shopify's predictive search, which a theme's own suggestions ask as html for a section or as json as debut does
+const isThemeSuggest = (url: string): boolean => /\/search\/suggest(\.json)?$/.test(new URL(url).pathname);
+
+// debut searches when a key is released, and opens its own suggestion when enter is
 for (const theme of setup.themes) {
-  test(`${theme.name}: the header search suggests products from typesense`, async ({ page }) => {
-    const toggle = SEARCH_TOGGLES[theme.name];
-    if (toggle === undefined) {
-      throw new Error(`no search toggle known for ${theme.name}, add it to SEARCH_TOGGLES`);
-    }
-    await page.goto(previewUrl("/", theme));
-    await page.locator(toggle).filter({ visible: true }).first().click();
-    const input = page.locator(SEARCH_INPUT).filter({ visible: true }).first();
+  test(`${theme.name}: the header search suggests products from typesense, and its keys open them without the theme's own suggestions`, async ({
+    page,
+  }) => {
+    const theirs: Array<string> = [];
+    page.on("request", (request) => {
+      if (isThemeSuggest(request.url())) {
+        theirs.push(request.url());
+      }
+    });
+    const input = await openHeaderSearch(page, theme);
     const searches = page.waitForRequest((request) => isSearch(request.url(), setup.nodes), { timeout: 15_000 });
-    await input.fill("jacket");
+    await input.pressSequentially("jacket", { delay: 50 });
     await searches;
     const listbox = page.locator(`[id="${await input.getAttribute("aria-controls")}"]`);
     const products = listbox.getByRole("group", { name: "Products" });
     await expect(products.getByRole("option", { name: /jacket/i }).first()).toBeVisible();
     await expect(input).toHaveAttribute("aria-expanded", "true");
+    // a theme that searches has shown its own list by now, and the keys below reach it open
+    await page.waitForTimeout(1_000);
+
+    await input.press("ArrowDown");
+    await input.press("ArrowDown");
+    const active = listbox.locator('[role="option"][aria-selected="true"]');
+    await expect(input).toHaveAttribute("aria-activedescendant", (await active.getAttribute("id")) ?? "");
+    const opened = new URL((await active.getAttribute("href")) ?? "", page.url());
+    await Promise.all([page.waitForURL((url) => url.pathname === opened.pathname), input.press("Enter")]);
+    await page.waitForLoadState("load");
+    expect(new URL(page.url()).pathname).toBe(opened.pathname);
+    expect(theirs, "requests of the theme's own suggestions").toEqual([]);
   });
 }
+
+// store:populate writes a page and a blog post with care in their titles
+test("Dawn: the header search suggests pages and blog posts by their titles", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  test.skip(!setup.content, "the config file does not turn pages and blog posts on");
+  if (dawn === undefined) {
+    return;
+  }
+  const carePage = pages().find((planned) => planned.title === "Care instructions");
+  const carePost = articles().find((planned) => planned.title === "Sneaker care");
+  if (carePage === undefined || carePost === undefined) {
+    throw new Error("store:populate no longer writes the care page and post");
+  }
+  const input = await openHeaderSearch(page, dawn);
+  await input.pressSequentially("care", { delay: 50 });
+  const listbox = page.locator(`[id="${await input.getAttribute("aria-controls")}"]`);
+  const pageGroup = listbox.getByRole("group", { name: "Pages" });
+  const postGroup = listbox.getByRole("group", { name: "Blog posts" });
+  await expect(pageGroup.getByRole("option", { name: carePage.title })).toHaveAttribute(
+    "href",
+    `/pages/${carePage.handle}`,
+  );
+  const post = postGroup.getByRole("option", { name: carePost.title });
+  await expect(post).toHaveAttribute("href", `/blogs/${BLOG.handle}/${carePost.handle}`);
+  await post.click();
+  await expect(page.getByRole("heading", { level: 1, name: carePost.title })).toBeVisible();
+});
 
 for (const theme of setup.themes.filter((candidate) => candidate.results)) {
   test(`${theme.name}: the search page shows results from typesense in place of the theme's`, async ({ page }) => {
@@ -111,7 +172,6 @@ const typesenseHandles = async (filterBy: string): Promise<Array<string>> => {
 
 // search & discovery filters a category metafield variant by variant. a variant with a linked option has its own
 // value's colour, and a product with no linked option gives every variant the whole list
-const dawn = setup.themes.find((theme) => theme.name === "Dawn");
 test("Dawn: a category color filter finds the products shopify's own filter shows, variant by variant", async ({
   page,
 }) => {
