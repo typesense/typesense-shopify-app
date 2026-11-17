@@ -2,6 +2,7 @@ import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify
 import { backgroundOf, el, parentOf } from "./dom";
 import { highlightParts, sizedImage, withTerms } from "./format";
 import type { Page } from "./page";
+import type { PriceSource } from "./prices";
 import { productImage, productPrice, productUrl } from "./product";
 import type { Hit, Results, SearchOutcome } from "./search";
 
@@ -15,11 +16,14 @@ const HIDDEN_MS = 1000;
 
 export type Search = (q: string, signal: AbortSignal) => Promise<SearchOutcome>;
 
+type PricedProduct = readonly [StorefrontProduct, HTMLElement];
+
 export interface AutocompleteContext {
   readonly page: Page;
   // the money format as text
   readonly moneyFormat: string;
   readonly search: Search;
+  readonly prices: PriceSource;
 }
 
 const highlightedTitle = (title: string): HTMLElement =>
@@ -108,7 +112,7 @@ let instances = 0;
 
 export const attachAutocomplete = (
   input: HTMLInputElement,
-  { page, moneyFormat, search }: AutocompleteContext,
+  { page, moneyFormat, search, prices }: AutocompleteContext,
 ): void => {
   const host = input.parentElement;
   if (host === null) {
@@ -260,8 +264,16 @@ export const attachAutocomplete = (
   const collectionUrl = (collection: StorefrontCollection): string =>
     `${rootUrl}collections/${encodeURIComponent(collection.handle)}`;
 
-  const productOption = ({ document: product, title }: Hit<StorefrontProduct>): ReadonlyArray<Node> => {
+  const priceOf = (product: StorefrontProduct): string =>
+    productPrice(prices.of(product), config.show_products, moneyFormat);
+
+  const productOption = (
+    { document: product, title }: Hit<StorefrontProduct>,
+    priced: Array<PricedProduct>,
+  ): ReadonlyArray<Node> => {
     const image = productImage(product, config.show_products);
+    const price = el("bdi", {}, priceOf(product));
+    priced.push([product, price]);
     return [
       image === undefined
         ? el("span", { class: "ts-autocomplete__image" })
@@ -278,11 +290,7 @@ export const attachAutocomplete = (
         highlightedTitle(title),
         el("span", { class: "ts-autocomplete__vendor", dir: "auto" }, product.vendor),
       ),
-      el(
-        "span",
-        { class: "ts-autocomplete__price" },
-        el("bdi", {}, productPrice(product, config.show_products, moneyFormat)),
-      ),
+      el("span", { class: "ts-autocomplete__price" }, price),
     ];
   };
 
@@ -302,8 +310,10 @@ export const attachAutocomplete = (
           ),
         ];
 
-  const render = (q: string, { products, collections }: Results): void => {
+  // gives each product's price element, which fills in once the price is known
+  const render = (q: string, { products, collections }: Results): ReadonlyArray<PricedProduct> => {
     const created: Array<HTMLAnchorElement> = [];
+    const priced: Array<PricedProduct> = [];
     const option = (href: string, className: string, ...children: ReadonlyArray<Node | string>): HTMLAnchorElement => {
       const node = el(
         "a",
@@ -351,7 +361,7 @@ export const attachAutocomplete = (
                 option(
                   productUrl(hit.document, rootUrl, config.show_products),
                   "ts-autocomplete__option",
-                  ...productOption(hit),
+                  ...productOption(hit, priced),
                 ),
               ),
             ),
@@ -371,6 +381,7 @@ export const attachAutocomplete = (
     listbox.hidden = false;
     place();
     input.setAttribute("aria-expanded", "true");
+    return priced;
   };
 
   const run = (q: string): void => {
@@ -387,7 +398,20 @@ export const attachAutocomplete = (
         return;
       }
       if (outcome.ok) {
-        render(q, outcome.results);
+        const priced = render(q, outcome.results);
+        const listed = outcome.results.products.map((hit) => hit.document);
+        // typing on leaves the request running, and the next list takes the prices it brings
+        void prices.load(listed).then((loaded) => {
+          if (!loaded.ok) {
+            console.error(loaded.error);
+          } else if (!loaded.learnt) {
+            return;
+          }
+          // a failed request leaves its own prices blank, and those a shared request brought still show
+          for (const [product, price] of priced) {
+            price.textContent = priceOf(product);
+          }
+        });
         return;
       }
       close();

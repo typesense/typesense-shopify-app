@@ -7,7 +7,12 @@ export const PAGE_ELEMENT_ID = "typesense-shopify";
 export interface Page {
   readonly config: StorefrontConfig;
   readonly input_selector: string;
+  // shopify gives it in the shopper's currency
   readonly money_format: string;
+  // the shopper's country, the currency they pay in and the store's own
+  readonly country: string;
+  readonly currency: string;
+  readonly base_currency: string;
   readonly root_url: string;
   readonly sold_out: SoldOut;
   readonly strings: {

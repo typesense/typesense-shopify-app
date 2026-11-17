@@ -2,8 +2,9 @@ import type { StorefrontCollection, StorefrontProduct } from "@typesense-shopify
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachAutocomplete, DEBOUNCE_MS, type Search } from "../../packages/storefront/src/autocomplete";
 import type { Page } from "../../packages/storefront/src/page";
+import { priceSource } from "../../packages/storefront/src/prices";
 import { SearchFailed, type Results, type SearchOutcome } from "../../packages/storefront/src/search";
-import { testConfig, testPage } from "./support";
+import { germany, heldPrices, priceNode, testConfig, testPage } from "./support";
 
 // jsdom has no popovers. an open one is marked for the tests to see
 const OPEN = "data-test-popover-open";
@@ -116,7 +117,12 @@ const mount = ({
     throw new Error("no input");
   }
   const scripted = scriptedSearch();
-  attachAutocomplete(input, { page, moneyFormat: "${{amount}}", search: scripted.search });
+  attachAutocomplete(input, {
+    page,
+    moneyFormat: page.money_format,
+    search: scripted.search,
+    prices: priceSource(page),
+  });
   const listbox = document.getElementById(input.getAttribute("aria-controls") ?? "");
   if (listbox === null) {
     throw new Error("no listbox");
@@ -155,6 +161,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
@@ -310,6 +317,61 @@ describe("results", () => {
       "$0.00",
       undefined,
     ]);
+  });
+
+  // the index holds the store's prices, in its own currency
+  it("leaves a price blank until the storefront api gives the shopper's, in another currency", async () => {
+    const asked = heldPrices();
+    const { open, options } = mount({ page: germany() });
+    await open(
+      "jack",
+      ok(
+        results({
+          collections: [],
+          products: [
+            { document: product({ variants_min_price: 66, variants_max_price: 176 }), title: "Alpine Jacket" },
+          ],
+        }),
+      ),
+    );
+    const price = () => options()[0]?.querySelector(".ts-autocomplete__price > bdi")?.textContent;
+    expect(price()).toBe("");
+    expect(asked.map((request) => request.variables)).toEqual([
+      { ids: ["gid://shopify/ProductVariant/11"], country: "DE" },
+    ]);
+    asked[0]?.answer({ data: { nodes: [priceNode("19.5", "19.5", "162.95")] } });
+    await vi.waitFor(() => expect(price()).toBe("€19,50 – €162,95"));
+  });
+
+  // the second list waits for the first list's request and asks for the rest itself
+  it("shows a price the earlier list's request brings when the later list's own request fails", async () => {
+    const asked = heldPrices();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { open, options } = mount({ page: germany() });
+    const jacket = { document: product(), title: "Alpine Jacket" };
+    const hat = { document: product({ id: "12", handle: "felt-hat", title: "Felt Hat" }), title: "Felt Hat" };
+    await open("jack", ok(results({ collections: [], products: [jacket] })));
+    await open("jacke", ok(results({ collections: [], products: [jacket, hat] })));
+    expect(asked.map((request) => request.variables)).toEqual([
+      { ids: ["gid://shopify/ProductVariant/11"], country: "DE" },
+      { ids: ["gid://shopify/ProductVariant/12"], country: "DE" },
+    ]);
+    asked[1]?.answer({ errors: [{ message: "Throttled" }] });
+    asked[0]?.answer({ data: { nodes: [priceNode("89.5")] } });
+    await vi.waitFor(() =>
+      expect(options()[0]?.querySelector(".ts-autocomplete__price > bdi")?.textContent).toBe("€89,50"),
+    );
+    expect(options()[1]?.querySelector(".ts-autocomplete__price > bdi")?.textContent).toBe("");
+  });
+
+  it("leaves a price blank when the storefront api fails, in another currency", async () => {
+    const asked = heldPrices();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { open, options } = mount({ page: germany() });
+    await open();
+    asked[0]?.answer({ errors: [{ message: "Online Store channel is locked." }] }, 400);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalled());
+    expect(options()[1]?.querySelector(".ts-autocomplete__price > bdi")?.textContent).toBe("");
   });
 
   it("links and prices a variant when products are not grouped", async () => {

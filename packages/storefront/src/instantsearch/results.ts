@@ -27,6 +27,7 @@ import {
 import { backgroundOf, el } from "../dom";
 import { formatMoney, sizedImage, textOf, withTerms } from "../format";
 import type { Page } from "../page";
+import type { PriceSource } from "../prices";
 import { productImage, productPrice, productUrl } from "../product";
 import { collectionFilter, collectionSort } from "./collection";
 import {
@@ -255,6 +256,7 @@ const dropUnheld = async (
 export interface ResultsContext {
   readonly root: HTMLElement;
   readonly page: Page;
+  readonly prices: PriceSource;
   readonly results: ResultsPage;
   readonly searchClient: InstantSearchOptions["searchClient"];
   readonly optionNames: (limit: number, filterBy: string | null) => Promise<ReadonlyArray<string>>;
@@ -273,6 +275,7 @@ export interface ResultsContext {
 export const startResults = async ({
   root,
   page,
+  prices,
   results,
   searchClient,
   optionNames,
@@ -330,12 +333,15 @@ export const startResults = async ({
   const indexedOptions = new Set(names.map((name) => `options.${optionKey(name)}`));
   // an answer at its limit may have left out an option the index has
   const allOptions = names.length < INDEXED_OPTIONS;
-  const filters = fromLiquid
-    ? liquidFilters(liquid, results.metafield_filters).filter(
-        (filter) =>
-          !allOptions || !filter.param.startsWith(OPTION_FILTER_PREFIX) || indexedOptions.has(filter.attribute),
-      )
-    : ownFilters(results, names);
+  // shopify shows no price filter in another currency, and the index's prices are in the store's
+  const filters = (
+    fromLiquid
+      ? liquidFilters(liquid, results.metafield_filters).filter(
+          (filter) =>
+            !allOptions || !filter.param.startsWith(OPTION_FILTER_PREFIX) || indexedOptions.has(filter.attribute),
+        )
+      : ownFilters(results, names)
+  ).filter((filter) => !prices.local || filter.attribute !== STANDARD_FILTERS["filter.v.price"]);
   if (!results.primary_locale && !(await dropUnheld(filters, heldValues, filterScope))) {
     fail();
     return null;
@@ -666,7 +672,9 @@ export const startResults = async ({
             }
             <span class="ts-results__title" dir="auto">${components.Highlight({ attribute: "title", hit })}</span>
             <span class="ts-results__vendor" dir="auto">${hit.vendor}</span>
-            <span class="ts-results__price"><bdi>${productPrice(hit, product, moneyFormat)}</bdi></span>
+            <span class="ts-results__price">
+              <bdi data-variant=${hit.id}>${productPrice(prices.of(hit), product, moneyFormat)}</bdi>
+            </span>
           </a>`;
         },
         empty: ({ query }, { html }) => {
@@ -688,7 +696,29 @@ export const startResults = async ({
   let failed = false;
   // a render without new results, as show more's, leaves the page where it is
   let lastResults: unknown = null;
+  const pricing = new AbortController();
   search.on("render", () => {
+    const hitsShown = search.mainIndex.getResults()?.hits ?? [];
+    void prices.load(hitsShown, pricing.signal).then((loaded) => {
+      if (!loaded.ok) {
+        if (!pricing.signal.aborted) {
+          console.error(loaded.error);
+        }
+        return;
+      }
+      if (!loaded.learnt) {
+        return;
+      }
+      // a render would replace every card, and the one a keyboard has reached would lose its focus
+      const byId = new Map(hitsShown.map((hit) => [hit.id, hit]));
+      for (const price of hitsBox.querySelectorAll<HTMLElement>(".ts-results__price > bdi[data-variant]")) {
+        const hit = byId.get(price.dataset["variant"]);
+        if (hit !== undefined) {
+          price.textContent = productPrice(prices.of(hit), standsForProduct(), moneyFormat);
+        }
+      }
+    });
+
     const shownBefore = shown;
     shown ||= search.status === "idle";
     if (shown && !shownBefore && !results.design_mode) {
@@ -720,6 +750,7 @@ export const startResults = async ({
     }
   });
   const dispose = () => {
+    pricing.abort();
     search.dispose();
     sticky.dispose();
     wide.removeEventListener("change", place);

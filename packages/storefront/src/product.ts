@@ -1,5 +1,6 @@
 import type { StorefrontProduct } from "@typesense-shopify/storefront-config";
 import { formatMoney } from "./format";
+import type { Prices } from "./prices";
 
 // a grouped hit stands for its product, otherwise for its variant
 export const productUrl = (product: StorefrontProduct, rootUrl: string, grouped: boolean): string =>
@@ -8,7 +9,10 @@ export const productUrl = (product: StorefrontProduct, rootUrl: string, grouped:
 export const productImage = (product: StorefrontProduct, grouped: boolean): string | undefined =>
   grouped ? (product.product_image ?? product.image) : (product.image ?? product.product_image);
 
-export const productPrice = (product: StorefrontProduct, grouped: boolean, moneyFormat: string): string =>
-  grouped && product.variants_min_price !== product.variants_max_price
-    ? `${formatMoney(product.variants_min_price, moneyFormat)} – ${formatMoney(product.variants_max_price, moneyFormat)}`
-    : formatMoney(product.price, moneyFormat);
+// empty where the price is not known
+export const productPrice = (prices: Prices | null | undefined, grouped: boolean, moneyFormat: string): string =>
+  prices === null || prices === undefined
+    ? ""
+    : grouped && prices.min !== prices.max
+      ? `${formatMoney(prices.min, moneyFormat)} – ${formatMoney(prices.max, moneyFormat)}`
+      : formatMoney(prices.price, moneyFormat);

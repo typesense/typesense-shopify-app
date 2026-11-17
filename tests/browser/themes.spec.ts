@@ -3,8 +3,10 @@ import { z } from "zod";
 import {
   IN_STOCK_HANDLE,
   LINKED_PRODUCT_HANDLE,
+  MARKET,
   PARTIAL_PRODUCT_HANDLE,
   rankedCollections,
+  rankedProductHandles,
   SOLD_OUT_HANDLE,
   SOLD_OUT_QUERY,
   SORTS_COLLECTION,
@@ -448,6 +450,118 @@ test("Dawn: the search page and the header search list a sold-out product after 
     .getByRole("option");
   await expect(suggested).toHaveCount(2);
   expect(await handlesOf(suggested)).toEqual([IN_STOCK_HANDLE, SOLD_OUT_HANDLE]);
+});
+
+const Money = z.object({ amount: z.string() });
+const StorefrontProducts = z.object({
+  data: z.record(
+    z.string(),
+    z
+      .object({ title: z.string(), priceRange: z.object({ minVariantPrice: Money, maxVariantPrice: Money }) })
+      .nullable(),
+  ),
+});
+
+// what the storefront api gives each product in the country, asked as the shopper's browser asks it
+const storefrontPrices = async (page: Page, country: string, handles: ReadonlyArray<string>) => {
+  const body = await page.evaluate(
+    async ({ market, asked }) => {
+      const fields = asked.map(
+        (handle, index) =>
+          `p${index}: product(handle: ${JSON.stringify(handle)}) { title priceRange { minVariantPrice { amount } maxVariantPrice { amount } } }`,
+      );
+      const response = await fetch("/api/2026-07/graphql.json", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          query: `query ($country: CountryCode!) @inContext(country: $country) { ${fields.join(" ")} }`,
+          variables: { country: market },
+        }),
+      });
+      return response.json();
+    },
+    { market: country, asked: [...handles] },
+  );
+  const { data } = StorefrontProducts.parse(body);
+  return new Map(
+    handles.map((handle, index) => {
+      const product = data[`p${index}`];
+      const range = product?.priceRange;
+      return [
+        handle,
+        {
+          title: product?.title ?? "",
+          prices:
+            range === undefined
+              ? []
+              : [...new Set([Number(range.minVariantPrice.amount), Number(range.maxVariantPrice.amount)])],
+        },
+      ];
+    }),
+  );
+};
+
+// a price in the dev store's euro format, "€1.234,50 – €2.000,00" as [1234.5, 2000]
+const euros = (text: string): ReadonlyArray<number> =>
+  text === "" ? [] : text.split("–").map((end) => Number(end.replace(/[^\d,]/g, "").replace(",", ".")));
+
+// shopify keeps the country a session picks for every page the session loads after, and the other tests share one
+test.describe("another market", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("Dawn: in a market with its own currency the search page and the header search show the storefront api's prices, with no price filter", async ({
+    page,
+  }) => {
+    test.skip(dawn === undefined, "Dawn is missing");
+    if (dawn === undefined) {
+      return;
+    }
+    await page.request.post("/password", {
+      form: { form_type: "storefront_password", utf8: "✓", password: process.env.SHOPIFY_STOREFRONT_PASSWORD ?? "" },
+    });
+    await page.goto(previewUrl("/", dawn));
+    // what the theme's country selector posts
+    await page.request.post("/localization", {
+      form: { form_type: "localization", _method: "put", country_code: MARKET.country, return_to: "/" },
+    });
+    // the first ranked product's first variant has a fixed price ending in .50, which no rounded conversion gives
+    const fixed = rankedProductHandles()[0] ?? "";
+    const title = (await storefrontPrices(page, MARKET.country, [fixed])).get(fixed)?.title ?? "";
+
+    await page.goto(previewUrl(`/search?q=${encodeURIComponent(title)}`, dawn));
+    const fixedPrice = page.locator(`#typesense-shopify-results a[href$="/products/${fixed}"] .ts-results__price`);
+    await expect(fixedPrice).toHaveText(/€/);
+    const cards = await ourCards(page).evaluateAll((links) =>
+      links.map((link) => [
+        new URL(link.getAttribute("href") ?? "", location.href).pathname.split("/products/")[1] ?? "",
+        link.querySelector(".ts-results__price")?.textContent?.trim() ?? "",
+      ]),
+    );
+    const api = await storefrontPrices(
+      page,
+      MARKET.country,
+      cards.map(([handle]) => handle ?? ""),
+    );
+    expect(cards.map(([handle, price]) => [handle, euros(price ?? "")])).toEqual(
+      cards.map(([handle]) => [handle, api.get(handle ?? "")?.prices]),
+    );
+    expect((euros((await fixedPrice.textContent()) ?? "")[0] ?? 0) % 1).toBeCloseTo(0.5);
+    expect(await page.locator("#typesense-shopify-results .ais-Panel-header").allTextContents()).not.toContain("Price");
+
+    await page.goto(previewUrl("/", dawn));
+    await page
+      .locator(SEARCH_TOGGLES["Dawn"] ?? "")
+      .filter({ visible: true })
+      .first()
+      .click();
+    const input = page.locator(SEARCH_INPUT).filter({ visible: true }).first();
+    await input.fill(title);
+    const suggested = page
+      .locator(`[id="${await input.getAttribute("aria-controls")}"]`)
+      .locator(`a[href$="/products/${fixed}"] .ts-autocomplete__price`);
+    await expect(suggested).toHaveText(/€/);
+    expect(euros((await suggested.textContent()) ?? "")).toEqual(api.get(fixed)?.prices);
+  });
 });
 
 // shopify leaves a true or false filter out of the store's list and keeps it in the query's, checked on 2026-11-13

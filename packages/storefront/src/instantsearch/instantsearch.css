@@ -525,6 +525,11 @@
   font-size: 0.85em;
 }
 
+/* a price in another currency arrives after its card and takes the line kept for it */
+.ts-results__price {
+  min-height: 1lh;
+}
+
 .ts-results__empty {
   padding: 3em 0;
   text-align: center;

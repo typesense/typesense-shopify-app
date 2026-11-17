@@ -17,6 +17,9 @@
       "config": {{ config | json }},
       "input_selector": {{ block.settings.input_selector | json }},
       "money_format": {{ shop.money_format | json }},
+      "country": {{ localization.country.iso_code | json }},
+      "currency": {{ cart.currency.iso_code | json }},
+      "base_currency": {{ shop.currency | json }},
       "root_url": {{ routes.root_url | json }},
       "sold_out": {{ block.settings.sold_out | json }},
       "strings": {

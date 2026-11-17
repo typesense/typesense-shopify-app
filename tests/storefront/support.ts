@@ -1,4 +1,5 @@
 import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
+import { vi } from "vitest";
 import type { CollectionPage, ResultsPage, PluralForms } from "../../packages/storefront/src/instantsearch/page";
 import type { Page } from "../../packages/storefront/src/page";
 
@@ -25,6 +26,9 @@ export const testPage = (overrides: Partial<Page> = {}): Page => ({
   config: testConfig(),
   input_selector: 'form[action$="/search"] input[name="q"]',
   money_format: "${{amount}}",
+  country: "US",
+  currency: "USD",
+  base_currency: "USD",
   root_url: "/",
   sold_out: "last",
   strings: {
@@ -106,3 +110,40 @@ export const testCollection = (overrides: Partial<CollectionPage> = {}): Collect
   ],
   ...overrides,
 });
+
+// a variant as the storefront api answers it, its amounts as decimal strings
+export const priceNode = (price: string, min = price, max = price) => ({
+  price: { amount: price },
+  product: { priceRange: { minVariantPrice: { amount: min }, maxVariantPrice: { amount: max } } },
+});
+
+// a market in its own currency, as the dev store's germany sets fixed prices and rounds converted ones
+export const germany = (overrides: Partial<Page> = {}): Page =>
+  testPage({
+    money_format: "€{{amount_with_comma_separator}}",
+    country: "DE",
+    currency: "EUR",
+    base_currency: "USD",
+    ...overrides,
+  });
+
+interface HeldPrices {
+  readonly variables: unknown;
+  readonly answer: (body: unknown, status?: number) => void;
+}
+
+// each storefront api request waits for the test to answer it
+export const heldPrices = (): ReadonlyArray<HeldPrices> => {
+  const held: Array<HeldPrices> = [];
+  vi.stubGlobal(
+    "fetch",
+    (_: string, init: RequestInit & { readonly body: string }) =>
+      new Promise<Response>((resolve) => {
+        held.push({
+          variables: JSON.parse(init.body).variables,
+          answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status })),
+        });
+      }),
+  );
+  return held;
+};

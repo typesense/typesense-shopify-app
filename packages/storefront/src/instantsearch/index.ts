@@ -1,5 +1,6 @@
 import "./instantsearch.css";
 import { readPage } from "../page";
+import { priceSource } from "../prices";
 import { createAdapter, heldValues, optionNames } from "./adapter";
 import { parentFields } from "./filters";
 import { ROOT_ELEMENT_ID, readResultsPage, removeThemeResults, showThemeResults } from "./page";
@@ -17,6 +18,7 @@ if (root === null || page === null || results === null) {
   void startResults({
     root,
     page,
+    prices: priceSource(page),
     results,
     searchClient: adapter.searchClient,
     optionNames: (limit, filterBy) => optionNames(adapter.typesenseClient, page.config, limit, filterBy),

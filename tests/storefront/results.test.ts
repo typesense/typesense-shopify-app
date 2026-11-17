@@ -5,7 +5,8 @@ import { parentFields } from "../../packages/storefront/src/instantsearch/filter
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
 import type { LiquidFilter, LiquidFilterValue, PluralForms } from "../../packages/storefront/src/instantsearch/page";
 import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
-import { testCollection, testConfig, testPage, testResultsPage } from "./support";
+import { priceSource } from "../../packages/storefront/src/prices";
+import { germany, heldPrices, priceNode, testCollection, testConfig, testPage, testResultsPage } from "./support";
 
 interface Request {
   readonly indexName: string;
@@ -135,9 +136,11 @@ const start = async (
   document.body.append(section);
   const fail = vi.fn<() => void>();
   const replaced = vi.fn<() => void>();
+  const page = context.page ?? testPage();
   started = await startResults({
     root,
-    page: testPage(),
+    page,
+    prices: priceSource(page),
     results: testResultsPage({ filter_source: "app" }),
     searchClient: scriptedClient([ok]).client,
     optionNames: () => Promise.resolve(["Color", "Size"]),
@@ -424,6 +427,53 @@ describe("results page", () => {
     window.history.replaceState({}, "", "/search?q=jack&filter.v.price.lte=110");
     await start();
     expect(await shown(".ts-results__price")).toEqual(["$99.50"]);
+  });
+
+  // the index holds the store's prices, in its own currency
+  it("leaves a price blank until the storefront api gives the shopper's, in another currency", async () => {
+    const asked = heldPrices();
+    await start({ page: germany() });
+    expect(await shown(".ts-results__price > bdi")).toEqual([""]);
+    expect(asked.map((request) => request.variables)).toEqual([
+      { ids: ["gid://shopify/ProductVariant/21"], country: "DE" },
+    ]);
+    asked[0]?.answer({ data: { nodes: [priceNode("89.5", "89.5", "107.95")] } });
+    await vi.waitFor(() =>
+      expect(document.querySelector(".ts-results__price > bdi")?.textContent).toBe("€89,50 – €107,95"),
+    );
+    expect(asked).toHaveLength(1);
+  });
+
+  // a render replaces every card, and the one a keyboard has reached would lose its focus
+  it("keeps the cards and the focus on one when the prices arrive", async () => {
+    const asked = heldPrices();
+    await start({ page: germany() });
+    await shown(".ts-results__price");
+    const card = document.querySelector<HTMLAnchorElement>(".ts-results__card");
+    card?.focus();
+    asked[0]?.answer({ data: { nodes: [priceNode("89.5", "89.5", "107.95")] } });
+    await vi.waitFor(() =>
+      expect(document.querySelector(".ts-results__price > bdi")?.textContent).toBe("€89,50 – €107,95"),
+    );
+    expect(document.querySelector(".ts-results__card")).toBe(card);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("leaves a price blank when the storefront api fails, in another currency", async () => {
+    const asked = heldPrices();
+    await start({ page: germany() });
+    await shown(".ts-results__price");
+    asked[0]?.answer({ errors: [{ message: "Online Store channel is locked." }] }, 400);
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+    expect(document.querySelector(".ts-results__price > bdi")?.textContent).toBe("");
+  });
+
+  // "the price filter doesn't display for currencies other than your shop's default currency", shopify's help on
+  // search & discovery
+  it("shows no price filter in another currency", async () => {
+    heldPrices();
+    await start({ page: germany() });
+    expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Color", "Size", "Availability", "Category"]);
   });
 
   it("lists the app's own filters, the published ones in order with an option's titled by its name", async () => {
