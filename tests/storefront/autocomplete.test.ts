@@ -269,6 +269,19 @@ describe("results", () => {
     expect(option?.querySelector(".ts-autocomplete__price")?.textContent).toBe("$120.00");
   });
 
+  // the index holds the store's default language, often english on a right to left storefront, where "3-pack socks"
+  // would read "pack socks-3"
+  it("runs titles and vendors in their own words' direction", async () => {
+    const { open, options } = mount();
+    await open();
+    expect(
+      options()
+        .slice(0, 2)
+        .map((option) => option.querySelector('.ts-autocomplete__title[dir="auto"]')?.textContent),
+    ).toEqual(["Jackets", "Alpine Jacket"]);
+    expect(options()[1]?.querySelector('.ts-autocomplete__vendor[dir="auto"]')?.textContent).toBe("Summit");
+  });
+
   it("shows the price range of a product whose variants differ, and a free product's price", async () => {
     const { open, options } = mount();
     await open(
@@ -287,6 +300,12 @@ describe("results", () => {
       ),
     );
     expect(options().map((option) => option.querySelector(".ts-autocomplete__price")?.textContent)).toEqual([
+      "$99.50 – $135.00",
+      "$0.00",
+      undefined,
+    ]);
+    // as horizon writes its prices, which keeps a range's low end first on a right to left page
+    expect(options().map((option) => option.querySelector(".ts-autocomplete__price > bdi")?.textContent)).toEqual([
       "$99.50 – $135.00",
       "$0.00",
       undefined,
@@ -337,6 +356,49 @@ describe("results", () => {
     expect(listbox.hidden).toBe(false);
     expect(listbox.textContent).toBe("No results for “zzz”");
     expect(options().map((option) => option.getAttribute("aria-disabled"))).toEqual(["true"]);
+  });
+
+  // the locale file's text may not be in the page's language, and the titles are the store's words
+  it("marks its own text with the text's language and leaves the store's words alone", async () => {
+    const { open, listbox } = mount({ page: testPage({ strings: { ...testPage().strings, language: "en-x-test" } }) });
+    await open();
+    const langOf = (selector: string) =>
+      [...listbox.querySelectorAll(selector)].map((node) => node.closest("[lang]")?.getAttribute("lang") ?? null);
+    expect(langOf(".ts-autocomplete__heading")).toEqual(["en-x-test", "en-x-test"]);
+    expect(langOf(".ts-autocomplete__all-text")).toEqual(["en-x-test"]);
+    expect(langOf(".ts-autocomplete__title")).toEqual([null, null]);
+    await open("zzz", ok(results({ products: [], collections: [] })));
+    expect(langOf(".ts-autocomplete__empty")).toEqual(["en-x-test"]);
+  });
+
+  // the shopper types in the page's language, not the locale file's
+  it("marks the shopper's terms with the page's language", async () => {
+    document.documentElement.lang = "ja";
+    try {
+      const { open, listbox } = mount({
+        page: testPage({ strings: { ...testPage().strings, language: "en-x-test" } }),
+      });
+      await open("東京");
+      expect(listbox.querySelector(".ts-autocomplete__all-text bdi")?.getAttribute("lang")).toBe("ja");
+      await open("zzz", ok(results({ products: [], collections: [] })));
+      expect(listbox.querySelector(".ts-autocomplete__empty bdi")?.getAttribute("lang")).toBe("ja");
+    } finally {
+      document.documentElement.removeAttribute("lang");
+    }
+  });
+
+  // on a right to left page the quotes around english terms would move to the sentence's other end
+  it("runs the sentences that hold the terms in their own words' direction", async () => {
+    const { open, listbox } = mount();
+    await open();
+    expect(listbox.querySelector('.ts-autocomplete__all-text[dir="auto"]')?.textContent).toBe(
+      "See all results for “jack”",
+    );
+    // the terms keep their own direction, and a sentence that starts with them takes its direction from its words
+    expect(listbox.querySelector(".ts-autocomplete__all-text > bdi")?.textContent).toBe("jack");
+    await open("zzz", ok(results({ products: [], collections: [] })));
+    expect(listbox.querySelector('.ts-autocomplete__empty[dir="auto"]')?.textContent).toBe("No results for “zzz”");
+    expect(listbox.querySelector(".ts-autocomplete__empty > bdi")?.textContent).toBe("zzz");
   });
 });
 

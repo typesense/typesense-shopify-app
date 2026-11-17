@@ -15,6 +15,7 @@ describe("results page filters", () => {
       {
         attribute: "vendor",
         title: "Brand",
+        ownTitle: true,
         type: "disjunctive",
         param: "filter.p.vendor",
         variant: false,
@@ -40,7 +41,15 @@ describe("results page filters", () => {
         codec: SAME,
         translatable: true,
       },
-      { attribute: "price", title: "price", type: "slider", param: "filter.v.price", variant: true, values: null },
+      {
+        attribute: "price",
+        title: "price",
+        ownTitle: false,
+        type: "slider",
+        param: "filter.v.price",
+        variant: true,
+        values: null,
+      },
     ]);
   });
 

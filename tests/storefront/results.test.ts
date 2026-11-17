@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdapter, heldValues } from "../../packages/storefront/src/instantsearch/adapter";
 import { parentFields } from "../../packages/storefront/src/instantsearch/filters";
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
-import type { LiquidFilter, LiquidFilterValue } from "../../packages/storefront/src/instantsearch/page";
+import type { LiquidFilter, LiquidFilterValue, PluralForms } from "../../packages/storefront/src/instantsearch/page";
 import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
 import { testCollection, testConfig, testPage, testResultsPage } from "./support";
 
@@ -66,6 +66,39 @@ const down: Reply = () => Promise.reject(new Error("Network Error"));
 const none: Reply = (requests) =>
   Promise.resolve(
     JSON.stringify({ results: requests.map((request) => ({ ...answer(request), hits: [], nbHits: 0 })) }),
+  );
+
+// products in stock and sold out alike
+const soldOutToo: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { ...answer(request).facets, inventory_available: { true: 1, false: 1 } },
+      })),
+    }),
+  );
+
+// a vendor with more products than a thousand
+const crowded: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { ...answer(request).facets, vendor: { Summit: 1234567 } },
+      })),
+    }),
+  );
+
+// featured products among the others, a true or false metafield
+const featuredToo: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({
+        ...answer(request),
+        facets: { ...answer(request).facets, "p.m.ts_populate.featured": { true: 1, false: 1 } },
+      })),
+    }),
   );
 
 // answers each search with the next reply as json, the way it arrives from the network
@@ -133,6 +166,13 @@ const type = (q: string) => {
 
 const notice = () => document.querySelector('.ts-results__error[role="alert"]')?.textContent;
 
+// each element's text and the language it is marked with, its own or the nearest around it
+const langsOf = (selector: string) =>
+  [...document.querySelectorAll(selector)].map((node) => [
+    node.textContent?.trim().replace(/\s+/g, " "),
+    node.closest("[lang]")?.getAttribute("lang") ?? null,
+  ]);
+
 // the screen width, and a call that changes it
 const screen = (matches: boolean) => {
   const listeners: Array<() => void> = [];
@@ -186,6 +226,162 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+const withHits =
+  (nbHits: number): Reply =>
+  (requests) =>
+    Promise.resolve(JSON.stringify({ results: requests.map((request) => ({ ...answer(request), nbHits })) }));
+
+const stats = () => document.querySelector(".ts-results__stats")?.textContent?.trim();
+
+describe("result counts", () => {
+  const polish: PluralForms = {
+    zero: "",
+    one: "[count] wynik",
+    two: "",
+    few: "[count] wyniki",
+    many: "[count] wyników",
+    other: "[count] wyniku",
+  };
+
+  it.each([
+    [1, "1 wynik"],
+    [3, "3 wyniki"],
+    [22, "22 wyniki"],
+    [5, "5 wyników"],
+    [12, "12 wyników"],
+  ])("counts %i results in polish as %s", async (nbHits, text) => {
+    const english = testResultsPage().strings;
+    await start({
+      results: testResultsPage({ strings: { ...english, language: "pl", count: polish } }),
+      searchClient: scriptedClient([withHits(nbHits)]).client,
+    });
+    await vi.waitFor(() => expect(stats()).toBe(text));
+  });
+
+  it.each([
+    [0, "zero 0"],
+    [1, "one 1"],
+    [2, "two 2"],
+    [7, "few 7"],
+    [11, "many 11"],
+    [100, "other 100"],
+  ])("counts %i results with arabic's six forms as %s", async (nbHits, text) => {
+    const english = testResultsPage().strings;
+    const arabic: PluralForms = {
+      zero: "zero [count]",
+      one: "one [count]",
+      two: "two [count]",
+      few: "few [count]",
+      many: "many [count]",
+      other: "other [count]",
+    };
+    await start({
+      results: testResultsPage({ strings: { ...english, language: "ar", count: arabic } }),
+      searchClient: scriptedClient([withHits(nbHits)]).client,
+    });
+    await vi.waitFor(() => expect(stats()).toBe(text));
+  });
+
+  it("fills in every [count] a form holds", async () => {
+    const english = testResultsPage().strings;
+    const count: PluralForms = { ...english.count, other: "[count] results ([count] found)" };
+    await start({
+      results: testResultsPage({ strings: { ...english, count } }),
+      searchClient: scriptedClient([withHits(3)]).client,
+    });
+    await vi.waitFor(() => expect(stats()).toBe("3 results (3 found)"));
+  });
+
+  // the filters' counts are the app's numbers too, written in the text's language
+  it("writes a filter value's count and the filters button's count as the text's language does", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&filter.v.price.lte=110");
+    const english = testResultsPage().strings;
+    await start({
+      searchClient: scriptedClient([crowded]).client,
+      results: testResultsPage({
+        filter_source: "app",
+        strings: { ...english, language: "bn", filters: "ফিল্টার", filters_count: "ফিল্টার ([count])" },
+      }),
+    });
+    await vi.waitFor(() => expect(document.querySelector(".ts-results__toggle")?.textContent).toBe("ফিল্টার (2)"));
+    expect(await shown(".ais-RefinementList-count")).toContain("12,34,567");
+  });
+
+  // a store language with no locale file gets the english text, which russian rules would count as "21 result" and
+  // french rules as "0 result"
+  it.each([
+    ["ru", 21, "21 results"],
+    ["fr", 0, "0 results"],
+  ])("counts english text by english rules on a page in %s", async (lang, nbHits, text) => {
+    document.documentElement.lang = lang;
+    try {
+      await start({ searchClient: scriptedClient([withHits(nbHits)]).client });
+      await vi.waitFor(() => expect(stats()).toBe(text));
+    } finally {
+      document.documentElement.removeAttribute("lang");
+    }
+  });
+
+  // shopify's own storefront prints its numbers with these digits, prices included
+  it("writes a count with the digits 0 to 9 in the grouping of the text's language", async () => {
+    const english = testResultsPage().strings;
+    const bengali: PluralForms = {
+      zero: "",
+      one: "[count]টি ফলাফল",
+      two: "",
+      few: "",
+      many: "",
+      other: "[count]টি ফলাফল",
+    };
+    await start({
+      results: testResultsPage({ strings: { ...english, language: "bn", count: bengali } }),
+      searchClient: scriptedClient([withHits(1234567)]).client,
+    });
+    await vi.waitFor(() => expect(stats()).toBe("12,34,567টি ফলাফল"));
+  });
+
+  // on a right to left page an english count would read "results 12", and a closing quote or full stop would move to
+  // the sentence's other end
+  it("runs each sentence with a number, the shopper's terms or closing punctuation in its own words' direction", async () => {
+    const { client } = scriptedClient([ok, none, down]);
+    await start({ searchClient: client });
+    await vi.waitFor(() =>
+      expect(document.querySelector('.ts-results__stats [dir="auto"]')?.textContent).toBe("1 result"),
+    );
+    type("zzz");
+    await vi.waitFor(() =>
+      expect(document.querySelector('.ts-results__empty[dir="auto"]')?.textContent).toBe("No results for “zzz”"),
+    );
+    expect(document.querySelector(".ts-results__empty > bdi")?.textContent).toBe("zzz");
+    type("zz");
+    await vi.waitFor(() =>
+      expect(document.querySelector('.ts-results__error[dir="auto"]')?.textContent).toBe(
+        "Search is not available right now.",
+      ),
+    );
+  });
+
+  it("names the results the filter drawer's button shows in the text's plural form and its own direction", async () => {
+    screen(false);
+    const english = testResultsPage().strings;
+    const czech: PluralForms = {
+      zero: "",
+      one: "Zobrazit [count] výsledek",
+      two: "",
+      few: "Zobrazit [count] výsledky",
+      many: "Zobrazit [count] výsledku",
+      other: "Zobrazit [count] výsledků",
+    };
+    await start({
+      results: testResultsPage({ strings: { ...english, language: "cs", show_results: czech } }),
+      searchClient: scriptedClient([withHits(3)]).client,
+    });
+    await vi.waitFor(() =>
+      expect(document.querySelector('.ts-results__show[dir="auto"]')?.textContent).toBe("Zobrazit 3 výsledky"),
+    );
+  });
+});
+
 describe("results page", () => {
   it("shows the products as cards with their links, highlighted titles and prices", async () => {
     await start();
@@ -193,6 +389,12 @@ describe("results page", () => {
     const card = document.querySelector<HTMLAnchorElement>(".ts-results__card");
     expect(card?.getAttribute("href")).toBe("/products/alpine-jacket");
     expect(card?.querySelector("mark")?.textContent).toBe("Jack");
+    // as horizon writes its prices, which keeps a range's low end first on a right to left page
+    expect(card?.querySelector(".ts-results__price > bdi")?.textContent).toBe("$99.50 – $120.00");
+    // the index holds the store's default language, often english on a right to left storefront
+    expect(card?.querySelector('.ts-results__title[dir="auto"]')?.textContent).toBe("Alpine Jacket");
+    expect(card?.querySelector('.ts-results__vendor[dir="auto"]')?.textContent).toBe("Summit");
+    expect(await shown('.ais-RefinementList-labelText[dir="auto"]')).toContain("Summit");
     expect(card?.querySelector("img")?.getAttribute("src")).toBe(
       "https://cdn.shopify.com/s/files/1/jacket.jpg?v=1&width=600",
     );
@@ -227,8 +429,21 @@ describe("results page", () => {
   it("lists the app's own filters, the published ones in order with an option's titled by its name", async () => {
     await start();
     expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Color", "Size", "Price", "Availability", "Category"]);
+    // the store's words, as "Size (EU)", run in their own direction
+    expect(await shown('.ais-Panel-header [dir="auto"]')).toEqual([
+      "Vendor",
+      "Color",
+      "Size",
+      "Price",
+      "Availability",
+      "Category",
+    ]);
     // the slider moves in whole units of the shop's currency
     expect(await shown(".ais-Panel-footer")).toEqual(["$99.00 – $120.00"]);
+    // each end keeps its own direction, as a currency written right to left would reorder the two
+    expect([...document.querySelectorAll('.ais-Panel-footer [dir="ltr"] > bdi')].map((end) => end.textContent)).toEqual(
+      ["$99.00", "$120.00"],
+    );
     // the handles cover the rail with the page's background under the theme's text color
     expect(
       document
@@ -455,6 +670,12 @@ describe("results page", () => {
     expect(drawer()?.open).toBe(false);
     expect(document.activeElement).toBe(document.querySelector(".ts-results__toggle"));
     click(".ts-results__toggle");
+    // the drawer's own words carry the locale file's language
+    expect(langsOf(".ts-results__drawer-title-text, .ts-results__close, .ts-results__show")).toEqual([
+      ["Filters", "en"],
+      ["×", "en"],
+      ["Show 1 result", "en"],
+    ]);
     click(".ts-results__close");
     expect(drawer()?.open).toBe(false);
   });
@@ -475,10 +696,26 @@ describe("results page", () => {
     expect(document.activeElement).not.toBe(document.querySelector(".ts-results__toggle"));
   });
 
+  // a translation writes the count its own way, as japanese in full-width parentheses
+  it("counts the refinements on the button in the text's own format", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&filter.v.price.lte=110");
+    const english = testResultsPage().strings;
+    await start({
+      results: testResultsPage({
+        filter_source: "app",
+        strings: { ...english, language: "ja", filters: "フィルター", filters_count: "フィルター（[count]）" },
+      }),
+    });
+    await vi.waitFor(() => expect(document.querySelector(".ts-results__toggle")?.textContent).toBe("フィルター（2）"));
+  });
+
   it("counts the refinements on the button that opens the filters", async () => {
     window.history.replaceState({}, "", "/search?q=jack&filter.p.vendor=Summit&filter.v.price.lte=110");
     await start();
-    await vi.waitFor(() => expect(document.querySelector(".ts-results__toggle")?.textContent).toBe("Filters (2)"));
+    // its own direction keeps the closing parenthesis at the end of english text on a right to left page
+    await vi.waitFor(() =>
+      expect(document.querySelector('.ts-results__toggle[dir="auto"]')?.textContent).toBe("Filters (2)"),
+    );
   });
 
   it("starts a new page from the top of the results, unless it opens elsewhere or is the page shown", async () => {
@@ -849,6 +1086,152 @@ describe("search & discovery filters", () => {
     await shown(".ts-results__card");
     expect(document.querySelector<HTMLElement>(".ts-results__aside")?.hidden).toBe(true);
     expect(document.querySelector<HTMLElement>(".ts-results__toggle")?.hidden).toBe(true);
+  });
+
+  // the locale file's text may not be in the page's language, as english on a turkish storefront with no tr.json, where
+  // the page's language would uppercase "Price" as "PRİCE" and a screen reader would read it as turkish
+  it("marks the app's own text with its language and leaves the store's and shopify's words in the page's", async () => {
+    const english = testResultsPage().strings;
+    await start({
+      searchClient: scriptedClient([featuredToo]).client,
+      results: testResultsPage({
+        filter_source: "app",
+        metafield_filters: { "filter.p.m.ts_populate.care": CARE, "filter.p.m.ts_populate.featured": FEATURED },
+        strings: { ...english, language: "en-x-test" },
+      }),
+    });
+    await shown(".ts-results__card");
+    // a metafield's name is the merchant's, and the app names a true or false value
+    expect(langsOf('.ais-Panel-header [dir="auto"]')).toEqual([
+      ["Vendor", "en-x-test"],
+      ["Color", null],
+      ["Size", null],
+      ["Price", "en-x-test"],
+      ["Availability", "en-x-test"],
+      ["Category", "en-x-test"],
+      ["Care", null],
+      ["Featured", null],
+    ]);
+    expect(
+      langsOf(".ais-RefinementList-labelText").filter(([text]) => ["Summit", "In stock", "Yes"].includes(text ?? "")),
+    ).toEqual([
+      ["Summit", null],
+      ["In stock", "en-x-test"],
+      ["Yes", "en-x-test"],
+    ]);
+    expect(
+      langsOf(".ais-ClearRefinements-button, .ts-results__toggle, .ts-results__sort > span, .ts-results__stats"),
+    ).toEqual([
+      ["Clear all", "en-x-test"],
+      ["Filters", "en-x-test"],
+      ["Sort by", "en-x-test"],
+      ["1 result", "en-x-test"],
+    ]);
+    // the search page's sorts are all the app's own
+    expect(document.querySelector(".ts-results__sort select")?.closest("[lang]")?.getAttribute("lang")).toBe(
+      "en-x-test",
+    );
+  });
+
+  it("marks the app's messages with its language", async () => {
+    const english = testResultsPage().strings;
+    const { client } = scriptedClient([ok, none, down]);
+    await start({ searchClient: client, results: testResultsPage({ strings: { ...english, language: "en-x-test" } }) });
+    await shown(".ts-results__card");
+    type("zzz");
+    await vi.waitFor(() =>
+      expect(document.querySelector(".ts-results__empty")?.getAttribute("lang")).toBe("en-x-test"),
+    );
+    type("zz");
+    await vi.waitFor(() => expect(notice()).toBe("Search is not available right now."));
+    expect(document.querySelector(".ts-results__error")?.getAttribute("lang")).toBe("en-x-test");
+  });
+
+  // the shopper types in the page's language, not the locale file's
+  it("marks the shopper's terms in a message with the page's language", async () => {
+    document.documentElement.lang = "ja";
+    try {
+      const english = testResultsPage().strings;
+      await start({
+        searchClient: scriptedClient([none]).client,
+        results: testResultsPage({ strings: { ...english, language: "en-x-test" } }),
+      });
+      await vi.waitFor(() => expect(document.querySelector(".ts-results__empty bdi")?.getAttribute("lang")).toBe("ja"));
+    } finally {
+      document.documentElement.removeAttribute("lang");
+    }
+  });
+
+  it.each([
+    ["the published facets", "app" as const],
+    ["search & discovery's", "search_discovery" as const],
+  ])("marks the show more button of %s with the app's language", async (_source, filterSource) => {
+    const vendors = Array.from({ length: 12 }, (_value, index) => `Vendor ${String(index + 1).padStart(2, "0")}`);
+    const twelveVendors: Reply = (requests) =>
+      Promise.resolve(
+        JSON.stringify({
+          results: requests.map((request) => ({
+            ...answer(request),
+            facets: { ...answer(request).facets, vendor: Object.fromEntries(vendors.map((vendor) => [vendor, 1])) },
+          })),
+        }),
+      );
+    await start({
+      searchClient: scriptedClient([twelveVendors]).client,
+      results: testResultsPage({
+        filter_source: filterSource,
+        filters: [liquidList("Vendor", "filter.p.vendor", vendors)],
+      }),
+    });
+    expect(await shown(".ais-RefinementList-showMore")).toContain("Show more");
+    // instantsearch's own button holds the template's span, and search & discovery's list draws its own button
+    const langs = [...document.querySelectorAll(".ais-RefinementList-showMore")].map(
+      (button) => (button.querySelector("span") ?? button).closest("[lang]")?.getAttribute("lang") ?? null,
+    );
+    expect(langs.filter((lang) => lang !== "en")).toEqual([]);
+  });
+
+  // a collection page's sorts carry shopify's names in the page's language
+  it("marks only the sort label on a collection page", async () => {
+    window.history.replaceState({}, "", "/collections/jackets");
+    const english = testResultsPage().strings;
+    await start({
+      results: testResultsPage({ collection: testCollection(), strings: { ...english, language: "en-x-test" } }),
+    });
+    await shown(".ts-results__card");
+    expect(langsOf(".ts-results__sort > span")).toEqual([["Sort by", "en-x-test"]]);
+    expect(document.querySelector(".ts-results__sort select")?.closest("[lang]")).toBeNull();
+  });
+
+  // search & discovery gives availability's values shopify's labels in the page's language, and a value it does not
+  // list takes the app's own
+  it("marks only the true or false values that show the app's own label", async () => {
+    const english = testResultsPage().strings;
+    await start({
+      searchClient: scriptedClient([soldOutToo]).client,
+      results: testResultsPage({
+        filters: [liquidList("Disponibilité", "filter.v.availability", [["En stock", "1"]])],
+        strings: { ...english, language: "en-x-test" },
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(langsOf(".ais-RefinementList-labelText")).toEqual([
+        ["En stock", null],
+        ["Out of stock", "en-x-test"],
+      ]),
+    );
+  });
+
+  it("leaves search & discovery's labels in the page's language", async () => {
+    const english = testResultsPage().strings;
+    await start({
+      results: testResultsPage({
+        search_filters: [liquidList("Colour", "filter.v.option.color", ["Black"])],
+        strings: { ...english, language: "en-x-test" },
+      }),
+    });
+    expect(await shown('.ais-Panel-header [dir="auto"]')).toEqual(["Colour"]);
+    expect(langsOf('.ais-Panel-header [dir="auto"]')).toEqual([["Colour", null]]);
   });
 
   // past 5,000 products shopify empties the store's list, and the first query's is the whole list

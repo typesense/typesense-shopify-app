@@ -519,3 +519,121 @@ test("Dawn: in another language an option filter lists the store's own names and
     results.map((search) => search.filter_by ?? "").filter((filter) => filter.includes(value.translation)),
   ).toEqual([]);
 });
+
+const horizon = setup.themes.find((theme) => theme.name === "Horizon");
+
+// where a text node's words sit in its element, from the element's left and right edges
+const textInset = (locator: Locator) =>
+  locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const text = range.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return { left: text.left - box.left, right: box.right - text.right };
+  });
+
+// whether the text before a range's dash sits left of the text after it
+const lowEndLeft = (locator: Locator) =>
+  locator.evaluate((element) => {
+    const text = [...element.querySelectorAll("*"), element]
+      .flatMap((node) => [...node.childNodes])
+      .find((node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").includes("–"));
+    const content = text?.textContent ?? "";
+    const dash = content.indexOf("–");
+    const box = (start: number, end: number) => {
+      const range = document.createRange();
+      range.setStart(text ?? element, start);
+      range.setEnd(text ?? element, end);
+      return range.getBoundingClientRect();
+    };
+    return box(0, dash).left < box(dash + 1, content.length).left;
+  });
+
+// the first transition the filter drawer starts when it opens
+const drawerStart = (page: Page) =>
+  page.locator("#typesense-shopify-results .ts-results__toggle").evaluate((toggle) => {
+    // the click and the read run in one script, as the transition lasts 0.25 s
+    if (toggle instanceof HTMLElement) {
+      toggle.click();
+    }
+    return String(
+      document
+        .querySelector("#typesense-shopify-results .ts-results__drawer")
+        ?.getAnimations()
+        .flatMap(({ effect }) => (effect instanceof KeyframeEffect ? effect.getKeyframes() : []))[0]?.["translate"],
+    );
+  });
+
+// horizon sets the page's direction from the language. the extension ships english alone, which keeps its own word
+// order inside the page. the storefront tests check which plural rules count it, as english's forms read alike here
+test("Horizon: an arabic storefront reads right to left, english text included", async ({ page }) => {
+  test.skip(horizon === undefined, "Horizon is missing");
+  if (horizon === undefined) {
+    return;
+  }
+  await page.goto(previewUrl("/ar/search?q=jacket", horizon));
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  const stats = page.locator("#typesense-shopify-results .ts-results__stats");
+  await expect(stats).toHaveText(/^\d+ results?$/);
+  const found = Number((await stats.textContent())?.match(/\d+/)?.[0]);
+  await expect(stats).toHaveText(found === 1 ? "1 result" : `${found} results`);
+  const title = page.locator("#typesense-shopify-results .ts-results__title").first();
+  expect(await title.evaluate((element) => element.matches(":dir(ltr)")), "an english title reads left to right").toBe(
+    true,
+  );
+  const count = stats
+    .locator("span")
+    .filter({ hasText: /results?$/ })
+    .last();
+  expect(await count.evaluate((element) => element.matches(":dir(ltr)")), "the count reads left to right").toBe(true);
+  // horizon keeps a price range's low end at the left on a right to left page
+  const range = page.locator("#typesense-shopify-results .ts-results__price").filter({ hasText: "–" }).first();
+  expect(await lowEndLeft(range), "a card's price range starts at the left").toBe(true);
+  // instantsearch's slider runs left to right on any page, its lowest price at the left
+  const ends = await page
+    .locator("#typesense-shopify-results .ais-Panel-footer")
+    .filter({ hasText: "$" })
+    .locator("bdi")
+    .evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().left));
+  expect(ends).toHaveLength(2);
+  expect(ends[0] ?? 0, "the price range reads as its slider, its lowest price at the left").toBeLessThan(ends[1] ?? 0);
+
+  await page.goto(previewUrl("/ar", horizon));
+  await page.locator("header search-button button").filter({ visible: true }).first().click();
+  const input = page.locator(SEARCH_INPUT).filter({ visible: true }).first();
+  await input.fill("jacket");
+  const heading = page
+    .locator(`[id="${await input.getAttribute("aria-controls")}"]`)
+    .locator(".ts-autocomplete__heading")
+    .filter({ hasText: "Products" });
+  await expect(heading).toBeVisible();
+  // the app's english text says it is english inside the arabic page
+  await expect(heading).toHaveAttribute("lang", "en");
+  const inset = await textInset(heading);
+  expect(inset.right, "the heading's words start at its right edge").toBeLessThan(inset.left);
+  // an english title runs left to right and still lines up with the page
+  const suggested = page.locator(".ts-autocomplete__option .ts-autocomplete__title").filter({ visible: true }).first();
+  expect(await suggested.evaluate((element) => element.matches(":dir(ltr)"))).toBe(true);
+  expect(await suggested.evaluate((element) => getComputedStyle(element).textAlign)).toBe("right");
+  const seeAll = page.locator(".ts-autocomplete__all-text").filter({ visible: true });
+  expect(await seeAll.evaluate((element) => element.matches(":dir(ltr)")), "see all reads left to right").toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(previewUrl("/ar/search?q=jacket", horizon));
+  expect(await drawerStart(page), "the drawer slides in from the right").toMatch(/^100%/);
+});
+
+// dawn sets an arabic page's language and leaves its direction left to right, as the rest of its layout runs
+test("Dawn: an arabic storefront that stays left to right opens the filters from the left", async ({ page }) => {
+  test.skip(dawn === undefined, "Dawn is missing");
+  if (dawn === undefined) {
+    return;
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(previewUrl("/ar/search?q=jacket", dawn));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ar");
+  await expect(page.locator("html")).not.toHaveAttribute("dir", "rtl");
+  expect(await drawerStart(page), "the drawer slides in from the left").toMatch(/^-100%/);
+});

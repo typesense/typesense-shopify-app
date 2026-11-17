@@ -1,4 +1,5 @@
 import type { StorefrontMetafields } from "@typesense-shopify/storefront-config";
+import { unescapeTexts } from "../format";
 
 export const RESULTS_ELEMENT_ID = "typesense-shopify-instantsearch";
 export const ROOT_ELEMENT_ID = "typesense-shopify-results";
@@ -51,6 +52,10 @@ export type EmptyValues = "last" | "hide" | "show";
 // the results block's setting. the app's own set is the published facets, availability, category and the metafields
 export type FilterSource = "search_discovery" | "app";
 
+// a counted text in each plural form, with [count] for the number. the browser reads only the forms the text's
+// language uses
+export type PluralForms = Readonly<Record<Intl.LDMLPluralRule, string>>;
+
 // written by the results block from the facets and sort orders metafields and the extension's locale files
 export interface ResultsPage {
   readonly facets: StorefrontMetafields["facets"];
@@ -71,16 +76,18 @@ export interface ResultsPage {
   // the theme editor renders the block's section again after an edit, with its style
   readonly design_mode: boolean;
   readonly strings: {
+    // the code of the locale file the text came from. shopify falls back to english for a language with no file
+    readonly language: string;
     readonly placeholder: string;
     readonly filters: string;
+    // the button that opens the filters once some are picked, with [count] for how many
+    readonly filters_count: string;
     readonly close: string;
-    readonly show_results_one: string;
-    readonly show_results_other: string;
+    readonly show_results: PluralForms;
     readonly clear: string;
     readonly sort_by: string;
     readonly relevance: string;
-    readonly count_one: string;
-    readonly count_other: string;
+    readonly count: PluralForms;
     readonly no_results: string;
     readonly collection_empty: string;
     readonly error: string;
@@ -102,7 +109,8 @@ export const readResultsPage = (doc: Document): ResultsPage | null => {
   if (text === undefined || text === null || text === "") {
     return null;
   }
-  const page: ResultsPage = JSON.parse(text);
+  const written = JSON.parse(text);
+  const page: ResultsPage = { ...written, strings: unescapeTexts(written.strings) };
   return page;
 };
 

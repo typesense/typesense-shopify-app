@@ -194,6 +194,12 @@
     .ts-results__drawer[open] {
       translate: -100% 0;
     }
+
+    /* the theme sets the page's direction on its html element. the build would turn :dir(rtl) into a list of right
+       to left languages, and dawn writes an arabic page left to right */
+    [dir="rtl"] .ts-results__drawer[open] {
+      translate: 100% 0;
+    }
   }
 }
 
@@ -338,6 +344,15 @@
   overflow-wrap: anywhere;
 }
 
+/* the store's words run in their own direction and line up with the page. chrome reads only the prefixed
+   match-parent */
+.ts-results .ais-RefinementList-labelText,
+.ts-results__title,
+.ts-results__vendor {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+
 .ts-results .ais-RefinementList-count,
 .ts-results__stats,
 .ts-results__vendor,
@@ -461,8 +476,12 @@
   }
 }
 
+/* the message runs in its own words' direction and lines up with the page, through the prefixed match-parent in
+   chrome */
 .ts-results__error {
   margin: 0 0 1.5em;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }
 
 .ts-results__error:empty {

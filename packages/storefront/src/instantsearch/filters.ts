@@ -27,6 +27,8 @@ export interface Filter {
   readonly booleans?: boolean;
   // whether its values show as swatches
   readonly swatches?: boolean;
+  // whether the title is the app's own, from the locale files, rather than the store's words or shopify's
+  readonly ownTitle?: boolean;
 }
 
 export interface FilterValue {
@@ -154,6 +156,7 @@ export const filtersFor = (
         {
           attribute: facet.name,
           title: labels[facet.name] ?? facet.name,
+          ownTitle: labels[facet.name] !== undefined,
           type: facet.type,
           param: fieldParam(facet.name),
           variant: VARIANT_FIELDS.has(facet.name),
@@ -187,9 +190,12 @@ export const ownFilters = (
   names: ReadonlyArray<string>,
 ): ReadonlyArray<Filter> => {
   const { facets: labels } = results.strings;
-  const lists = [
+  const titled = [
     { label: labels.availability, param_name: "filter.v.availability" },
     { label: labels.category, param_name: "filter.p.t.category" },
+  ];
+  const lists = [
+    ...titled,
     ...Object.entries(results.metafield_filters ?? {})
       .filter(([param_name]) => param_name !== SEO_HIDDEN)
       .map(([param_name, { label }]) => ({ label, param_name })),
@@ -201,6 +207,7 @@ export const ownFilters = (
       values: null,
       // the index holds a merchant metaobject's color, as search & discovery shows it
       swatches: results.metafield_filters?.[filter.param]?.kind === "metaobject",
+      ownTitle: titled.some((list) => list.param_name === filter.param),
     })),
   ];
 };

@@ -10,7 +10,7 @@
   padding: 0;
   max-height: 70vh;
   overflow-y: auto;
-  text-align: left;
+  text-align: start;
   color: var(--ts-text, currentColor);
   background: Canvas;
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
@@ -72,9 +72,13 @@
   min-width: 0;
 }
 
+/* the store's words run in their own direction and line up with the page. chrome reads only the prefixed
+   match-parent */
 .ts-autocomplete__title,
 .ts-autocomplete__vendor {
   display: block;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

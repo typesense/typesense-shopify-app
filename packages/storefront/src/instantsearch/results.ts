@@ -38,7 +38,7 @@ import {
   type Filter,
   type FilterValue,
 } from "./filters";
-import { hidesHtml, type EmptyValues, type ResultsPage } from "./page";
+import { hidesHtml, type EmptyValues, type PluralForms, type ResultsPage } from "./page";
 import type { FacetParentOf, Held } from "./adapter";
 import {
   createURL,
@@ -69,10 +69,16 @@ const WIDE = "(min-width: 750px)";
 
 const DRAWER_TITLE_ID = "typesense-shopify-filters-title";
 
-const formatCount = (n: number): string => n.toLocaleString(document.documentElement.lang || undefined);
-
-const plural = (n: number, one: string, other: string): string =>
-  n === 1 ? one : other.replace("[count]", () => formatCount(n));
+// numbers and plural forms follow the language the text is written in. shopify prints its own numbers, prices
+// included, with the digits 0 to 9 in every language
+const counting = (language: string) => {
+  const numbers = new Intl.NumberFormat(language, { numberingSystem: "latn" });
+  const rules = new Intl.PluralRules(language);
+  const format = (n: number): string => numbers.format(n);
+  const plural = (n: number, forms: PluralForms): string =>
+    forms[rules.select(n)].replaceAll("[count]", () => format(n));
+  return { format, plural };
+};
 
 interface Sort {
   // the sort_by value in the url
@@ -278,6 +284,10 @@ export const startResults = async ({
 }: ResultsContext): Promise<{ readonly dispose: () => void } | null> => {
   const { config } = page;
   const { strings, collection } = results;
+  const counts = counting(strings.language);
+  // the app's own text is in its locale file's language, english for a store language with no file. the store's words
+  // and shopify's keep the page's
+  const own = { lang: strings.language };
   const ordered = sortsFor(results, config.collections.products, page.sold_out);
   if (ordered === null) {
     fail();
@@ -342,7 +352,7 @@ export const startResults = async ({
 
   const box = collection === null ? el("div", { class: "ts-results__search" }) : null;
   const description = collection === null ? null : hiddenDescription(collection.description);
-  const clearBox = el("div", { class: "ts-results__clear" });
+  const clearBox = el("div", { class: "ts-results__clear", ...own });
   const filterBoxes = filters.map((filter) => [filter, el("div", { class: "ts-results__filter" })] as const);
   const filterList = el(
     "div",
@@ -353,7 +363,7 @@ export const startResults = async ({
   const aside = el("aside", { class: "ts-results__aside", "aria-label": strings.filters });
   const toggle = el(
     "button",
-    { type: "button", class: "ts-results__toggle", "aria-haspopup": "dialog" },
+    { type: "button", class: "ts-results__toggle", "aria-haspopup": "dialog", dir: "auto", ...own },
     strings.filters,
   );
   // dawn's search page draws no filters when liquid lists none
@@ -364,19 +374,25 @@ export const startResults = async ({
     "div",
     { class: "ts-results__toolbar" },
     toggle,
-    el("label", { class: "ts-results__sort" }, el("span", {}, strings.sort_by), sortBox),
+    // the search page's sorts are the app's own, and a collection page's carry shopify's names in the page's language
+    el(
+      "label",
+      { class: "ts-results__sort", ...(collection === null ? own : {}) },
+      el("span", collection === null ? {} : own, strings.sort_by),
+      sortBox,
+    ),
   );
-  const statsBox = el("div", { class: "ts-results__stats" });
-  const errorBox = el("p", { class: "ts-results__error", role: "alert" });
+  const statsBox = el("div", { class: "ts-results__stats", ...own });
+  const errorBox = el("p", { class: "ts-results__error", role: "alert", dir: "auto", ...own });
   const hitsBox = el("div", { class: "ts-results__hits" });
   const paginationBox = el("div", { class: "ts-results__pagination" });
   const main = el("div", { class: "ts-results__main" }, toolbar, statsBox, errorBox, hitsBox, paginationBox);
   const body = el("div", { class: "ts-results__body" }, aside, main);
   const drawerBody = el("div", { class: "ts-results__drawer-body" });
-  const show = el("button", { type: "button", class: "ts-results__show" });
+  const show = el("button", { type: "button", class: "ts-results__show", dir: "auto", ...own });
   const close = el(
     "button",
-    { type: "button", class: "ts-results__close", "aria-label": strings.close },
+    { type: "button", class: "ts-results__close", "aria-label": strings.close, ...own },
     el("span", { "aria-hidden": "true" }, "×"),
   );
   const drawer = el(
@@ -388,7 +404,7 @@ export const startResults = async ({
       el(
         "h2",
         { id: DRAWER_TITLE_ID, class: "ts-results__drawer-title" },
-        el("span", { class: "ts-results__drawer-title-text" }, strings.filters),
+        el("span", { class: "ts-results__drawer-title-text", ...own }, strings.filters),
       ),
       close,
     ),
@@ -441,20 +457,23 @@ export const startResults = async ({
   const emptiesOf = (filter: Filter): EmptyValues | null =>
     collection === null || (!results.primary_locale && filter.translatable === true) ? null : results.empty_values;
 
+  // the app's own labels of a true or false filter's values
+  const ownLabels = (filter: Filter): ReadonlyMap<string, string> =>
+    filter.booleans !== true
+      ? new Map()
+      : filter.attribute === STANDARD_FILTERS["filter.v.availability"]
+        ? new Map([
+            ["true", strings.in_stock],
+            ["false", strings.out_of_stock],
+          ])
+        : new Map([
+            ["true", strings.yes],
+            ["false", strings.no],
+          ]);
+
   // the label of a value liquid does not list
   const nameOf = (filter: Filter): ((value: string) => string) => {
-    const fixed: ReadonlyMap<string, string> =
-      filter.booleans !== true
-        ? new Map()
-        : filter.attribute === STANDARD_FILTERS["filter.v.availability"]
-          ? new Map([
-              ["true", strings.in_stock],
-              ["false", strings.out_of_stock],
-            ])
-          : new Map([
-              ["true", strings.yes],
-              ["false", strings.no],
-            ]);
+    const fixed = ownLabels(filter);
     return (value) => fixed.get(value) ?? facetParent(filter.attribute, value)?.name ?? value;
   };
 
@@ -465,12 +484,17 @@ export const startResults = async ({
     if (filter.type === "slider") {
       const format = (value: number | undefined): string =>
         value === undefined ? "" : filter.attribute === "price" ? formatMoney(value, moneyFormat) : String(value);
-      // the range shows under the slider. tooltips over its ends would leave the filters' column
+      // the range shows under the slider. tooltips over its ends would leave the filters' column. the slider runs left
+      // to right on a right to left page too, and its range reads the same way with each end in its own direction
       return panel<typeof rangeSlider>({
         templates: {
-          header: (_, { html }) => html`${filter.title}`,
-          footer: ({ range, start: [from, to] }, { html }) =>
-            html`${format(Number.isFinite(from) ? from : range.min)} – ${format(Number.isFinite(to) ? to : range.max)}`,
+          header: (_, { html }) =>
+            html`<span dir="auto" ...${filter.ownTitle === true ? own : {}}>${filter.title}</span>`,
+          footer: ({ range, start: [from, to] }, { html }) => {
+            const low = format(Number.isFinite(from) ? from : range.min);
+            const high = format(Number.isFinite(to) ? to : range.max);
+            return html`<span dir="ltr"><bdi>${low}</bdi> – <bdi>${high}</bdi></span>`;
+          },
         },
         hidden: ({ canRefine }) => !canRefine,
       })(rangeSlider)({ container, attribute: filter.attribute, pips: false, tooltips: false });
@@ -478,6 +502,10 @@ export const startResults = async ({
     const limit = config.instant_search.default_facet_limit;
     const state: ListState = { open: false, total: 0 };
     const named = nameOf(filter);
+    // values that show the app's own label, which liquid does not list under shopify's
+    const ownValues = new Set(
+      [...ownLabels(filter).keys()].filter((value) => !(filter.values ?? []).some((listed) => listed.value === value)),
+    );
     const swatches = new Map((filter.values ?? []).map(({ value, swatch }) => [value, swatch]));
     // liquid's swatch for a value it lists, its image in place of its color as dawn draws it, and the index's color for
     // the rest. in a list liquid gives, a value with neither gets dawn's dashed empty swatch
@@ -496,7 +524,8 @@ export const startResults = async ({
     const merchant = filter.values !== null;
     return panel<typeof refinementList>({
       templates: {
-        header: (_, { html }) => html`${filter.title}`,
+        header: (_, { html }) =>
+          html`<span dir="auto" ...${filter.ownTitle === true ? own : {}}>${filter.title}</span>`,
         ...(merchant
           ? {
               footer: (_, { html }) =>
@@ -504,6 +533,7 @@ export const startResults = async ({
                   ? html`<button
                       type="button"
                       class="ais-RefinementList-showMore"
+                      ...${own}
                       aria-expanded=${state.open}
                       onClick=${() => {
                         state.open = !state.open;
@@ -523,7 +553,8 @@ export const startResults = async ({
       attribute: filter.attribute,
       operator: filter.type === "conjunctive" ? "and" : "or",
       templates: {
-        showMoreText: ({ isShowingMore }, { html }) => html`${isShowingMore ? strings.show_less : strings.show_more}`,
+        showMoreText: ({ isShowingMore }, { html }) =>
+          html`<span ...${own}>${isShowingMore ? strings.show_less : strings.show_more}</span>`,
         // a value no product has stays in view and cannot be picked, as dawn shows it
         item: ({ cssClasses, value, highlighted, count, isRefined }, { html }) => {
           const look = filter.swatches === true ? swatchLook(unescapeValue(value)) : null;
@@ -540,8 +571,9 @@ export const startResults = async ({
                 : look === "empty"
                   ? html`<span class="ts-results__swatch ts-results__swatch--empty" aria-hidden="true"></span>`
                   : html`<span class="ts-results__swatch" style=${look.style} aria-hidden="true"></span>`
-            }<span class=${cssClasses.labelText}>${highlighted}</span
-            ><span class=${cssClasses.count}>${formatCount(count)}</span>
+            }<span class=${cssClasses.labelText} dir="auto" ...${ownValues.has(unescapeValue(value)) ? own : {}}
+              >${highlighted}</span
+            ><span class=${cssClasses.count}>${counts.format(count)}</span>
           </label>`;
         },
       },
@@ -600,7 +632,7 @@ export const startResults = async ({
     stats({
       container: statsBox,
       templates: {
-        text: ({ nbHits }, { html }) => html`${plural(nbHits, strings.count_one, strings.count_other)}`,
+        text: ({ nbHits }, { html }) => html`<span dir="auto">${counts.plural(nbHits, strings.count)}</span>`,
       },
     }),
     sortBy({
@@ -632,14 +664,18 @@ export const startResults = async ({
                     loading="lazy"
                   />`
             }
-            <span class="ts-results__title">${components.Highlight({ attribute: "title", hit })}</span>
-            <span class="ts-results__vendor">${hit.vendor}</span>
-            <span class="ts-results__price">${productPrice(hit, product, moneyFormat)}</span>
+            <span class="ts-results__title" dir="auto">${components.Highlight({ attribute: "title", hit })}</span>
+            <span class="ts-results__vendor" dir="auto">${hit.vendor}</span>
+            <span class="ts-results__price"><bdi>${productPrice(hit, product, moneyFormat)}</bdi></span>
           </a>`;
         },
         empty: ({ query }, { html }) => {
-          const message = collection === null ? withTerms(strings.no_results, query) : strings.collection_empty;
-          return html`<p class="ts-results__empty">${message}</p>`;
+          // the shopper's words, in the page's language rather than the locale file's
+          const message =
+            collection === null
+              ? withTerms(strings.no_results, () => html`<bdi lang=${document.documentElement.lang}>${query}</bdi>`)
+              : strings.collection_empty;
+          return html`<p class="ts-results__empty" dir="auto" ...${own}>${message}</p>`;
         },
       },
     }),
@@ -667,9 +703,10 @@ export const startResults = async ({
     const refined =
       Object.values(state?.refinementList ?? {}).reduce((sum, values) => sum + values.length, 0) +
       Object.values(state?.range ?? {}).filter((range) => range !== undefined).length;
-    toggle.textContent = refined === 0 ? strings.filters : `${strings.filters} (${formatCount(refined)})`;
+    toggle.textContent =
+      refined === 0 ? strings.filters : strings.filters_count.replaceAll("[count]", () => counts.format(refined));
     const nbHits = search.mainIndex.getResults()?.nbHits ?? 0;
-    show.textContent = plural(nbHits, strings.show_results_one, strings.show_results_other);
+    show.textContent = counts.plural(nbHits, strings.show_results);
 
     // after a change of results the page stays where it is, unless no result is left in view. jumping would lose the
     // shopper's place and move the next filter from under the pointer, a blank screen beside the filters is worse

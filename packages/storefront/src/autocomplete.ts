@@ -25,7 +25,7 @@ export interface AutocompleteContext {
 const highlightedTitle = (title: string): HTMLElement =>
   el(
     "span",
-    { class: "ts-autocomplete__title" },
+    { class: "ts-autocomplete__title", dir: "auto" },
     ...highlightParts(title).map((part) => (part.marked ? el("mark", {}, part.text) : part.text)),
   );
 
@@ -276,9 +276,13 @@ export const attachAutocomplete = (
         "span",
         { class: "ts-autocomplete__text" },
         highlightedTitle(title),
-        el("span", { class: "ts-autocomplete__vendor" }, product.vendor),
+        el("span", { class: "ts-autocomplete__vendor", dir: "auto" }, product.vendor),
       ),
-      el("span", { class: "ts-autocomplete__price" }, productPrice(product, config.show_products, moneyFormat)),
+      el(
+        "span",
+        { class: "ts-autocomplete__price" },
+        el("bdi", {}, productPrice(product, config.show_products, moneyFormat)),
+      ),
     ];
   };
 
@@ -289,7 +293,11 @@ export const attachAutocomplete = (
           el(
             "div",
             { class: "ts-autocomplete__group", role: "group", "aria-labelledby": `${id}-${key}` },
-            el("div", { id: `${id}-${key}`, class: "ts-autocomplete__heading", role: "presentation" }, label),
+            el(
+              "div",
+              { id: `${id}-${key}`, class: "ts-autocomplete__heading", role: "presentation", lang: strings.language },
+              label,
+            ),
             ...items,
           ),
         ];
@@ -311,13 +319,21 @@ export const attachAutocomplete = (
       created.push(node);
       return node;
     };
+    // the shopper's words, in the page's language rather than the locale file's
+    const terms = () => el("bdi", { lang: document.documentElement.lang }, q);
     const content =
       products.length === 0 && collections.length === 0
         ? [
             el(
               "div",
-              { class: "ts-autocomplete__empty", role: "option", "aria-disabled": "true" },
-              withTerms(strings.no_results, q),
+              {
+                class: "ts-autocomplete__empty",
+                role: "option",
+                "aria-disabled": "true",
+                dir: "auto",
+                lang: strings.language,
+              },
+              ...withTerms(strings.no_results, terms),
             ),
           ]
         : [
@@ -342,7 +358,11 @@ export const attachAutocomplete = (
             option(
               searchUrl(input, rootUrl),
               "ts-autocomplete__option ts-autocomplete__all",
-              el("span", { class: "ts-autocomplete__all-text" }, withTerms(strings.see_all, q)),
+              el(
+                "span",
+                { class: "ts-autocomplete__all-text", dir: "auto", lang: strings.language },
+                ...withTerms(strings.see_all, terms),
+              ),
             ),
           ];
     activate(-1);

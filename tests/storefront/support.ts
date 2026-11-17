@@ -1,5 +1,5 @@
 import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
-import type { CollectionPage, ResultsPage } from "../../packages/storefront/src/instantsearch/page";
+import type { CollectionPage, ResultsPage, PluralForms } from "../../packages/storefront/src/instantsearch/page";
 import type { Page } from "../../packages/storefront/src/page";
 
 export const testConfig = (overrides: Partial<StorefrontConfig> = {}): StorefrontConfig => ({
@@ -28,6 +28,7 @@ export const testPage = (overrides: Partial<Page> = {}): Page => ({
   root_url: "/",
   sold_out: "last",
   strings: {
+    language: "en",
     label: "Search suggestions",
     collections: "Collections",
     products: "Products",
@@ -35,6 +36,16 @@ export const testPage = (overrides: Partial<Page> = {}): Page => ({
     no_results: "No results for “[terms]”",
   },
   ...overrides,
+});
+
+// as the english locale file writes the forms english does not use
+const english = (one: string, other: string): PluralForms => ({
+  zero: other,
+  one,
+  two: other,
+  few: other,
+  many: other,
+  other,
 });
 
 export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPage => ({
@@ -53,16 +64,16 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
   collection: null,
   design_mode: false,
   strings: {
+    language: "en",
     placeholder: "Search",
     filters: "Filters",
+    filters_count: "Filters ([count])",
     close: "Close",
-    show_results_one: "Show 1 result",
-    show_results_other: "Show [count] results",
+    show_results: english("Show [count] result", "Show [count] results"),
     clear: "Clear all",
     sort_by: "Sort by",
     relevance: "Relevance",
-    count_one: "1 result",
-    count_other: "[count] results",
+    count: english("[count] result", "[count] results"),
     no_results: "No results for “[terms]”",
     collection_empty: "No products found",
     error: "Search is not available right now.",

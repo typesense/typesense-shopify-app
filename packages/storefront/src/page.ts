@@ -1,4 +1,5 @@
 import { type SoldOut, STOREFRONT_CONFIG_VERSION, type StorefrontConfig } from "@typesense-shopify/storefront-config";
+import { unescapeTexts } from "./format";
 
 export const PAGE_ELEMENT_ID = "typesense-shopify";
 
@@ -10,6 +11,8 @@ export interface Page {
   readonly root_url: string;
   readonly sold_out: SoldOut;
   readonly strings: {
+    // the code of the locale file the text came from, which need not be the page's language
+    readonly language: string;
     readonly label: string;
     readonly collections: string;
     readonly products: string;
@@ -23,6 +26,7 @@ export const readPage = (doc: Document): Page | null => {
   if (text === undefined || text === null || text === "") {
     return null;
   }
-  const page: Page = JSON.parse(text);
+  const written = JSON.parse(text);
+  const page: Page = { ...written, strings: unescapeTexts(written.strings) };
   return page.config.version === STOREFRONT_CONFIG_VERSION ? page : null;
 };

@@ -18,6 +18,16 @@ const PLACEHOLDER = /\{\{\s*(\w+)\s*\}\}/;
 export const textOf = (html: string): string =>
   new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
 
+// shopify's t filter gives its text escaped as html, an apostrophe as a character reference
+export const unescapeTexts = (texts: unknown): unknown =>
+  typeof texts === "string"
+    ? textOf(texts)
+    : Array.isArray(texts)
+      ? texts.map(unescapeTexts)
+      : typeof texts === "object" && texts !== null
+        ? Object.fromEntries(Object.entries(texts).map(([key, text]) => [key, unescapeTexts(text)]))
+        : texts;
+
 export const formatMoney = (amount: number, format: string): string => {
   const placeholder = PLACEHOLDER.exec(format);
   if (placeholder === null) {
@@ -64,4 +74,7 @@ export const highlightParts = (highlighted: string): ReadonlyArray<HighlightPart
   ].filter((part) => part.text !== "");
 };
 
-export const withTerms = (template: string, terms: string): string => template.replace("[terms]", () => terms);
+// the sentence's words with the shopper's terms at each [terms]. each copy goes in an element of its own, which keeps
+// the terms' direction apart from the sentence's
+export const withTerms = <T>(template: string, terms: () => T): ReadonlyArray<string | T> =>
+  template.split("[terms]").flatMap((text, index) => (index === 0 ? [text] : [terms(), text]));

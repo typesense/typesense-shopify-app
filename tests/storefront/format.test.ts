@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatMoney, highlightParts, sizedImage, textOf, withTerms } from "../../packages/storefront/src/format";
+import {
+  formatMoney,
+  highlightParts,
+  sizedImage,
+  textOf,
+  unescapeTexts,
+  withTerms,
+} from "../../packages/storefront/src/format";
 
 describe("money", () => {
   // shopify's help center lists these outputs for 1134.65
@@ -76,8 +83,14 @@ describe("highlights", () => {
   });
 });
 
+describe("text from liquid", () => {
+  it("reads escaped text back in objects and arrays alike", () => {
+    expect(unescapeTexts({ a: "R&amp;D", b: ["it&#39;s"] })).toEqual({ a: "R&D", b: ["it's"] });
+  });
+});
+
 describe("terms", () => {
-  it("puts the search terms in a string as they are", () => {
-    expect(withTerms("See all results for “[terms]”", "$& $1")).toBe("See all results for “$& $1”");
+  it("puts the search terms between the sentence's words at each [terms], as they are", () => {
+    expect(withTerms("“[terms]” or “[terms]”", () => "$& $1")).toEqual(["“", "$& $1", "” or “", "$& $1", "”"]);
   });
 });
