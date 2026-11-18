@@ -11,6 +11,46 @@ Syncs one Shopify store's catalog into a Typesense cluster you run (self-hosted 
 - **Status page.** In the Shopify admin: cluster health, document counts, builds, reconciles, the last webhooks, and a product lookup that says why a product is or is not searchable.
 - **Storefront.** A theme app embed adds autocomplete to the theme's own search inputs. It suggests products, and collections, pages and blog posts when the config file indexes them. A "Search results" app block replaces the products of the theme's search and collection pages with filters, sorting and pagination. The filters are the store's Search & Discovery filters, in their order and under their labels. Shoppers' browsers search the cluster directly with a scoped, search-only key.
 
+## Differences from Shopify's search
+
+A store that sells in one market on an Online Store 2.0 theme keeps what Shopify's search and Search & Discovery give it, apart from the differences below.
+
+Search:
+
+- Search matches the words a shopper types. Shopify's semantic search, which also finds related words and concepts, has no counterpart here.
+- Shopify's search syntax for a single field, such as `title:shirt`, and its `OR` operator don't work here.
+- Gift card products are not indexed, so they don't show in the autocomplete, the search results or a collection page that uses the Search results block.
+- Product boosts set in Search & Discovery have no effect.
+- The autocomplete does not suggest search terms, which Shopify's predictive search does by default.
+- The search results list products only. Shopify's can add up to two pages or blog posts to the first page.
+- The search page ignores `options[unavailable_products]` in its URL, which Shopify's obeys over its own setting. The app embed's **Sold-out products** setting decides.
+- Don't expect Shopify's search analytics to count clicks and purchases from these results.
+
+Languages and markets:
+
+- Products are indexed in the store's primary language, so a translated storefront searches and shows them in that language.
+- The app's own text is English until someone adds the language, as [Languages](#languages) describes.
+- A product a market does not sell can still show there, and whether a product counts as sold out follows its stock across the whole store.
+- [Currencies](#currencies) lists the differences in prices.
+
+Filters:
+
+- A Search & Discovery value group shows as its separate values, because Liquid does not list a group's members.
+- With the filters from Search & Discovery, the search page shows a true or false filter only if Shopify's results for the query the page opened with have it. On a store past 5,000 products the same goes for every filter, and a page that opens with no query shows none. A later search does not add a filter until the page loads again.
+- Values that only Typesense returns, such as those of a later search, are added in Typesense's order. A label or swatch chosen in Search & Discovery applies only to the values Liquid lists, and a category metafield value outside them gets an empty dashed swatch, not its taxonomy color.
+
+Collection pages:
+
+- "Featured" is offered only on a collection sorted manually in the admin.
+- Among products with equal sales, Shopify appears to list the most recently added to the collection first. The app lists the most recently created first.
+- In the other sorts on a collection not sorted manually, ties follow the order products were created in. Shopify appears to follow the order they joined the collection.
+- A product new to the index sorts after the ranked ones until the next best-selling refresh.
+- Products past the 25,000th best seller have no rank and sort last, because the Storefront API stops paginating there.
+
+### Known limit
+
+Shopify limits a query to 1,000 points, and each variant metafield definition Search & Discovery can filter on adds about 10 to the query that reads a product again. Past about 80 of those definitions that query always fails, so webhooks and reconciles stop updating products and only a full reindex does.
+
 ## Requirements
 
 - Node 22.12 or newer, and pnpm through [corepack](https://nodejs.org/api/corepack.html) (`corepack enable`)
@@ -133,6 +173,17 @@ The storefront text comes in English, and a store language with no file of its o
 - `pnpm test` names any key a file lacks or should not have, an empty text, any placeholder it drops or adds, a `language` other than the file's code, and a file named after a code Shopify never serves or one Node's `Intl` has no plural rules for.
 
 The app marks the text it shows with the language of the file it came from, so on a store whose language has no file, browsers and screen readers treat it as English. The shopper's search terms inside that text keep the page's language. The page's language also covers the screen reader names of the suggestions list and the filter column, and the results page's search box placeholder, which sit on elements that hold the store's or the shopper's words too. InstantSearch's own screen reader labels on the results page, such as its pagination's "Previous Page", stay English in every language. On a right to left store, the autocomplete and the results block follow the direction the theme sets on the page, as Horizon does, and English text such as product titles keeps its word order. The price slider runs left to right on every page.
+
+## Upgrading
+
+Run the new version of the tool before you release the new storefront. A new storefront can filter and sort on fields that only a rebuilt index has, and `pnpm deploy` releases it together with the app's scopes and webhooks.
+
+1. Build the new image and replace the container. When it starts, the tool compares each index with what this version needs and rebuilds the ones that differ. Search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time. Wait for that. Some failures are retried for a few minutes. If Products or Collections stays **failed**, fix it before going on, because a new storefront can fail against the old index. Blog posts and pages need `read_content`, so on an upgrade that adds it, their builds can stay **failed** until step 4.
+2. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`.
+3. If the release adds scopes, open the app in the store's admin and approve them.
+4. After approving new scopes, restart the container and choose **Reindex all** on the status page. The builds in step 1 ran without those scopes and nothing rebuilds on its own when they are granted.
+
+Upgrading from v0.1 rebuilds Products and Collections in step 1 and adds scopes, so it needs steps 3 and 4.
 
 ## Scripts
 
