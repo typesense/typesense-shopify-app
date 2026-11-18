@@ -15,11 +15,8 @@
     in
     {
       devShells = forEachSystem (pkgs: let
-        # the browser tests run firefox and webkit, the version has to match @playwright/test in package.json
-        browsers = pkgs.playwright-driver.browsers.override {
-          withChromium = false;
-          withChromiumHeadlessShell = false;
-        };
+        # the version has to match @playwright/test in package.json
+        browsers = pkgs.playwright-driver.browsers;
       in {
         default = pkgs.mkShell {
           # corepack runs the pnpm version package.json pins, as ci and the docker image do

@@ -40,6 +40,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"], permissions: ["local-network-access"] } },
     {
       name: "firefox",
       use: {
