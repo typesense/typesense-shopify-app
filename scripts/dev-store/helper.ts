@@ -15,7 +15,7 @@ export const THEME_PREFIX = "ts-test";
 
 export const DEFAULT_TEST_STORE = "typesense-testing.myshopify.com";
 
-const setUp = "create the test helper app first, see the README";
+const setUp = "create the test helper app first, see CONTRIBUTING.md";
 
 const HelperEnv = z.object({
   SHOPIFY_TEST_HELPER_CLIENT_ID: z.string({ error: setUp }).trim().min(1, { error: setUp }),

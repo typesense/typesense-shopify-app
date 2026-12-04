@@ -22,7 +22,7 @@ const firefoxLaunch = () => {
   };
 };
 
-// runs against the dev store and the local typesense through pnpm dev, see the readme
+// runs against the dev store and the local typesense through pnpm dev, see CONTRIBUTING.md
 export default defineConfig({
   testDir: "tests/browser",
   globalSetup: "./tests/browser/support/setup.ts",

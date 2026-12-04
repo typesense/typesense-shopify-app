@@ -20,7 +20,8 @@ interface ThemePlan {
   readonly appsSection: string | null;
 }
 
-// prestige and impulse are theme store trials, which neither the cli nor the admin api can reach: see the readme
+// prestige and impulse are theme store trials, which neither the cli nor the admin api can reach. CONTRIBUTING.md
+// says how to set them up
 const THEMES: ReadonlyArray<ThemePlan> = [
   {
     name: "Dawn",

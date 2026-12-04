@@ -42,7 +42,7 @@ if (setup.skip !== null) {
 } else {
   for (const name of Object.keys(SEARCH_TOGGLES).filter((known) => !setup.themes.some((t) => t.name === known))) {
     test(`${name}: the theme is on the store`, () => {
-      test.skip(true, `${name} is not set up on the store, run pnpm store:themes or see the readme`);
+      test.skip(true, `${name} is not set up on the store, run pnpm store:themes or see CONTRIBUTING.md`);
     });
   }
 }

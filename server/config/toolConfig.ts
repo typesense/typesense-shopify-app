@@ -55,7 +55,8 @@ const storefrontNodes = (file: {
 // only the settings this release reads, so no key is accepted and ignored. a release adds a key with its reader
 const IndexingSeed = z.strictObject({
   collections: z.boolean().default(defaultIndexSettings.collections).meta({
-    description: "Index collections and each product's collections, for the autocomplete's collection results.",
+    description:
+      "Index collections and each product's collections, for the autocomplete's collection results and the Search results block on collection pages. With `false` the block leaves every collection page but Shopify's built-in `/collections/all` to the theme.",
   }),
   articles: z.boolean().default(defaultIndexSettings.articles).meta({
     description:
@@ -67,12 +68,15 @@ const IndexingSeed = z.strictObject({
   }),
   namedTags: z.boolean().default(defaultIndexSettings.namedTags).meta({
     description:
-      "Index `name:value` tags as filterable fields on products and blog posts: text in `named_tags.<name>`, `name:number:<n>` in `named_numbers.<name>` as 32-bit floats (about seven significant digits), `name:boolean:true` or `false` in `named_booleans.<name>`.",
+      "Index `name:value` tags on products and blog posts as typed fields for your own queries, in place of `tags`, so search and the storefront's Tags filter no longer see them. Text goes in `named_tags.<name>`, `name:encoded:<text>` URL-decoded in `named_tags.<name>`, `name:number:<n>` in `named_numbers.<name>` as 32-bit floats (about seven significant digits), and `name:boolean:true` or `false` in `named_booleans.<name>`. Leading `[Option:value]` scopes, such as `[Color:Red]` or `[Color:Re*]`, limit a tag to the variants whose options match them all. A dot in a name becomes `_`, and when several tags share a name the last one that applies wins. A number or boolean tag that does not parse stays in `tags`.",
   }),
   ignoreTags: z
     .array(z.string())
     .default([...defaultIndexSettings.ignoreTags])
-    .meta({ description: "Products and blog posts with any of these tags are left out of search." }),
+    .meta({
+      description:
+        "Products and blog posts with any of these tags are left out of the index. Tags match whatever their case and surrounding spaces.",
+    }),
 });
 
 const ImportFile = z.strictObject({
@@ -189,7 +193,7 @@ export const ToolConfigFile = z
       .meta({ description: "The settings the tool runs with." }),
     cleanup_on_uninstall: z.boolean().default(true).meta({
       description:
-        "Delete the store's collections, aliases and search key from the cluster when the app is uninstalled.",
+        "Delete every collection and alias whose name starts with `<namespace>_`, and the search key, from the cluster when the app is uninstalled. With `false` they stay until Shopify sends `shop/redact` 48 hours after the uninstall. The tool, if it still runs then, deletes them unless the Admin API answers it, as it does once the app is installed again. The admin key is never deleted.",
     }),
   })
   .superRefine((file, ctx) => {

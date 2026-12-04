@@ -1,244 +1,673 @@
 # Typesense Search for Shopify
 
-Syncs one Shopify store's catalog into a Typesense cluster you run (self-hosted or Typesense Cloud) and adds Typesense-powered search to the storefront. You deploy it yourself for your store. It needs no database: Typesense, app-owned metafields and a config file hold all its state.
+[![CI](https://github.com/typesense/typesense-shopify-app/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/typesense/typesense-shopify-app/actions/workflows/ci.yml)
 
-> Early development. It syncs products, collections, blog posts and pages, and has a status page in the Shopify admin and a storefront autocomplete and results pages for search and collections.
+Typesense Search for Shopify syncs one Shopify store's catalog into a Typesense cluster you run, self-hosted or on Typesense Cloud, and replaces the storefront's search with Typesense. It is an open source tool, not an App Store app. A developer creates a Shopify app for the store, runs the tool as one container behind https and connects it to the cluster.
 
 ## What it does
 
-- **Sync.** A full reindex reads the catalog through a bulk export into a new collection and swaps an alias to it, so search never sees a half-built index. Webhooks keep it current within seconds, and scheduled reconciles repair anything a lost webhook missed. Some changes send no webhook: blog posts and pages, a variant metafield set through the API, and an edit to a metaobject that products reference. These are read again every 15 minutes, or at the interval set in `shopify.reconcile.content_interval_minutes`. Each product also carries its place in the store's best-selling order. Sales move that order and no webhook reports it, so the tool reads it from the Storefront API on every products rebuild, at start and every night at 03:00 UTC. A product, variant, collection, blog post or page whose title contains `[hidden]` stays out of the index, as do the posts of a blog whose title contains it.
-- **Metafields.** Each product and variant metafield definition that Search & Discovery can filter on becomes a typed field, named after its filter parameter (`p.m.custom.material` for `filter.p.m.custom.material`). A metaobject reference stores the metaobject's name and swatch with its id, and a category metafield such as Color stores the taxonomy values Search & Discovery groups it by, per variant. Adding, removing or retyping a definition rebuilds products. Renaming one does not.
-- **Status page.** In the Shopify admin: cluster health, document counts, builds, reconciles, the last webhooks, and a product lookup that says why a product is or is not searchable.
-- **Storefront.** A theme app embed adds autocomplete to the theme's own search inputs. It suggests products, and collections, pages and blog posts when the config file indexes them. A "Search results" app block replaces the products of the theme's search and collection pages with filters, sorting and pagination. The filters are the store's Search & Discovery filters, in their order and under their labels. Shoppers' browsers search the cluster directly with a scoped, search-only key.
+- **Sync.** It indexes the store's products and collections, and its blog posts and pages when you turn them on. Webhooks and scheduled checks keep the index current. [How it works](#how-it-works) explains the sync, and [What gets indexed](#what-gets-indexed) lists what stays out.
+- **Status page.** In the Shopify admin it shows the cluster's health, each index, recent builds and webhooks, and a product lookup that names each rule keeping a product out of search. See [The status page](#the-status-page).
+- **Autocomplete.** An app embed suggests collections, products, pages and blog posts under the theme's own search inputs. See [Autocomplete](#autocomplete).
+- **Search results.** An app block replaces the products of the theme's search and collection pages with Typesense's results, with filters, sorts and pagination. See [Search results](#search-results).
+
+## Who it is for
+
+- One deployment serves one store. Several stores can share a cluster, each with its own deployment and [namespace](#configuration), within the limits [The Typesense key](#the-typesense-key) describes.
+- A developer creates the Shopify app, runs the container and upgrades it. A merchant cannot install the tool alone.
+- The app's [scopes](#scopes) are read-only and include no order or customer scope, so the tool reads no customer data.
+- The theme is an Online Store 2.0 theme, for the search and collection results. A vintage theme gets the autocomplete only.
+- The cluster runs Typesense 30 or newer.
+- A page that loads while Typesense is down shows the theme's own search and collection results, and the header search shows no suggestions. [When Typesense cannot be reached](#when-typesense-cannot-be-reached) gives the details.
 
 ## Differences from Shopify's search
 
 A store that sells in one market on an Online Store 2.0 theme keeps what Shopify's search and Search & Discovery give it, apart from the differences below.
 
-Search:
+Search differs in these ways:
 
-- Search matches the words a shopper types. Shopify's semantic search, which also finds related words and concepts, has no counterpart here.
-- Shopify's search syntax for a single field, such as `title:shirt`, and its `OR` operator don't work here.
-- Gift card products are not indexed, so they don't show in the autocomplete, the search results or a collection page that uses the Search results block.
+- Search matches the words a shopper types. It does not find related words or concepts.
+- Field syntax such as `title:shirt`, and the `OR` operator, are searched as plain words.
+- Product cards are the app's own: an image, the title, the vendor and the price. They show no compare-at price, no sale or sold-out badge, no quick add and none of the theme's card settings.
+- Gift cards are never indexed, so they show in no suggestion, no search result and no collection page that uses the Search results block.
 - Product boosts set in Search & Discovery have no effect.
-- The autocomplete does not suggest search terms, which Shopify's predictive search does by default.
-- The search results list products only. Shopify's can add up to two pages or blog posts to the first page.
-- The search page ignores `options[unavailable_products]` in its URL, which Shopify's obeys over its own setting. The app embed's **Sold-out products** setting decides.
-- Don't expect Shopify's search analytics to count clicks and purchases from these results.
+- The autocomplete suggests no search terms. Shopify's [predictive search](https://shopify.dev/docs/storefronts/themes/navigation-search/search/predictive-search) can.
+- The search results list products only. Shopify's search page lists pages and blog posts too, unless the theme or Search & Discovery's settings limit the [resource types](https://shopify.dev/docs/storefronts/themes/navigation-search/search#query-parameters).
+- The search page adds a **Date, new to old** sort, by publish date, which Shopify's search page lacks.
+- The search page ignores [`options[unavailable_products]`](https://shopify.dev/docs/storefronts/themes/navigation-search/search#query-parameters) in its URL, which Shopify's search obeys. The app embed's **Sold-out products** setting decides instead.
 
-Languages and markets:
+Languages and markets differ in these ways:
 
 - Products are indexed in the store's primary language, so a translated storefront searches and shows them in that language.
 - The app's own text is English until someone adds the language, as [Languages](#languages) describes.
-- A product a market does not sell can still show there, and whether a product counts as sold out follows its stock across the whole store.
+- A product a market does not sell can still show there. Whether a product counts as sold out follows its stock across the whole store.
+- On a page in another language, a translated filter value in the URL is dropped, as [Filters](#filters) describes, so the results widen.
 - [Currencies](#currencies) lists the differences in prices.
 
-Filters:
+Filters differ in these ways:
 
 - A Search & Discovery value group shows as its separate values, because Liquid does not list a group's members.
-- With the filters from Search & Discovery, the search page shows a true or false filter only if Shopify's results for the query the page opened with have it. On a store past 5,000 products the same goes for every filter, and a page that opens with no query shows none. A later search does not add a filter until the page loads again.
-- Values that only Typesense returns, such as those of a later search, are added in Typesense's order. A label or swatch chosen in Search & Discovery applies only to the values Liquid lists, and a category metafield value outside them gets an empty dashed swatch, not its taxonomy color.
+- With the filters from Search & Discovery, the search page shows a true or false filter only if Shopify's results for the page's first query have it. On a store past 5,000 products the same goes for every filter, and a page that opens with no query shows none. A later search does not add a filter until the page loads again.
+- Values that only Typesense returns, such as those of a later search, come after the merchant's values, as [Filters](#filters) describes.
+- A label or swatch chosen in Search & Discovery applies only to the values Liquid lists. A category metafield value outside them gets an empty dashed swatch, not its taxonomy color.
 
-Collection pages:
+Collection pages that use the Search results block differ in these ways:
 
-- "Featured" is offered only on a collection sorted manually in the admin.
-- Among products with equal sales, Shopify appears to list the most recently added to the collection first. The app lists the most recently created first.
-- In the other sorts on a collection not sorted manually, ties follow the order products were created in. Shopify appears to follow the order they joined the collection.
-- A product new to the index sorts after the ranked ones until the next best-selling refresh.
-- Products past the 25,000th best seller have no rank and sort last, because the Storefront API stops paginating there.
+- They list only indexed products. A product with an ignore tag, with `[hidden]` in its title or with `[hidden]` in every variant's title is missing from them, though Shopify's collection page shows it.
+- **Featured** appears only on a collection sorted manually in the admin.
+- On a collection not sorted manually, products that tie in a sort follow the order they were created in, the newest first in a descending sort and among equal best sellers. Shopify can break these ties by the order products joined the collection.
+- A product new to the index sorts after the ranked ones until the next [best-selling refresh](#schedules).
+- Products past the 25,000th best seller have no rank and sort last, because Shopify's Storefront API stops paginating there.
 
 ### Known limit
 
-Shopify limits a query to 1,000 points, and each variant metafield definition Search & Discovery can filter on adds about 10 to the query that reads a product again. Past about 80 of those definitions that query always fails, so webhooks and reconciles stop updating products and only a full reindex does.
+Shopify allows a query at most 1,000 cost points. The query that reads a product again costs 107 points, plus 9 for each variant metafield definition and 1 for each product metafield definition that Search & Discovery can filter on. For a product with more than 100 variants, each further page of variants costs 91 points plus 11 for each variant definition.
+
+So from 83 variant definitions, a product with more than 100 variants can no longer be read again. From 100 variant definitions, or fewer when product definitions add to the cost, no product can. Webhooks and the products changes reconcile then stop updating those products, and the products **Changes** time on the status page stops moving. Deletes and full reindexes still work.
+
+## Moving from Algolia's Shopify app
+
+The tool reads the catalog the way Algolia's Shopify app does in several places. This table describes what this tool does with each of them.
+
+| From Algolia's app                                                           | In this tool                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| One record per variant                                                       | One document per variant, shown as one card per product                                                                                                                                                                                                                        |
+| The `algolia-ignore` tag                                                     | Leaves the item out of the index, next to `typesense-ignore`. `settings.indexing.ignoreTags` sets the list                                                                                                                                                                     |
+| `[hidden]` in a title                                                        | Leaves the product, variant, collection, blog post or page out of the index                                                                                                                                                                                                    |
+| Named tags, such as `color:red`, `weight:number:250` and `[Size:S]color:red` | Typed fields in the index for your own queries, when `settings.indexing.namedTags` is on. The storefront does not search or filter them, and a tag that becomes a named tag leaves search and the Tags filter. [docs/configuration.md](docs/configuration.md) gives the syntax |
+| Main, secondary, muted and highlight colors                                  | The app embed's four color settings                                                                                                                                                                                                                                            |
+| Facets set up in Algolia's app                                               | The store's Search & Discovery filters, or the block's own set. There is no facet editor                                                                                                                                                                                       |
+| Sort replicas                                                                | Sorts on one collection, with no replicas                                                                                                                                                                                                                                      |
+| Collection pages                                                             | Keep Shopify's order, manual and best-selling included                                                                                                                                                                                                                         |
+| Uninstalling                                                                 | Deletes the store's collections, aliases and search key from the cluster                                                                                                                                                                                                       |
+
+These have no counterpart yet:
+
+- a hooks API for storefront code
+- merchandising rules and synonyms
+- query suggestions
+- click and conversion events, and analytics
+- recommendations
+- a "Sync" action on a product in the admin
+- indexes per market, and B2B prices
+
+## How it works
+
+```mermaid
+flowchart LR
+  shopify[Shopify store] -- "webhooks, bulk exports, API reads" --> tool[The tool]
+  tool -- "documents, alias swaps" --> typesense[(Typesense cluster)]
+  tool -- "storefront config" --> shopify
+  shopify -- "theme pages with the config" --> browser[Shopper's browser]
+  browser -- "searches with a scoped key" --> typesense
+```
+
+The tool is one Node process: the embedded admin page, the webhook receiver and a scheduler. It writes to Typesense with the admin key, and publishes a storefront config with a search-only key into the app's metafields. The theme's app embed prints that config into every page, and shoppers' browsers search Typesense directly with it. No search goes through Shopify or the tool.
+
+### Full reindex
+
+A full reindex reads a resource through a Shopify bulk export, writes it into a new collection and then points the resource's alias at that collection. Search reads the alias, so it never sees a half-built index. The old collection is dropped once the alias has moved. The export is staged on local disk and read back a page at a time, so memory holds file offsets and not the export. A reindex runs at the first start, when you choose **Reindex**, and when the index's schema or settings no longer match the tool's.
+
+### Webhooks and reconciles
+
+The tool treats a webhook as a note that something changed. A create or update queues the item's id, and the tool reads the item again from Shopify after 5 seconds without a new change, or 30 seconds after the first, by default. It never trusts the payload's other fields, and a late read never overwrites a newer document. A delete runs at once. When it fails, the tool answers with an error and Shopify sends it again.
+
+Webhooks can be lost, and some changes send none: blog posts and pages, a variant metafield set through the API and an edit to a metaobject that products reference. Scheduled reconciles cover both. A changes reconcile reads what changed since the last run, and a full reconcile compares every indexed id with Shopify's. [Schedules](#schedules) gives the times and how long a lost change waits.
+
+### Best-selling order
+
+Each product carries its place in the store's best-selling order. Sales move that order and no webhook reports it, so the tool reads it from Shopify's Storefront API every night, at start and after every products rebuild. Collection pages use it for their best-selling sort.
+
+### Where state lives
+
+The tool has no database. Typesense holds the documents and a `<namespace>_meta` collection with the tool's own records: builds, reconcile bookmarks, schema hashes, the search key and the last delivery of each webhook topic. The app's metafields in Shopify hold the published storefront config. The config file and the environment hold the connection, the settings and the secrets.
+
+Everything else lives in memory, and a restart loses it: the Shopify token, admin sessions, ids waiting to be read again and running builds. The tool requests a new token when it needs one, and the next admin page load signs in again. A reconcile or a rebuild repairs the rest. [Restarts and downtime](#restarts-and-downtime) lists the effects.
+
+### Why one replica
+
+Run exactly one container per store. Before each bulk export, the tool cancels every export it did not start itself, since Shopify allows each app five at a time per store. At start, it drops every build collection that no alias points at and that it is not building. A second replica would cancel the first one's exports and drop its builds. The build locks, the refetch windows and the webhook dedupe live in memory, and each replica would run every schedule.
+
+### Values that don't fit their field
+
+Every import tells Typesense to coerce a value that does not fit its field's type, and to drop the value when it cannot. Typesense drops a value only from an optional field, such as a metafield or named tag field, and indexes the rest of the document. That value is then missing from its filter for that product, and the tool does not count, log or show the drop. A value it cannot coerce in a required field rejects the whole document, which the build counts as failed. Typesense's [Dealing with Dirty Data](https://typesense.org/docs/30.2/api/documents.html#dealing-with-dirty-data) describes `coerce_or_drop`.
+
+## What gets indexed
+
+Each item is left out of the index when any rule in its row holds:
+
+| Item       | Left out when                                                                                                                                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Product    | its status is not active, it is not published to the Online Store, it is a gift card, its publish date is in the future, it has an ignore tag, its title contains `[hidden]`, or every variant's title contains `[hidden]` |
+| Variant    | its title contains `[hidden]`                                                                                                                                                                                              |
+| Collection | it is not published to the Online Store, it has no products, or its title contains `[hidden]`                                                                                                                              |
+| Blog post  | it is not published, its `seo.hidden` metafield is 1, its title or its blog's title contains `[hidden]`, or it has an ignore tag                                                                                           |
+| Page       | it is not published, its `seo.hidden` metafield is 1, or its title contains `[hidden]`                                                                                                                                     |
+
+- A product whose `seo.hidden` metafield is 1 stays in the index with `seo_hidden` set. The storefront leaves it out of the autocomplete and the search page, and shows it on collection pages, as Shopify does. Collections ignore `seo.hidden`.
+- The ignore tags are `typesense-ignore` and `algolia-ignore` by default, and `settings.indexing.ignoreTags` changes them. Tags match whatever their case and surrounding spaces.
+- Blog posts and pages are indexed only with `settings.indexing.articles` and `settings.indexing.pages` on. Collections are indexed unless `settings.indexing.collections` is off.
+- A product with a future publish date enters the index the next time the tool reads it after that date. Shopify moves its `updatedAt` when it publishes it, so the next products changes reconcile reads it.
+- Descriptions, and the bodies of blog posts and pages, are indexed without markup and cut at 2,000 characters. Words past that point do not match.
+- A variant can be sold when its quantity is above 0, it continues selling when out of stock, or its stock is not tracked. A product is available when any variant left in the index can be sold.
+
+The status page's product lookup names every rule that keeps a given product out.
 
 ## Requirements
 
-- Node 22.12 or newer, and pnpm through [corepack](https://nodejs.org/api/corepack.html) (`corepack enable`)
-- The [Shopify CLI](https://shopify.dev/docs/api/shopify-cli), installed globally
-- A Shopify app created in the [Dev Dashboard](https://dev.shopify.com/) under the organization that owns the store, with custom distribution
-- A Typesense cluster, version 30 or newer, and an admin API key for it (see [The Typesense key](#the-typesense-key))
-- Docker, for the container and the integration tests
-
-## Configuration
-
-The tool reads one JSON file, at `CONFIG_PATH` (default `./typesense-shopify.json`), and its secrets from the environment: `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `SHOPIFY_APP_URL` and `TYPESENSE_ADMIN_API_KEY`. The first two are the app's client id and secret, under its Settings in the Dev Dashboard; `pnpm dev` supplies them in development. [`typesense-shopify.example.json`](typesense-shopify.example.json) is a starting point and [`docs/configuration.md`](docs/configuration.md) describes every key. The tool checks both when it starts and stops with the problems named.
+- Node 22.12 or newer and pnpm through [corepack](https://nodejs.org/api/corepack.html) (`corepack enable`), and the [Shopify CLI](https://shopify.dev/docs/api/shopify-cli) installed globally. You need them to release the app.
+- A Shopify app created in the [Dev Dashboard](https://dev.shopify.com/dashboard/) under the organization that owns the store. The tool reads the store with a token from the [client credentials grant](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/client-credentials-grant), which works only when the app and the store belong to the same organization. A legacy custom app made in the store's admin does not work, because it authenticates with a fixed token.
+- A Typesense cluster running version 30 or newer, and an admin key for it, as [The Typesense key](#the-typesense-key) describes. Shoppers' browsers search the cluster directly, so it needs an https address they can reach.
+- A host that runs the Docker image and serves it at a public https URL that Shopify can reach.
 
 ## The Typesense key
 
-Give the tool an admin key limited to the actions it calls, with its collection actions limited to the collections of its namespace. The namespace defaults to `s` and the shop's numeric id; set `namespace` in the config file to know it in advance. With the cluster's bootstrap key:
+The tool needs an admin key limited to the actions it calls, with its collection actions limited to the collections of its namespace. [Deployment](#deployment) step 2 creates it from this definition, with the namespace in place of `<namespace>`:
 
-```sh
-curl "https://<cluster host>/keys" -X POST \
-  -H "X-TYPESENSE-API-KEY: <bootstrap key>" -H "Content-Type: application/json" \
-  -d '{
-    "description": "typesense-shopify",
-    "actions": ["collections:*", "documents:*", "aliases:*", "keys:create", "keys:delete", "keys:list", "keys:get", "debug:list"],
-    "collections": ["^<namespace>_.*"]
-  }'
+```json
+{
+  "description": "typesense-shopify",
+  "actions": [
+    "collections:*",
+    "documents:*",
+    "aliases:*",
+    "keys:create",
+    "keys:delete",
+    "keys:list",
+    "keys:get",
+    "debug:list"
+  ],
+  "collections": ["^<namespace>_.*"]
+}
 ```
 
-The tool mints the storefront's search-only key from it. Typesense applies the collection pattern to collection actions only, so on a cluster shared with other apps this key can also list and delete their keys. The status page names anything the key lacks.
+The same namespace goes in the config file's `namespace`, as [Configuration](#configuration) describes.
+
+| Action          | What the tool does with it                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| `collections:*` | creates build collections and `<namespace>_meta`, reads their counts and fields, lists and deletes old builds |
+| `documents:*`   | imports, exports and deletes documents, and reads and writes its own records                                  |
+| `aliases:*`     | reads, swaps, lists and deletes the aliases                                                                   |
+| `keys:create`   | mints the storefront's search key                                                                             |
+| `keys:get`      | checks that the search key still exists                                                                       |
+| `keys:list`     | finds duplicate search keys, and checks this key's rights for the status page                                 |
+| `keys:delete`   | deletes duplicate search keys, and the search key on uninstall                                                |
+| `debug:list`    | reads the server version for the status page                                                                  |
+
+The status page names any action or collection the key lacks. It cannot check the bootstrap key, or a key whose first four characters another listed key shares.
+
+Typesense applies a key's collection pattern only to requests whose route names a collection, and to the list of collections. This key can therefore also list, create, repoint and delete any alias on the cluster, and list and delete any key. Typesense does not limit a new key to the rights of the key that creates it, so `keys:create` can mint a key for every action on every collection. Treat this key like the bootstrap key and keep it in your secret store. If the cluster holds other data that this key must not reach, give the store a cluster of its own.
+
+### The storefront's key
+
+The tool mints its own search key, described `typesense-shopify:<namespace>:search`, with the action `documents:search` on `^<namespace>_(products|collections|articles|pages|queries)(__.*)?$`. That pattern leaves out `<namespace>_meta`. The tool keeps the key's value in `<namespace>_meta` and mints a new one when that key disappears from the cluster.
+
+From it the tool derives a [scoped search key](https://typesense.org/docs/30.2/api/api-keys.html#generate-scoped-search-key), which leaves `recently_ordered_count`, `inventory_quantity`, `variants_inventory_count` and `locations_inventory` out of every response. That key has no expiry, and every storefront page carries it while the app embed is on. Anyone can use it to search every indexed product, variant, collection, blog post and page, and read every other field, such as `sku`, `barcode`, `inventory_policy`, `best_selling_rank`, `seo_hidden` and the metafield fields. A filter can still test the four left-out fields, so stock levels can be probed. Keep data you would not publish out of the metafields Search & Discovery can filter on, and [rotate the search key](#rotate-the-search-key) if you need to revoke it.
+
+Typesense 30 answers cross-origin requests from any origin by default. To limit them, start Typesense with [`--cors-domains`](https://typesense.org/docs/30.2/api/server-configuration.html#cors), listing every origin the storefront is served from with its scheme, such as `https://your-store.myshopify.com,https://www.example.com`. Typesense compares each entry with the request's `Origin` header exactly.
 
 ## The app config
 
-`shopify.app.toml` is a template with the scopes and webhooks the tool needs and no `client_id`. Copy it to a config of your own, which git ignores, and make it the Shopify CLI's default:
+`shopify.app.toml` is a template with the scopes and webhooks the tool needs and no `client_id`. You copy it to `shopify.app.<name>.toml`, which git ignores, and make that copy the Shopify CLI's default with `pnpm config:use <name>`. [Deployment](#deployment) step 5 gives the commands.
 
-```sh
-cp shopify.app.toml shopify.app.<name>.toml  # set client_id to the app's client id, and name
-pnpm config:use <name>
-```
+In your copy, set these keys before `pnpm config:use`, which refuses a file with an empty `client_id`:
 
-Don't create it with `shopify app config link`: that pulls the app's config from the Dev Dashboard, which for a new app has no webhooks, and writes it over the file. Changing `name` renames the app but not its handle, the slug in its admin URL, which keeps the name the app was created with.
+- `client_id` to the app's client ID, from **Settings** in the Dev Dashboard
+- `name` to the app's name in the admin
+- `application_url` to the tool's https URL
+- `redirect_urls` to that URL followed by `/auth/callback`
 
-When you update the tool, bring the template's scopes and webhooks over to your config before `pnpm deploy`. New scopes, such as `read_content` for blog posts and pages, `unauthenticated_read_product_listings` for the best-selling order, or `read_metaobjects` and `read_metaobject_definitions` for metaobject references, then wait for approval in the store's admin, which asks the next time the app is opened.
+Don't create the file with `shopify app config link`. That command overwrites it with the configuration the Dev Dashboard holds, which lacks the template's scopes and webhooks. The admin URL of the app comes from its `handle`, a separate key, so changing `name` keeps the URL.
 
-## Development
+When you upgrade, bring the template's scopes and webhooks over to your copy before `pnpm deploy`.
 
-With [the app config](#the-app-config) in place:
+### Scopes
 
-```sh
-pnpm install
-cp .env.example .env                                     # SHOPIFY_API_KEY, SHOPIFY_API_SECRET, TYPESENSE_ADMIN_API_KEY
-cp typesense-shopify.example.json typesense-shopify.json  # shop domain, cluster nodes, indexing settings
-pnpm dev
-```
+| Scope                                   | What the tool reads with it                                                              |
+| --------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `read_products`                         | products, variants, collections and metafield definitions, and the bulk exports          |
+| `read_inventory`                        | inventory items and levels, to find the products an inventory webhook names              |
+| `read_locales`                          | the store's primary language, which sets the title field's language and stemming         |
+| `read_publications`                     | the Online Store publication, and whether each product and collection is published to it |
+| `read_content`                          | blog posts, blogs and pages                                                              |
+| `read_metaobjects`                      | the metaobjects that metafields reference                                                |
+| `read_metaobject_definitions`           | the metaobject types that metafield definitions point at                                 |
+| `unauthenticated_read_product_listings` | the Storefront API's best-selling order                                                  |
 
-`pnpm dev` runs the Shopify CLI dev server behind a tunnel, which sets `SHOPIFY_APP_URL`. For a local Typesense:
+A new scope waits for approval in the store's admin, which asks the next time the app is opened.
 
-```sh
-docker run -p 8108:8108 --tmpfs /data typesense/typesense:30.2 --data-dir /data --api-key=xyz --enable-cors
-```
+### Webhook topics
 
-and point the config file at `{ "host": "localhost", "port": 8108, "protocol": "http" }` with `TYPESENSE_ADMIN_API_KEY=xyz`.
+| Topic                                                             | What the tool does                                                                                      |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `products/create`, `products/update`                              | reads the product again after a quiet window                                                            |
+| `collections/create`, `collections/update`                        | reads the collection again, and the products that joined or left it                                     |
+| `variants/in_stock`, `variants/out_of_stock`                      | reads the variant's product again                                                                       |
+| `inventory_levels/update`                                         | reads the products of the inventory item again                                                          |
+| `products/delete`, `collections/delete`                           | deletes the documents at once. A build running then repeats the delete after it swaps                   |
+| `bulk_operations/finish`                                          | wakes the build waiting on that export                                                                  |
+| `metafield_definitions/create`, `/update`, `/delete`              | after a quiet window, rebuilds products if the fields changed and publishes the storefront config again |
+| `shop/update`                                                     | reads the store's details again and checks the indexes for drift                                        |
+| `app/uninstalled`                                                 | deletes the store's data from the cluster when `cleanup_on_uninstall` is on                             |
+| `shop/redact`                                                     | deletes the store's data unless the app is installed again                                              |
+| `app/scopes_update`, `customers/data_request`, `customers/redact` | answered and ignored. The tool holds no customer data                                                   |
 
-Safari, Firefox and Chrome need more before the storefront can search a local Typesense. Safari upgrades the storefront's requests to `http://localhost` to https, so put an https proxy with a certificate Safari trusts in front of Typesense and list it in `storefront.nodes`. Firefox and Chrome hold the requests until you allow the store to access apps and services on your device.
+The tool drops a delivery it has already handled, by its webhook id, for 4 hours. Shopify sends a failed delivery again up to 8 times over 4 hours. Metaobjects have no subscription, so the products changes reconcile reads the metaobjects changed since its last run.
+
+## Configuration
+
+The tool reads its secrets and a few settings from the environment, and everything else from one JSON file. It does not read `.env`.
+
+| Variable                  | Required | Value                                                                                                                        |
+| ------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `SHOPIFY_API_KEY`         | yes      | the app's client ID, from **Settings** in the Dev Dashboard or `pnpm shopify app env show`                                   |
+| `SHOPIFY_API_SECRET`      | yes      | the app's client secret, from the same places                                                                                |
+| `SHOPIFY_APP_URL`         | yes      | the tool's public https URL, the same as `application_url` in the app config                                                 |
+| `TYPESENSE_ADMIN_API_KEY` | yes      | the key from [The Typesense key](#the-typesense-key)                                                                         |
+| `CONFIG_PATH`             | no       | the config file's path, `./typesense-shopify.json` by default                                                                |
+| `LOG_LEVEL`               | no       | the lowest level logged: `debug`, `info`, `warn` or `error`. `info` by default                                               |
+| `PORT`                    | no       | the port the server listens on. Unset, it takes 3000, or another free port when 3000 is taken                                |
+| `HOST`                    | no       | the address the server listens on. Unset, it listens on every address                                                        |
+| `TMPDIR`                  | no       | where bulk exports are staged, `/tmp` by default. It must be writable and hold the exports of every enabled resource at once |
+
+The config file holds the store's domain, the cluster's nodes, the namespace, the indexing settings and the clean-up choice. [docs/configuration.md](docs/configuration.md) lists every key with its type and default, and [`typesense-shopify.example.json`](typesense-shopify.example.json) is a starting point.
+
+The tool reads the file once, when it starts, so a change takes a restart. It checks the environment first and then the file, and stops at the first that has a problem, naming every problem in it. The message starts with `invalid environment:`, `cannot read config file (set CONFIG_PATH):` or `invalid config file:`.
+
+Set `namespace` before the first start. It prefixes every collection and alias the tool creates and appears in the search key's description. The admin key's collection pattern must match it. It is a lowercase letter followed by up to 23 lowercase letters or digits. Unset, it is `s` followed by the store's numeric id, which the tool can read only after the install.
 
 ## Deployment
 
-In this order:
+Follow these steps in order. The container must run before the install, because Shopify opens the app through it. The theme shows nothing until the installed app has published its config.
 
-1. **Release the app.** In [your app config](#the-app-config), set `application_url` to the URL the tool will be served at, over https, and `redirect_urls` to that URL followed by `/auth/callback`. Then run `pnpm deploy`. It builds the storefront bundle and runs `shopify app deploy`, which releases a version of the app with its scopes, webhooks and theme app extension. If you ran `pnpm dev` against the store, the dev preview it left there overrides the release, webhook URLs and theme app extension included: remove it with `shopify app dev clean --store your-store.myshopify.com`. Theme settings made under the dev preview do not carry over to the release.
-2. **Start the container**, below. Until the app is installed its startup steps fail, since Shopify gives the tool no token yet, and it logs them.
-3. **Install the app** on the store. The install goes through the running container, and Shopify then opens the app, whose first page load runs the startup steps again: the storefront's search key is minted if there is none, the storefront config is sent to Shopify, and any index that is missing is built. The steps run on every start and again on the first admin page load after it. A step that fails is logged and runs again then, except the clean-up of builds cut short, which runs once per start. The status page, under the app in the Shopify admin, shows the builds.
-4. **Set up the theme**, below.
+1. **Create the Shopify app.** In the [Dev Dashboard](https://dev.shopify.com/dashboard/), open the organization that owns the store, select **Create app** and then **Start from Dev Dashboard**, name the app and select **Create**. The app's **Settings** page shows its **Client ID** and **Client secret**.
+2. **Create the Typesense admin key.** Choose the namespace, save the definition from [The Typesense key](#the-typesense-key) as `admin-key.json` with the namespace in place of `<namespace>`, and post it with the cluster's bootstrap key:
+
+   ```sh
+   curl "https://<cluster host>/keys" -X POST \
+     -H "X-TYPESENSE-API-KEY: <bootstrap key>" -H "Content-Type: application/json" \
+     -d @admin-key.json
+   ```
+
+   The response holds the key in `value`. Typesense returns it only this once, so store it now.
+
+3. **Get the code.** Clone the repository, check out the release you deploy and install the dependencies:
+
+   ```sh
+   git clone https://github.com/typesense/typesense-shopify-app
+   cd typesense-shopify-app
+   git checkout <release tag>
+   pnpm install
+   ```
+
+   pnpm prints the packages it installed.
+
+4. **Write the config file.** Copy [`typesense-shopify.example.json`](typesense-shopify.example.json) to `typesense-shopify.json`. Set `shop` to `your-store.myshopify.com`, `typesense.nodes` to the cluster's nodes and `namespace` to the namespace from step 2. The container in step 7 reports any problem in the file when it starts.
+5. **Write the app config.** Copy the template:
+
+   ```sh
+   cp shopify.app.toml shopify.app.<name>.toml
+   ```
+
+   In the copy, set the keys that [The app config](#the-app-config) lists. Then make the copy the default:
+
+   ```sh
+   pnpm config:use <name>
+   ```
+
+   The CLI prints `Using configuration file shopify.app.<name>.toml`.
+
+6. **Release the app.** If you ran `pnpm dev` against this store, first remove the dev preview it left there with `pnpm shopify app dev clean --store your-store.myshopify.com`. Run `pnpm deploy` and confirm the release. It builds the storefront bundle and releases an app version with the scopes, webhooks and theme app extension. The app's **Versions** page in the Dev Dashboard shows the new version as active.
+7. **Start the container**, as [The container](#the-container) shows. Until the app is installed, its log shows `startup step failed` for the steps that need Shopify, because Shopify gives the tool no token yet.
+8. **Install the app.** In the Dev Dashboard, open the app, select **Install app** on its **Installs** card, choose the store and select **Install**. Shopify opens the app in the store's admin, and the status page shows a running build for each enabled index. Wait until each one shows **done**.
+9. **Set up the theme.** In the theme editor:
+   1. Under **App embeds**, turn on **Search**, and turn off the embeds of other search apps.
+   2. On the **Search** template, add the **Search results** app block.
+   3. On each collection template, add the **Search results** app block in a section of its own, right after the section that lists the products.
+   4. Select **Save**.
+
+   Search for a product on the storefront. The search page shows the app's product cards and the store's Search & Discovery filters, and typing in the header's search box opens the suggestions. [The theme](#the-theme) describes every setting.
 
 ### The container
 
-The Dockerfile builds one image that runs one process: the admin, the webhooks and the scheduler.
+No image is published, so build one from the release you deploy. Run exactly one container for the store, as [Why one replica](#why-one-replica) explains.
 
-```sh
-docker build -t typesense-shopify .
-docker run -d --name typesense-shopify -p 3000:3000 \
-  -e SHOPIFY_API_KEY="<client id>" -e SHOPIFY_API_SECRET="<client secret>" \
-  -e SHOPIFY_APP_URL="https://<the tool's url>" -e TYPESENSE_ADMIN_API_KEY="<admin key>" \
-  -e CONFIG_PATH=/config/typesense-shopify.json \
-  -v "$PWD/typesense-shopify.json:/config/typesense-shopify.json:ro" \
-  typesense-shopify
-```
+1. In the repository, build the image:
 
-- Run a single replica, behind a proxy that serves the app's URL over https. It listens on `PORT`, 3000 by default.
-- The process runs as user `node` (uid 1000), so the mounted config file must be readable by it.
-- Bulk exports are staged in `/tmp`, which must be writable and hold an export of the catalog.
-- `/healthz` answers while the process serves, and the image's health check calls it.
-- On `docker stop` the tool aborts its running work and exits within seconds. A build cut short is cleaned up at the next start.
+   ```sh
+   docker build -t typesense-shopify .
+   ```
 
-### The theme
+2. Make `typesense-shopify.json` readable by uid 1000, the image's `node` user.
+3. Start the container with the four required variables and the config file. Its `/tmp` must have room for the bulk exports of every enabled resource at once, because the first start and **Reindex all** build them together.
 
-In the theme editor:
+   ```sh
+   docker run -d --name typesense-shopify -p 3000:3000 \
+     -e SHOPIFY_API_KEY="<client id>" -e SHOPIFY_API_SECRET="<client secret>" \
+     -e SHOPIFY_APP_URL="https://<the tool's host>" -e TYPESENSE_ADMIN_API_KEY="<admin key>" \
+     -e CONFIG_PATH=/config/typesense-shopify.json \
+     -v "$PWD/typesense-shopify.json:/config/typesense-shopify.json:ro" \
+     typesense-shopify
+   ```
 
-1. Under **App embeds**, turn on **Search**. Its **Search inputs** setting selects the theme's inputs that get the autocomplete; the default matches the search forms of Dawn and Horizon. Its four **Colors**, main, secondary, muted and highlight as in Algolia's app, override the theme's colors in the autocomplete and the search results. One left empty derives from the text color, which is the theme's unless secondary is set. Its **Sold-out products** setting decides where the autocomplete and the search results put a product none of whose indexed variants can be sold. A product counts as sold out when only variants whose title contains `[hidden]` can be sold, though its product page still sells them. Show last, the default as in Shopify's search, lists it after the others in relevance order and leaves it in place in the search page's other sorts, as Shopify's search did when sorted by price, low to high. Hide leaves it out under every sort, and Show in place leaves it where it ranks. Collection pages show sold-out products in place whatever the setting, as Shopify's do. Pick what Search & Discovery's out-of-stock setting says. The app cannot read it.
-2. On the **Search** template, add the **Search results** app block. It hides the theme's other sections.
-3. On each collection template, add the **Search results** app block in a section right after the one that lists the products. It hides only that section, keeps the collection's own order and offers the theme's sort options. A theme that draws the collection's description in that section, as Impulse does, gets it shown above the results. Only a collection sorted manually in the admin offers "Featured", as the index holds the order of those collections only. The vendor and product type pages under `/collections`, and a collection filtered by a tag in its path such as `/collections/shoes/red`, keep the theme's results.
+   `docker logs typesense-shopify` shows the tool's [log](#logs).
 
-The autocomplete suggests up to three collections, six products, two pages and two blog posts. It matches pages and blog posts by their titles, as Shopify's predictive search does.
+4. Serve the tool's URL over https through a proxy in front of port 3000. `https://<the tool's host>/healthz` answers `ok`.
+5. Point your platform's health check at `/healthz`. It answers `ok` while the process serves, whatever Typesense and Shopify answer. The image's own health check calls it every 30 seconds.
 
-Vintage themes such as Debut have no JSON templates, so they get the autocomplete but not the Search results block, which needs an Online Store 2.0 theme. On Debut the autocomplete keeps Debut's own product suggestions from opening, whatever its **Enable product suggestions** setting says, so the setting can stay on. With it on, the clear button in the search page's field no longer follows the shopper's typing.
+A change to the config file takes `docker restart typesense-shopify`. A change to an environment variable takes `docker stop typesense-shopify`, `docker rm typesense-shopify` and the `docker run` command again.
 
-The block lists the filters set up in Search & Discovery with their labels and value order, and combines a filter's values with AND where Search & Discovery does. A filter Search & Discovery draws as swatches shows each value Shopify lists with its swatch. Its **Filters** setting can switch to the app's own filters instead: vendor, product type, tags, price, each option, availability, category and every metafield Search & Discovery can filter on. A collection of more than 5,000 products gets those too, as Shopify then gives the block none. Its **Empty filter values** setting places a value no product has once the shopper filters, as Search & Discovery's Empty values setting does, which the block cannot read: give both the same choice. It applies on collection pages, as the search page lists only the values of the shopper's query.
+## The theme
 
-The block's **Theme results to hide** setting takes a CSS selector when its default does not fit the theme. The theme's results come back if the page cannot reach Typesense. Once Typesense answers, the block takes them out of the page, which stops theme scripts that keep loading more of them.
+The app's theme app extension adds two things to the theme editor:
 
-Shoppers' browsers search the nodes in `typesense.nodes` unless the config file sets `storefront`, for a tool that reaches Typesense at an address browsers cannot, such as a private network. Typesense allows cross-origin requests by default, and its `--cors-domains` flag restricts them to the store's domains.
+- the app embed **Search**, which loads the autocomplete on every page and holds the settings the results share
+- the app block **Search results**, which goes on the search and collection templates and draws the results
+
+Neither shows anything until the tool has published its storefront config, which it does at each start once the app is installed. The block reads the config the embed prints, so with the embed off the page shows the theme's own results. On a collection page other than Shopify's built-in `/collections/all`, the block also needs `settings.indexing.collections`, which is on by default.
+
+The browser tests run on Dawn 16.1.1, Horizon 4.4.0, Debut, Prestige and Impulse, each with the default **Search inputs**. A vintage theme such as Debut has no JSON templates, which app blocks need, so it gets the autocomplete and not the Search results block.
+
+### Theme settings
+
+The app embed **Search** has these settings, in the theme editor's order:
+
+| Setting               | Default                                   | What it does                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Search inputs**     | `form[action$="/search"] input[name="q"]` | A CSS selector of the theme's search inputs that get the autocomplete. The default matches the search forms of every tested theme                                                                                                                                                                                     |
+| **Sold-out products** | **Show last**                             | Where the autocomplete and the search page put a product none of whose indexed variants can be sold. **Show last** lists it after the others when sorted by relevance, and leaves it in place under the other sorts. **Hide** leaves it out, and out of the filter counts. **Show in place** leaves it where it ranks |
+| **Main color**        | the theme's                               | Suggestion headings and the row that opens all results, the button that shows the filtered results, checked filters, the price slider and the current page                                                                                                                                                            |
+| **Secondary color**   | the theme's                               | Text                                                                                                                                                                                                                                                                                                                  |
+| **Muted color**       | the theme's                               | Vendors, counts and no-results messages                                                                                                                                                                                                                                                                               |
+| **Highlight color**   | the theme's                               | Words that match the search                                                                                                                                                                                                                                                                                           |
+
+Collection pages keep sold-out products in place whatever **Sold-out products** says. Set it to match Search & Discovery's out-of-stock setting, because the app cannot read that.
+
+The four colors sit under **Colors**. An empty color derives from the text color, which is the theme's unless **Secondary color** is set.
+
+The app block **Search results** has these settings:
+
+| Setting                   | Default                | What it does                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Theme results to hide** | empty                  | A CSS selector of the theme's own results. Empty hides every other section of the search template, or only the section directly before the block's on a collection template                                                                                                                                                                                              |
+| **Filters**               | **Search & Discovery** | **Search & Discovery** shows the filters set up in Shopify's Search & Discovery app. **This app's own** shows vendor, product type, tags, price, options, availability, category and every metafield Search & Discovery can filter on                                                                                                                                    |
+| **Empty filter values**   | **Show at the end**    | Where a value goes that no product has once the shopper filters: **Show at the end**, **Hide** or **Show in default order**. It applies on collection pages, but not to a translatable filter on a page in another language, or to a filter for which Typesense returns 250 values or more. Match Search & Discovery's Empty values setting, which the block cannot read |
+
+### Autocomplete
+
+- It attaches to each input that **Search inputs** matches when its script runs. An input the theme adds later gets no autocomplete.
+- It searches from the first character, 200 milliseconds after the last keystroke, with one request to Typesense.
+- It lists up to 3 collections, 6 products, 2 pages and 2 blog posts, in that order, then a row that opens the search page for the terms. Pages and blog posts show only when indexed. With no match it shows "No results for" and the terms.
+- Products show one row per product, with an image, the highlighted title, the vendor and the price or price range. They follow **Sold-out products**, and leave out products that `seo.hidden` hides.
+- Products match on these fields, with these weights: `title` 8, `variant_title` 6, `vendor` 5, `product_type` 5, `tags` 4, `handle` 3, `sku` 3, `barcode` 3 and the description 1. Collections match on their title, handle and description, and pages and blog posts on their title.
+- The arrow keys move through the rows. Enter opens the marked row, or submits the theme's form when none is marked. Escape empties the input and closes the list, and the next Escape reaches the theme.
+- The theme's own predictive search never runs for these inputs. On Debut, with the theme's own product suggestions turned on, the clear button of the search page's field no longer follows typing.
+
+### Search results
+
+The block runs on the search page, and on a collection page when collections are indexed. On Shopify's built-in `/collections/all` page it runs always and lists the whole catalog. A collection the merchant creates with the handle `all` replaces that page and needs collections indexed like any other. It never runs on a collection filtered by a tag in its path, such as `/collections/shoes/red`, or on the vendor and product type pages under `/collections`.
+
+On the search template the block hides every other section, the theme's search box included, and draws its own box. On a collection template it hides only the section directly before its own, and the header, the footer and the other sections stay. A collection description that the theme draws only inside the hidden section, as Impulse does, shows above the results. Once Typesense first answers, the block removes the hidden theme results from the page, which stops theme scripts that keep loading more of them.
+
+- A card shows the product's image, the highlighted title, the vendor and the price. A page holds 24 products, with numbered pages, two on each side of the current one.
+- The URL keeps Shopify's own parameters, such as `q`, `page`, `sort_by` and `filter.v.price.gte`.
+- A collection page also shows the products that `seo.hidden` hides from search, as Shopify's does.
+
+### Filters
+
+With **Filters** set to **Search & Discovery**, a collection page reads the collection's filter list from Liquid, and the search page reads the store's list. The search page adds the true or false filters that only its first query's results have. The block drops a filter the index cannot serve. The index serves availability, price, vendor, product type, tag, category, every product option and every metafield definition Search & Discovery can filter on.
+
+- Values keep the merchant's order and labels. Values only Typesense finds come next, by count and then by name.
+- A filter combines its values with AND where Search & Discovery does. A swatch filter shows each value's image, or its color, or an empty dashed swatch.
+- A list shows 10 values, then **Show more** and **Show less**.
+- With **This app's own**, the block shows vendor, product type, tags, a price slider, up to 10 option lists, availability with **In stock** and **Out of stock**, category and every metafield filter but `seo.hidden`. A collection of more than 5,000 products, for which Shopify lists no filters, gets this set too. The search page has no such fallback.
+- The price filter is left out when the shopper pays in a currency other than the store's.
+- On a page in another language, the block drops from the URL and the search each option, product type or text metafield value that the index does not hold, such as a translated option value. Option values list under their names in the store's primary language.
+- Picking an option, price or availability value, or any variant metafield value, turns each card into the matching variant, with its image, price and link.
+- Below 750 pixels wide, the filters open in a full-screen dialog from a **Filters** button. From 750 pixels they sit in a column beside the results.
+
+### Sorts
+
+The search page sorts by **Relevance**, **Price, low to high**, **Price, high to low** or **Date, new to old**. The price sorts use each product's lowest price, and the date sort uses the publish date.
+
+A collection page lists the theme's sort options under Shopify's names in the page's language, and starts in the collection's default sort. Ties follow the manual order on a collection sorted manually, and the order products were created in elsewhere. A descending sort, and the best-selling sort, put tied products in the reverse of that order. In the date sorts a collection page uses the creation date. If the collection's default sort is one the index cannot serve, the page shows the theme's results.
+
+### When Typesense cannot be reached
+
+The block hides the theme's results until Typesense first answers. The theme's results come back in any of these cases:
+
+- the block's script fails to load
+- the app embed's config is missing or has an unknown version
+- the products' option names cannot be read
+- in a language other than the store's primary one, the filter values in the URL cannot be checked
+- the collection's default sort is one the index cannot serve
+- the first search fails
+
+The results page tries the nearest node first and then each node, with a 5 second connection timeout per attempt. So the theme's results can take several seconds to come back. If a later search fails, the last results stay, dimmed, under "Search is not available right now. Try again in a moment." until a search answers.
+
+The autocomplete tries the nearest node first and then each node in order. It moves on when a request fails or a node answers with a server error. It sets no timeout, so a node that accepts the connection and never answers holds the request. When the products search fails, the list closes and the error goes to the browser's console, and the theme's own suggestions stay off.
 
 ### Currencies
 
-In a market whose currency is not the store's, the autocomplete and the search results show each product at the price its product page shows there, fixed prices and rounding included. The shopper's browser asks Shopify's Storefront API for those prices on the store's own domain, without a token. On a store with a password, that works once the visitor has entered the password. Each price shows a moment after the results, and stays empty if the request fails. A product's price range there spans all its variants, `[hidden]` ones included, as the theme's product cards do. Shopify's search shows no price filter in such a market, and neither do the search results. The price sorts follow the store's own prices, and where a market sets fixed prices, a sort by price can put a product out of order against the price it shows. A market that keeps the store's currency but sets its own prices, through an adjustment or fixed prices, shows the store's prices.
+In a market whose currency is not the store's, the autocomplete and the search results show each product at the price its product page shows there, fixed prices and rounding included. The shopper's browser asks Shopify's Storefront API for those prices on the store's own domain, without a token. On a store with a password, that works once the visitor has entered the password. Each price shows a moment after the results, and stays empty if the request fails.
+
+- A product's price range there spans all its variants, `[hidden]` ones included, as the theme's product cards do.
+- Shopify's search shows no price filter in such a market, and neither do the search results.
+- The price sorts follow the store's own prices. Where a market sets fixed prices, a sort by price can put a product out of order against the price it shows.
+- A market that keeps the store's currency but sets its own prices, through an adjustment or fixed prices, shows the store's prices.
 
 ### Languages
 
-The storefront text comes in English, and a store language with no file of its own in `extensions/theme-app/locales/` shows it. To add a language, copy `en.default.json` to a file named after Shopify's code for the language, `fr.json` for French or `pt-BR.json` for Portuguese (Brazil). Set `language` in it to that code, translate each text and release the app with `pnpm deploy`. To change the wording in a language, edit its file and release again.
+The storefront text comes in English. A store language with no file of its own in `extensions/theme-app/locales/` shows the English text, and merchants cannot change it in Shopify's admin.
 
-- Keep `{{ terms }}`, the words the shopper typed, and `{{ number }}`, a count. A plural form that covers one number, such as Polish `one` or Arabic `two`, may leave `{{ number }}` out.
-- `count` and `show_results` have one key per plural form, from `count_zero` to `count_other`. Each language uses some of the forms. French uses `one`, `many` and `other`, and Polish uses `one`, `few`, `many` and `other`, as the [CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html) list them. Translate those. Delete the others, or translate them too for browsers with older plural rules, which may pick one. The English file keeps all six, because Shopify's theme check wants a key for each one the blocks print.
-- `pnpm test` names any key a file lacks or should not have, an empty text, any placeholder it drops or adds, a `language` other than the file's code, and a file named after a code Shopify never serves or one Node's `Intl` has no plural rules for.
+- The app marks its text with the language of the file it came from. On a store whose language has no file, browsers and screen readers treat that text as English. The shopper's search terms inside it keep the page's language.
+- The page's language also covers the screen reader names of the suggestions list and the filter column, and the placeholder of the results page's search box.
+- InstantSearch's own screen reader labels on the results page, such as its pagination's "Previous Page", stay English in every language.
+- On a right to left store, the autocomplete and the results follow the direction the theme sets on the page, as Horizon does. English text such as a product title keeps its word order, and the price slider runs left to right.
 
-The app marks the text it shows with the language of the file it came from, so on a store whose language has no file, browsers and screen readers treat it as English. The shopper's search terms inside that text keep the page's language. The page's language also covers the screen reader names of the suggestions list and the filter column, and the results page's search box placeholder, which sit on elements that hold the store's or the shopper's words too. InstantSearch's own screen reader labels on the results page, such as its pagination's "Previous Page", stay English in every language. On a right to left store, the autocomplete and the results block follow the direction the theme sets on the page, as Horizon does, and English text such as product titles keeps its word order. The price slider runs left to right on every page.
+#### Add a language
+
+To add a language, or to change the wording in one:
+
+1. Copy `extensions/theme-app/locales/en.default.json` to a file named after Shopify's code for the language, such as `fr.json` for French or `pt-BR.json` for Portuguese (Brazil). To change an existing language, open its file instead.
+2. Set `language` in it to that code.
+3. Translate each text. Keep `{{ terms }}`, the words the shopper typed, and `{{ number }}`, a count. A plural form that covers one number, such as Polish `one` or Arabic `two`, may leave `{{ number }}` out.
+4. `count` and `show_results` have one key per plural form, from `count_zero` to `count_other`. Translate the forms the language uses in the [CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html), such as `one`, `many` and `other` for French. Delete the others, or translate them too for browsers with older plural rules. The English file keeps all six, because Shopify's theme check wants a key for each one the blocks print.
+5. Run `pnpm test`. It names each of these problems:
+   - a key the file lacks or should not have
+   - an empty text
+   - a placeholder the text drops or adds
+   - a `language` other than the file's code
+   - a file named after a code that Shopify never serves, or that Node's `Intl` has no plural rules for
+6. Release the app with `pnpm deploy`. The storefront shows the new text in that language.
+
+## Operating
+
+### The status page
+
+Open the app in the store's admin to see the status page. It shows times in UTC, and reloads every 5 seconds while a build or a reconcile runs. Each load also runs the cluster check, which rebuilds an index whose schema or settings drifted, as the hourly run does.
+
+| Part                       | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Configuration problems** | a node that does not answer or is not ready, an admin key that lacks an action or a collection, or one that cannot list keys. It checks `typesense.nodes` and `typesense.nearest_node`, not the `storefront` nodes                                                                                                                                                                                                              |
+| **Cluster**                | **Healthy**, **Not ready** when a node reports it has not caught up, **Error** when the last check failed, with the error, or **Not probed**. Also the Typesense version, the nodes and the time of the last check                                                                                                                                                                                                              |
+| **Indexing**               | a row each for **Products**, **Collections**, **Blog posts** and **Pages**, with **Off** when the config file turns the resource off, and the number of items waiting to be read again. **Documents** gives the count or **Not built**. **Build** gives what the running build is doing and how many documents it has written, or the last build's status and time. **Last reconcile** gives the **Changes** and **Full** times |
+| **Product lookup**         | for a product id, handle or `/products/<handle>`, whether the product is indexed, every rule that keeps it out, and its documents with their variant, SKU, price, availability and update time                                                                                                                                                                                                                                  |
+| **Recent builds**          | the 20 newest finished builds of each resource, with status, reason, documents written and failed, start and end times, and error lines                                                                                                                                                                                                                                                                                         |
+| **Webhooks**               | the last time each topic arrived, recorded at most once a minute                                                                                                                                                                                                                                                                                                                                                                |
+
+| Action             | What it does                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| **Reindex all**    | builds every enabled index again from a full export, then switches search to it                               |
+| **Reindex**        | does the same for one resource. It is disabled when the resource is off                                       |
+| **Cancel**         | stops a running build before it switches search to the new index                                              |
+| **Reconcile now**  | runs the changes reconcile of every resource now                                                              |
+| **Full reconcile** | compares every indexed id of every resource with Shopify's, adds what is missing and removes what was deleted |
+
+A build goes through `pending`, `running` and `swapping` to `done`, `failed` or `cancelled`. Only one build per resource runs at a time.
+
+### Schedules
+
+All times are UTC.
+
+| When                                                                      | What runs                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| every `shopify.reconcile.content_interval_minutes` minutes, 15 by default | the products changes reconcile, and the blog posts and pages changes and full reconciles                            |
+| hourly, at minute 0                                                       | the cluster check, which also rebuilds an index whose schema or settings drifted. Each status page load runs it too |
+| daily at 03:00                                                            | the best-selling refresh                                                                                            |
+| daily at 03:30                                                            | the collections changes reconcile                                                                                   |
+| Sundays at 04:00                                                          | the products and collections full reconciles                                                                        |
+
+A change whose webhook was lost waits for the next run that covers it:
+
+| Lost change                                  | Repaired by                                              |
+| -------------------------------------------- | -------------------------------------------------------- |
+| a product created or edited                  | the next products changes reconcile                      |
+| a collection created or edited               | the next 03:30 run                                       |
+| a product or collection deleted              | the Sunday 04:00 run, or **Full reconcile**              |
+| a blog post or page added, edited or deleted | the next content run, which reads them without a webhook |
+
+A reconcile still running makes the next scheduled one of its kind skip. A run missed while the tool was down does not run later.
+
+### Restarts and downtime
+
+At each start, once the app is installed, the tool runs these steps in order:
+
+1. read the store's details
+2. check the search key, or mint one
+3. publish the storefront config
+4. drop the builds that a stop or a crash cut short
+5. check the cluster, and rebuild an index whose schema or settings drifted
+6. refresh the best-selling order
+7. build every missing index
+
+The steps run again on the first admin page load after a start. A step that fails is logged with its name.
+
+- There is nothing to back up. If the cluster loses the store's collections, the next start builds every missing index and mints a new search key.
+- A restart loses the ids waiting to be read again, and the admin sessions. The next changes reconcile reads the ids, and the next admin page load signs in again.
+- On `docker stop` the tool cancels its running builds and exports and exits, and search stays on the previous index. If the process is killed before it exits, the next start marks the build failed and drops its collection, and the build's `typesense-bulk-*` directory stays in `/tmp`.
+- Downtime loses no edits. Each changes reconcile starts from its last run's start, so the first run after a restart covers the downtime. Shopify delivers the webhooks it could not deliver again, for up to 4 hours. A delete whose webhook gave up waits for the full reconcile that [Schedules](#schedules) lists.
+- A first build that fails is tried 3 more times, then waits for a restart or **Reindex**. The hourly check does not build a missing index.
+
+### Logs
+
+The tool writes one JSON object per line to stdout, with `time`, `level`, `msg` and the fields of the message. `LOG_LEVEL` sets the lowest level written. Lines of a task carry `task`, and lines of a webhook carry `topic` and `webhookId`.
+
+Two libraries add plain text lines that `LOG_LEVEL` does not change. The server under the tool, `react-router-serve`, writes one when it starts listening and one per HTTP request, such as `GET /healthz 200`. Shopify's app library writes its own notes as plain text too. A log pipeline that parses JSON must skip every line that is not JSON.
+
+| Message                                                    | Meaning                                                                                                                       |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `store data removed`                                       | the uninstall or redact clean-up finished. `store data partly removed` lists what failed, and Shopify sends the webhook again |
+| `startup step failed`                                      | the step in `step` failed. Before the install this is expected                                                                |
+| `task failed`                                              | a task failed after its retries                                                                                               |
+| `documents not written`                                    | Typesense rejected some documents of a build                                                                                  |
+| `products built without the best-selling order`            | the build could not read the order, and the next refresh adds it                                                              |
+| `webhook failed, shopify sends it again`                   | a delivery failed and Shopify will retry it                                                                                   |
+| `scheduled reconcile skipped, the last run is still going` | a reconcile took longer than its interval                                                                                     |
+
+### Retries
+
+| What                                                            | Retries                                                                                                                                                                                                                |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Typesense requests                                              | 3 more tries, 1 second apart, after a server error or a lost connection. Each attempt other than an import is bounded by `typesense.connection_timeout_seconds`                                                        |
+| Typesense imports                                               | each request is bounded by `typesense.import.timeout_seconds`, client retries included. After a 502, 503 or 504 or a lost connection, more tries follow 10 to 60 seconds apart within `typesense.import.retry_seconds` |
+| Shopify Admin and Storefront API requests                       | 5 more tries from half a second, doubling, after throttling, a server error or a lost connection                                                                                                                       |
+| Builds, reads, reconciles and publishing                        | 3 more tries, after about 30 seconds, 1 minute and 2 minutes                                                                                                                                                           |
+| The `app/uninstalled`, `shop/redact` and `shop/update` webhooks | none. Shopify delivers a failed webhook again                                                                                                                                                                          |
+
+### Failure modes
+
+| Situation                                           | What shows                                                                                                 | What to do                                                                                                                                |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| A bad environment or config file                    | the process exits at start with the problems named                                                         | fix them and start again                                                                                                                  |
+| The app is not installed yet                        | `startup step failed` for the steps that need Shopify                                                      | install the app                                                                                                                           |
+| Typesense cannot be reached                         | **Error** under **Cluster**, and an unreachable node under **Configuration problems**                      | check the nodes and the network                                                                                                           |
+| The admin key lacks rights                          | the missing actions under **Configuration problems**                                                       | create the key as [The Typesense key](#the-typesense-key) shows                                                                           |
+| The Online Store sales channel is missing           | products and collections builds fail and are not retried                                                   | add the Online Store channel                                                                                                              |
+| Typesense rejects documents                         | the build is **done** with a failed count and up to 20 error lines, and `documents not written` in the log | fix the data named in the error lines                                                                                                     |
+| Too many variant metafield definitions              | products stop updating, see [Known limit](#known-limit)                                                    | remove filterable variant definitions, or rely on **Reindex**                                                                             |
+| `unauthenticated_read_product_listings` not granted | products build without a best-selling rank, and the best-selling refresh fails                             | approve the scope                                                                                                                         |
+| `read_content` not granted                          | blog post and page builds fail                                                                             | approve the scope, restart and **Reindex**                                                                                                |
+| The first build failed                              | the index stays **Not built**                                                                              | restart, or choose **Reindex**                                                                                                            |
+| The process was killed during a build               | the build is **failed** with `process restarted` at the next start                                         | delete any `typesense-bulk-*` directory left in `/tmp`                                                                                    |
+| `<namespace>_meta` was deleted                      | build history and bookmarks are gone, and a new search key is minted                                       | choose **Reindex all**. The tool recreates `<namespace>_meta`, and the rebuilds write the schema records the drift check compares against |
+| The client secret was rotated                       | Shopify requests fail with an authentication error                                                         | set the new secret and run the container again, as [The container](#the-container) shows                                                  |
+
+### Rotate the search key
+
+Storefront search fails from step 2 until the restart in step 3, so run them back to back. Pages that shoppers already have open keep the old key, and their searches fail until they load again.
+
+1. List the cluster's keys with `GET /keys` and the admin key, and note the id of the key described `typesense-shopify:<namespace>:search`.
+2. Delete it with `DELETE /keys/<id>`.
+3. Run `docker restart typesense-shopify`. The tool mints a new search key and publishes a new scoped key to the storefront. `GET /keys` lists one key with that description again, under a new id.
+
+### Rotate the admin key
+
+1. Create a new admin key as [Deployment](#deployment) step 2 shows.
+2. Run the container again with the new key in `TYPESENSE_ADMIN_API_KEY`, as [The container](#the-container) shows. The status page shows no **Configuration problems**.
+3. With the bootstrap key, find the old key's id in `GET /keys` by its `value_prefix`, the first four characters of the old key, and delete it with `DELETE /keys/<id>`. `GET /keys` no longer lists it.
+
+### Switch the cluster or the namespace
+
+1. Create an admin key for the new namespace, on the new cluster or the same one, as [Deployment](#deployment) step 2 shows. Keep the old admin key until step 4.
+2. In the config file, change `typesense.nodes` and `typesense.nearest_node`, and the `storefront` nodes if you set them, or change `namespace`.
+3. Run the container again with the new key in `TYPESENSE_ADMIN_API_KEY`, as [The container](#the-container) shows. The tool finds every index missing and builds each one, mints a search key and publishes the new config. Until the products build is done, storefront searches fail and shoppers see the theme's results. The status page then shows each build **done**.
+4. With the old admin key, on the old cluster or under the old namespace, delete the aliases and collections whose names start with `<old namespace>_` and the key described `typesense-shopify:<old namespace>:search`. The tool leaves them in place. Then delete the old admin key.
+
+Turning `settings.indexing.collections`, `settings.indexing.articles` or `settings.indexing.pages` off also leaves that index on the cluster, and the storefront's key can still search it. Delete its alias and collections by hand.
+
+### Uninstall and remove the data
+
+The tool deletes the store's data only while it runs, so keep the container running until the log shows the clean-up.
+
+1. Uninstall the app in the store's admin. With `cleanup_on_uninstall` on, the default, the tool deletes every alias and collection whose name starts with `<namespace>_`, and the search key, as soon as Shopify delivers `app/uninstalled`. With it off, Shopify sends `shop/redact` 48 hours later, and the tool deletes the same then, unless the Admin API still answers it, as it does once the app is installed again.
+2. With `LOG_LEVEL` at `info` or `debug`, wait until the log shows `store data removed`. At `warn` or `error` that line is not written, so wait until `GET /aliases` and `GET /collections` with the bootstrap key list nothing whose name starts with `<namespace>_`, and `GET /keys` lists no key described `typesense-shopify:<namespace>:search`. If `store data partly removed` keeps appearing, delete what is left by hand, as the paragraph below describes.
+3. Stop and remove the container.
+4. Delete the admin key with the bootstrap key. The tool never deletes it. `GET /keys` with the bootstrap key no longer lists it.
+
+To remove the data without waiting for `shop/redact`, or while the app stays installed, stop the container first, then delete the same aliases, collections and key by hand. A later install or start builds everything again.
+
+## What it creates in Typesense
+
+| Name                                                                                           | What it is                                                                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `<namespace>_products`, `<namespace>_collections`, `<namespace>_articles`, `<namespace>_pages` | the aliases the storefront searches                                                 |
+| `<alias>__<build id>`                                                                          | the collection a build writes, where the build id is its start time in milliseconds |
+| `<namespace>_meta`                                                                             | the tool's records. Do not edit it                                                  |
+| the key described `typesense-shopify:<namespace>:search`                                       | the parent of the storefront's scoped key                                           |
+
+The product collection holds one document per indexed variant. `id` is the variant's numeric Shopify id and `product_id` the product's, both as strings. Prices are numbers in the store's currency. The field families a developer filters on are:
+
+- text: `title`, `variant_title`, `handle`, `vendor`, `product_type`, `tags`, `sku`, `barcode` and `body_html_safe`, the description without markup
+- price: `price`, `compare_at_price`, `variants_min_price` and `variants_max_price`
+- options: `option1` to `option3`, `options.<name>` and `option_names`
+- stock: `inventory_available`, `product_available` and `inventory_policy`
+- order: `best_selling_rank`, `collection_positions.<collection id>`, `created_at`, `product_created_at` and `published_at`
+- collections and category: `collections`, `collection_ids` and `category.lvl0` to `category.lvl6`
+- named tags: `named_tags.<name>`, `named_numbers.<name>` and `named_booleans.<name>`
+- metafields: each product and variant metafield definition Search & Discovery can filter on, named after its filter parameter, such as `p.m.custom.material` for `filter.p.m.custom.material`
+
+A metaobject reference stores the metaobject's id, name and swatch, and a category metafield such as Color stores the taxonomy values Search & Discovery groups it by, per variant. Adding, removing or retyping a filterable definition rebuilds products. Renaming one, or switching it between a single value and a list, does not. [`server/sync/schema/products.ts`](server/sync/schema/products.ts) and [`server/sync/schema/content.ts`](server/sync/schema/content.ts) hold the full field lists.
 
 ## Upgrading
 
 Run the new version of the tool before you release the new storefront. A new storefront can filter and sort on fields that only a rebuilt index has, and `pnpm deploy` releases it together with the app's scopes and webhooks.
 
-1. Build the new image and replace the container. When it starts, the tool compares each index with what this version needs and rebuilds the ones that differ. Search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time. Wait for that. Some failures are retried for a few minutes. If Products or Collections stays **failed**, fix it before going on, because a new storefront can fail against the old index. Blog posts and pages need `read_content`, so on an upgrade that adds it, their builds can stay **failed** until step 4.
-2. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`.
-3. If the release adds scopes, open the app in the store's admin and approve them.
-4. After approving new scopes, restart the container and choose **Reindex all** on the status page. The builds in step 1 ran without those scopes and nothing rebuilds on its own when they are granted.
+1. In your clone, run `git fetch --tags`, check out the new release's tag, run `pnpm install` and build the image as [The container](#the-container) shows. If you changed files in your clone, such as a locale file, commit them on a branch and merge the tag into it instead. `docker images` lists the new build.
+2. Stop and remove the old container with `docker stop` and `docker rm`, then start the new one with the same environment and config file. Two containers at once cancel each other's bulk exports and drop each other's new collections. The new container publishes its storefront config at start. If the release changes that config's version, shoppers get the theme's own search from this step until step 4 releases the new storefront.
+3. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time.
 
-Upgrading from v0.1 rebuilds Products and Collections in step 1 and adds scopes, so it needs steps 3 and 4.
+   If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 5 grants it and step 6 rebuilds. From step 4 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index. On an upgrade that adds `read_content`, blog post and page builds can stay **failed** until step 6.
 
-## Scripts
+4. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`. The app's **Versions** page in the Dev Dashboard shows the new version as active.
+5. If the release adds scopes, open the app in the store's admin and approve them. The app's status page opens.
+6. After approving new scopes, run `docker restart typesense-shopify` and choose **Reindex all** on the status page. The builds in step 3 ran without those scopes, and granting a scope rebuilds nothing. Each build then shows **done** with a new time.
 
-| Script                  | What it does                                           |
-| ----------------------- | ------------------------------------------------------ |
-| `pnpm dev`              | Shopify CLI dev server behind a tunnel                 |
-| `pnpm build`            | production build                                       |
-| `pnpm start`            | serve the build                                        |
-| `pnpm deploy`           | build the storefront bundle and release an app version |
-| `pnpm typecheck`        | route type generation and `tsc`                        |
-| `pnpm lint`             | oxlint, with type-aware rules                          |
-| `pnpm format`           | oxfmt                                                  |
-| `pnpm test`             | unit and storefront tests                              |
-| `pnpm test:integration` | tests against a Typesense container                    |
-| `pnpm test:e2e`         | sync tests against a dev store                         |
-| `pnpm test:browser`     | storefront tests on a dev store's themes               |
-| `pnpm build:storefront` | build the storefront bundle and check its size         |
-| `pnpm docs:config`      | write `docs/configuration.md` from the config schema   |
-| `pnpm store:helper`     | release the test helper app's scopes                   |
-| `pnpm store:populate`   | fill a dev store with test data                        |
-| `pnpm store:clean`      | delete what `store:populate` created                   |
-| `pnpm store:themes`     | set up the dev store's test themes                     |
+Upgrading from v0.1 rebuilds Products and Collections in step 3 and adds scopes, so it needs steps 5 and 6.
 
-## Dev store
+## Contributing
 
-`pnpm store:populate` tops a dev store up to 5,200 variants (about 20 per product, some drafts, some hidden from the Online Store, a few with metafields) and adds:
-
-- 10 smart and 10 manual collections, and a "Best sellers" and a "Most relevant" collection over eight products, seven of which eight paid orders buy in different amounts,
-- a "Sorts" collection, sorted manually, of six products that join it in another order than they were created in, one of which gains a variant last, with three sharing a price and three a title,
-- definitions for four `ts_populate` product metafields and one variant metafield, so Search & Discovery can filter on them, with `ts_populate.fabric` referencing entries of a `ts_populate_fabric` metaobject type that have swatches,
-- four color entries with swatches and a T-shirt whose Color option is linked to them through its category metafield, a second T-shirt like it with only two variants, one of them sold out, and a third with its colors set on the product and no linked option,
-- a hat that cannot be sold and one in stock, both found by a search for "quillon", the sold-out one by its title,
-- a "Germany (test)" market in euros with rounding on, where one variant of each of those eight products has a fixed price,
-- French and Arabic, published at `/fr` and `/ar`, and a T-shirt whose Color option and its Teal value have French names,
-- a blog with 10 posts (a draft and a scheduled one among them) and 6 pages (one unpublished).
-
-Running it again only adds what is missing. A dev store takes five new orders a minute, so the orders take about two minutes. The helper sees only the last 60 days of orders, so after that a run adds the eight orders again, in the same proportions, and `pnpm store:clean` leaves the older ones. `pnpm store:clean` deletes what it created: orders and products tagged `ts-populate`, the `ts_populate` metafield definitions, the `ts_populate_fabric` type, and color and fabric entries, markets, collections, blogs, posts and pages whose handle starts with `ts-populate-`. It leaves the languages on. Deleting a blog also deletes any post you added to it.
-
-Search & Discovery has no API for its filters, so add these in the app by hand: a Color filter on the product option, with Forest and Olive grouped as Green, a Care filter on the product metafield with its values sorted manually and "Wool, wash cold" first, a Color filter on the category metafield, a Weight in grams filter on the product metafield, a Category filter, a Featured filter and a Fabric filter.
-
-The app only reads the store, so the scripts and the tests write through a separate test helper app:
-
-1. In the Dev Dashboard, under the organization that owns the store, create an app (for example "Typesense test helper") and install it on the dev store.
-2. Copy its client id and secret into `.env` as `SHOPIFY_TEST_HELPER_CLIENT_ID` and `SHOPIFY_TEST_HELPER_CLIENT_SECRET`. `SHOPIFY_TEST_STORE` defaults to `typesense-testing.myshopify.com`.
-3. Run `pnpm store:helper`. It releases a version of the helper with the scopes in `scripts/dev-store/helper.ts` through the Shopify CLI, then prints the scopes the store has not granted yet and the admin page where you accept them.
-4. In the Partner Dashboard, on the helper's "Protected customer data access" page, select "Protected customer data" in step 1. The orders need it, and a dev store needs no review.
-
-`pnpm test:e2e` checks the running app against the dev store: a title edit reaching every variant document, a burst of 50 updates causing one refetch, a product with 120 variants indexed and edited whole, a variant's stock going to zero and back, a product marked hidden from search when its `seo.hidden` metafield is set to 1 and searchable again when it is removed, a product metafield set through the API, products rebuilt with the field of a new metafield definition and again without it once the definition is deleted, the products of the "Best sellers" collection from `store:populate` ranked in Shopify's order after a start, and a delete removing every variant document. When the config file turns blog posts and pages on, it also checks that a scheduled run adds a new page and post, applies an edit, and removes an unpublished page and a deleted one. The same run removes a page and a post from `store:populate` after the test sets their `seo.hidden` to 1, and the scheduled products run picks up a variant metafield set through the API and a renamed metaobject. That test sets `shopify.reconcile.content_interval_minutes` in the config file to 1 while it runs, reloads the app `pnpm dev` serves, checks that two content runs start a minute apart, and puts the file back afterwards. It usually takes about four minutes. Stopping the suite during it leaves the interval at 1 in the file. Another, also only with blog posts and pages on, adds a tag to the config file's ignore tags and checks that `pnpm dev` rebuilds products and posts without the tagged ones, with the `seo.hidden` values the bulk export reads. It then puts the file back and checks that the next rebuild restores them. The suite needs `pnpm dev` running against the cluster in the config file, and the test helper app. Restart `pnpm dev` before the suite after any change to the theme extension, an edit under `extensions/` or under `packages/storefront` (which `pnpm dev` rebuilds into it), because Shopify stops sending the dev app webhooks once `shopify app dev` updates its preview. Products the suite creates are tagged `ts-e2e`, blogs, posts and pages it creates have handles starting with `ts-e2e-`, and all of them are deleted afterwards. Leftovers of an earlier run are deleted first. The suite skips itself with the reason when something is missing. Timings are written to `tests/e2e/.results.json`.
-
-`pnpm test:browser` runs Playwright in Chromium, Firefox and WebKit against the dev store's themes: on each one, the header search suggests products from Typesense as the shopper types, the arrow keys and Enter open the suggestion it marks, and the theme's own suggestions never search. On Dawn it also suggests a page and a blog post by their titles. On each one with the Search results block, the search page shows Typesense's results in place of the theme's, and the URL stays as it is while the shopper scrolls. The "Best sellers" and "Most relevant" collections list Typesense's results in the theme's order and keep what the theme shows above its products, and without Typesense they show the theme's own. On Dawn, the "Sorts" collection matches Shopify's order in its manual, title, price and date sorts, as does the first page of `/collections/all`, and a collection filtered by a tag in its path keeps the theme's results. `/collections/all` lists Dawn's own filters in the same order, Care's values in the same order and each swatch in Dawn's color. The search page shows Featured, as Dawn's does, and lists the sold-out hat after the one in stock, as the header search does. The app's own filters name the T-shirts' category and show each fabric in Dawn's color. On `/fr` the Color filter lists Teal under its English name and ignores Sarcelle in the URL. On Horizon in Arabic, the search page and the header search follow the page's right to left direction, while the English count, product titles, See all and price ranges read left to right, and the header search marks its English headings as English. On Dawn in Arabic, which stays left to right, the filters open from the left. In the "Germany (test)" market, Dawn's search page and header search show the Storefront API's euro prices, a fixed price among them, and no price filter. It needs `pnpm dev` running against the cluster in the config file, the test helper app and `SHOPIFY_STOREFRONT_PASSWORD` in `.env`. The browsers come from the nix shell, so run it inside `nix develop`. It skips itself with the reason when something is missing.
-
-The themes it runs on:
-
-- `pnpm store:themes` uploads unpublished copies of Dawn and Horizon from Shopify's repositories at pinned commits, and duplicates the store's Debut, each named `ts-test <theme> <version>`. On each copy it turns the app's embed on and every other app's embed off, and it adds the Search results block to the search and collection templates of Dawn and Horizon, with a copy of the collection template whose block shows the app's own filters, opened with `?view=ts-own-filters`. It runs the Shopify CLI, signed in to the store. An embed's id differs per app and has no API, so the first run stops with a theme editor link that turns the embed on: save there and run it again.
-- Prestige and Impulse are Theme Store trials, which the API and the CLI cannot copy. Start a trial of each, and in the theme editor turn the app's embed on and other search apps' embeds off, add the Search results block to the search template and, in a section right after the product grid, to the collection template, and save. Then list them in `.env` as `SHOPIFY_TEST_TRIAL_THEMES=Prestige=<theme id>,Impulse=<theme id>`.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers local development, the scripts, the tests, the dev store and the code conventions. To try the tool on a dev store, follow its [Development](CONTRIBUTING.md#development) section. Report bugs and ask questions in [GitHub issues](https://github.com/typesense/typesense-shopify-app/issues).
 
 ## License
 
