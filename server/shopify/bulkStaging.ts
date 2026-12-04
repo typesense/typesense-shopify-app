@@ -1,6 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createWriteStream } from "node:fs";
-import { type FileHandle, mkdtemp, open, rm } from "node:fs/promises";
+import { type FileHandle, open, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
@@ -97,25 +97,33 @@ const groupByRoot = (
 };
 
 // ungrouped bulk output lists children anywhere in the file. staged on disk they can be read back per parent
-// while memory holds only the offsets. the caller removes the staged export
+// while memory holds only the offsets. the file is unlinked once both handles are open, and the system frees it
+// when the process ends however it ends. the caller removes the staged export to free it sooner
 export const stageBulk = async <E>(read: LineReader<E>): Promise<Result<StagedExport, E>> => {
-  const dir = await mkdtemp(join(tmpdir(), "typesense-bulk-"));
-  const path = join(dir, "lines.jsonl");
+  const path = join(tmpdir(), `typesense-bulk-${randomUUID()}.jsonl`);
+  const writer = await open(path, "wx", 0o600);
+  const reader = await open(path, "r").catch(async (error: unknown) => {
+    await Promise.allSettled([writer.close(), unlink(path)]);
+    throw error;
+  });
+  await unlink(path).catch(async (error: unknown) => {
+    await Promise.allSettled([reader.close(), writer.close()]);
+    await Promise.allSettled([unlink(path)]);
+    throw error;
+  });
   const parents: Spans = [];
   const children = new Map<string, Spans>();
   let offset = 0;
-  let file: FileHandle | undefined;
   let removed = false;
   const remove = async () => {
     if (removed) {
       return;
     }
     removed = true;
-    await file?.close();
-    await rm(dir, { recursive: true, force: true });
+    await reader.close();
   };
 
-  const out = createWriteStream(path);
+  const out = writer.createWriteStream();
   let writeFailed: unknown;
   out.on("error", (error) => {
     writeFailed = error;
@@ -147,16 +155,14 @@ export const stageBulk = async <E>(read: LineReader<E>): Promise<Result<StagedEx
     }
     out.end();
     await finished(out);
-    file = await open(path, "r");
     staged = true;
-    const opened = file;
 
     const pageAt = async (start: number, { pageSize, depth }: PageOptions): Promise<Array<BulkGroup>> => {
-      const lines = await readSpans(opened, parents.slice(start, start + pageSize * 2));
+      const lines = await readSpans(reader, parents.slice(start, start + pageSize * 2));
       const childrenOf = async (ids: ReadonlyArray<string>) => {
         const lists: Array<Array<BulkLine>> = [];
         for (const id of ids) {
-          lists.push(await readSpans(opened, children.get(id) ?? []));
+          lists.push(await readSpans(reader, children.get(id) ?? []));
         }
         return lists.flat();
       };
@@ -178,7 +184,11 @@ export const stageBulk = async <E>(read: LineReader<E>): Promise<Result<StagedEx
     return Result.ok({ lines: result.value, pages, remove });
   } finally {
     if (!staged) {
+      // a write in flight fails with an error the listener above records, and close follows it
       out.destroy();
+      if (!out.closed) {
+        await new Promise<void>((resolve) => out.once("close", () => resolve()));
+      }
       await remove();
     }
   }

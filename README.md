@@ -339,7 +339,7 @@ No image is published, so build one from the release you deploy. Run exactly one
    ```
 
 2. Make `typesense-shopify.json` readable by uid 1000, the image's `node` user.
-3. Start the container with the four required variables and the config file. Its `/tmp` must have room for the bulk exports of every enabled resource at once, because the first start and **Reindex all** build them together.
+3. Start the container with the four required variables and the config file. Its `/tmp` must have room for the bulk exports of every enabled resource at once, which the first start and **Reindex all** build together. The tool unlinks each export file once it opens it, so `ls` and `du` do not show it, while `df` counts its space until the build ends or the process stops.
 
    ```sh
    docker run -d --name typesense-shopify -p 3000:3000 \
@@ -545,7 +545,7 @@ The steps run again on the first admin page load after a start. A step that fail
 
 - There is nothing to back up. If the cluster loses the store's collections, the next start builds every missing index and mints a new search key.
 - A restart loses the ids waiting to be read again, and the admin sessions. The next changes reconcile reads the ids, and the next admin page load signs in again.
-- On `docker stop` the tool cancels its running builds and exports and exits, and search stays on the previous index. If the process is killed before it exits, the next start marks the build failed and drops its collection, and the build's `typesense-bulk-*` directory stays in `/tmp`.
+- On `docker stop` the tool cancels its running builds and exports and exits, and search stays on the previous index. If the process is killed before it exits, the next start marks the build failed and drops its collection.
 - Downtime loses no edits. Each changes reconcile starts from its last run's start, so the first run after a restart covers the downtime. Shopify delivers the webhooks it could not deliver again, for up to 4 hours. A delete whose webhook gave up waits for the full reconcile that [Schedules](#schedules) lists.
 - A first build that fails is tried 3 more times, then waits for a restart or **Reindex**. The hourly check does not build a missing index.
 
@@ -589,7 +589,7 @@ Two libraries add plain text lines that `LOG_LEVEL` does not change. The server 
 | `unauthenticated_read_product_listings` not granted | products build without a best-selling rank, and the best-selling refresh fails                             | approve the scope                                                                                                                         |
 | `read_content` not granted                          | blog post and page builds fail                                                                             | approve the scope, restart and **Reindex**                                                                                                |
 | The first build failed                              | the index stays **Not built**                                                                              | restart, or choose **Reindex**                                                                                                            |
-| The process was killed during a build               | the build is **failed** with `process restarted` at the next start                                         | delete any `typesense-bulk-*` directory left in `/tmp`                                                                                    |
+| The process was killed during a build               | the build is **failed** with `process restarted` at the next start                                         | nothing for a first build or a drift rebuild, which the next start runs again. Choose **Reindex** again for one you started               |
 | `<namespace>_meta` was deleted                      | build history and bookmarks are gone, and a new search key is minted                                       | choose **Reindex all**. The tool recreates `<namespace>_meta`, and the rebuilds write the schema records the drift check compares against |
 | The client secret was rotated                       | Shopify requests fail with an authentication error                                                         | set the new secret and run the container again, as [The container](#the-container) shows                                                  |
 
