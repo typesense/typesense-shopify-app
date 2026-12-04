@@ -4,6 +4,7 @@ import { decode } from "../lib/decode";
 import type { Debouncer } from "../lib/debouncer";
 import type { Logger } from "../lib/log";
 import { exponentialBackoff, retrying } from "../lib/retry";
+import type { ShopifyAdminError } from "../shopify/admin";
 import type { ShopDetails } from "../shopify/shopDetails";
 import type { Builds } from "../state/builds";
 import { REFETCH_IDS_KEPT, type RefetchState, stateIds } from "../state/documents";
@@ -75,6 +76,14 @@ const swappedAt = (built: Result<BuildOutcome | null, FullReindexError>): string
   }
   return built.error instanceof BuildFinishFailed ? built.error.startedAt : undefined;
 };
+
+// no answer, throttling or a server error says nothing of whether the app is installed
+const inconclusive = (error: ShopifyAdminError): boolean =>
+  error._tag !== "DecodeFailed" &&
+  (error.status === null ||
+    error.status === 429 ||
+    error.status >= 500 ||
+    (error._tag === "ShopifyGraphqlError" && error.transient));
 
 export const createTasks = ({
   fullReindex,
@@ -282,12 +291,16 @@ export const createTasks = ({
     "lifecycle.uninstall": ({ shopifyShopId }, signal) =>
       alone(signal, async () => (cleanupOnUninstall ? cleanup.removeStoreData(shopifyShopId) : Result.ok(null))),
     // shopify does not say whether a reinstall within the 48 hours cancels the redact.
-    // an admin api that answers means the app is installed
+    // an admin api that answers means the app is installed. a failed redact is sent again
     "lifecycle.redact-shop": async ({ shopifyShopId }, signal) => {
       const installed = await shopDetails.refresh();
       if (installed.isOk()) {
         log.info("shop data kept, the app is installed", { shopifyShopId });
         return Result.ok(null);
+      }
+      if (inconclusive(installed.error)) {
+        log.info("shop data kept, the install could not be checked", { shopifyShopId });
+        return installed;
       }
       return alone(signal, () => cleanup.removeStoreData(shopifyShopId));
     },

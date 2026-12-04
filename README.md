@@ -238,19 +238,19 @@ A new scope waits for approval in the store's admin, which asks the next time th
 
 ### Webhook topics
 
-| Topic                                                             | What the tool does                                                                                      |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `products/create`, `products/update`                              | reads the product again after a quiet window                                                            |
-| `collections/create`, `collections/update`                        | reads the collection again, and the products that joined or left it                                     |
-| `variants/in_stock`, `variants/out_of_stock`                      | reads the variant's product again                                                                       |
-| `inventory_levels/update`                                         | reads the products of the inventory item again                                                          |
-| `products/delete`, `collections/delete`                           | deletes the documents at once. A build running then repeats the delete after it swaps                   |
-| `bulk_operations/finish`                                          | wakes the build waiting on that export                                                                  |
-| `metafield_definitions/create`, `/update`, `/delete`              | after a quiet window, rebuilds products if the fields changed and publishes the storefront config again |
-| `shop/update`                                                     | reads the store's details again and checks the indexes for drift                                        |
-| `app/uninstalled`                                                 | deletes the store's data from the cluster when `cleanup_on_uninstall` is on                             |
-| `shop/redact`                                                     | deletes the store's data unless the app is installed again                                              |
-| `app/scopes_update`, `customers/data_request`, `customers/redact` | answered and ignored. The tool holds no customer data                                                   |
+| Topic                                                             | What the tool does                                                                                                                                                                                                  |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `products/create`, `products/update`                              | reads the product again after a quiet window                                                                                                                                                                        |
+| `collections/create`, `collections/update`                        | reads the collection again, and the products that joined or left it                                                                                                                                                 |
+| `variants/in_stock`, `variants/out_of_stock`                      | reads the variant's product again                                                                                                                                                                                   |
+| `inventory_levels/update`                                         | reads the products of the inventory item again                                                                                                                                                                      |
+| `products/delete`, `collections/delete`                           | deletes the documents at once. A build running then repeats the delete after it swaps                                                                                                                               |
+| `bulk_operations/finish`                                          | wakes the build waiting on that export                                                                                                                                                                              |
+| `metafield_definitions/create`, `/update`, `/delete`              | after a quiet window, rebuilds products if the fields changed and publishes the storefront config again                                                                                                             |
+| `shop/update`                                                     | reads the store's details again and checks the indexes for drift                                                                                                                                                    |
+| `app/uninstalled`                                                 | deletes the store's data from the cluster when `cleanup_on_uninstall` is on                                                                                                                                         |
+| `shop/redact`                                                     | deletes the store's data unless the app is installed again. When the Admin API cannot be reached, is throttled or answers with a server error, it keeps the data and fails the delivery, and Shopify sends it again |
+| `app/scopes_update`, `customers/data_request`, `customers/redact` | answered and ignored. The tool holds no customer data                                                                                                                                                               |
 
 The tool drops a delivery it has already handled, by its webhook id, for 4 hours. Shopify sends a failed delivery again up to 8 times over 4 hours. Metaobjects have no subscription, so the products changes reconcile reads the metaobjects changed since its last run.
 
@@ -620,7 +620,7 @@ Turning `settings.indexing.collections`, `settings.indexing.articles` or `settin
 
 The tool deletes the store's data only while it runs, so keep the container running until the log shows the clean-up.
 
-1. Uninstall the app in the store's admin. With `cleanup_on_uninstall` on, the default, the tool deletes every alias and collection whose name starts with `<namespace>_`, and the search key, as soon as Shopify delivers `app/uninstalled`. With it off, Shopify sends `shop/redact` 48 hours later, and the tool deletes the same then, unless the Admin API still answers it, as it does once the app is installed again.
+1. Uninstall the app in the store's admin. With `cleanup_on_uninstall` on, the default, the tool deletes every alias and collection whose name starts with `<namespace>_`, and the search key, as soon as Shopify delivers `app/uninstalled`. With it off, Shopify sends `shop/redact` 48 hours later, and the tool deletes the same then, unless the Admin API still answers it, as it does once the app is installed again. When the Admin API cannot be reached, is throttled or answers with a server error, the tool keeps the data and fails the delivery, and Shopify sends `shop/redact` again over the next 4 hours. If none of them removes the data, delete it by hand, as the paragraph below describes.
 2. With `LOG_LEVEL` at `info` or `debug`, wait until the log shows `store data removed`. At `warn` or `error` that line is not written, so wait until `GET /aliases` and `GET /collections` with the bootstrap key list nothing whose name starts with `<namespace>_`, and `GET /keys` lists no key described `typesense-shopify:<namespace>:search`. If `store data partly removed` keeps appearing, delete what is left by hand, as the paragraph below describes.
 3. Stop and remove the container.
 4. Delete the admin key with the bootstrap key. The tool never deletes it. `GET /keys` with the bootstrap key no longer lists it.

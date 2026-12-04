@@ -26,7 +26,8 @@ const harness = (graphql: Reply, token: Reply = () => Response.json({ access_tok
       calls.tokens.push(init?.body instanceof URLSearchParams ? init.body.toString() : "");
       issued += 1;
       const reply = await token(issued, init?.signal);
-      if (reply.status !== 200) {
+      // a 200 json reply stands for an issued token
+      if (reply.status !== 200 || reply.headers.get("content-type") !== "application/json") {
         return reply;
       }
       return Response.json({ access_token: `token-${issued}`, scope: "read_products", expires_in: 86399 });
@@ -52,6 +53,12 @@ const Shop = z.object({ shop: z.object({ name: z.string() }) });
 
 const internal = () =>
   Response.json({ errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] });
+
+// a body that breaks after its headers
+const cutOff = () =>
+  new ReadableStream({
+    start: (controller) => controller.error(new Error("socket hang up")),
+  });
 
 const query = (admin: ReturnType<typeof harness>["admin"]) =>
   admin.graphql("query { shop { name } }", { schema: Shop });
@@ -144,6 +151,23 @@ describe("shopify admin", () => {
     expect(calls.queries).toHaveLength(0);
   });
 
+  it("retries a token answer that is cut off", async () => {
+    const { calls, admin } = harness(ok, (call) => (call === 1 ? new Response(cutOff()) : Response.json({})));
+    expect((await settle(query(admin))).isOk()).toBe(true);
+    expect(calls.tokens).toHaveLength(2);
+    expect(calls.queries).toEqual(["token-2"]);
+  });
+
+  it("does not retry a token answer that is a whole page but not json", async () => {
+    const { calls, admin } = harness(
+      ok,
+      () => new Response("<html>log in</html>", { headers: { "content-type": "text/html" } }),
+    );
+    const result = await settle(query(admin));
+    expect(result.isErr() && result.error).toMatchObject({ _tag: "ShopifyAuthError", status: 200 });
+    expect(calls.tokens).toHaveLength(1);
+  });
+
   it("does not retry a token request the shop answers with 401", async () => {
     const { calls, admin } = harness(ok, () => new Response("unauthorized", { status: 401 }));
     const result = await settle(query(admin));
@@ -197,6 +221,17 @@ describe("shopify admin", () => {
     const result = await settle(admin.storefront("query { shop { name } }", { schema: Shop }));
     expect(result.isOk()).toBe(true);
     expect(calls.storefront).toHaveLength(2);
+  });
+
+  it("retries a 200 that is cut off or is not json, and gives it no status", async () => {
+    const replies = [
+      () => new Response(cutOff(), { headers: { "content-type": "application/json" } }),
+      () => new Response("<html>maintenance</html>", { headers: { "content-type": "text/html" } }),
+    ];
+    const { calls, admin } = harness((call) => replies[call % 2]?.() ?? ok());
+    const result = await settle(query(admin));
+    expect(result.isErr() && result.error).toMatchObject({ _tag: "ShopifyGraphqlError", status: null });
+    expect(calls.queries).toHaveLength(6);
   });
 
   it("gives up after five retries", async () => {

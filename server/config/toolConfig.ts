@@ -193,7 +193,7 @@ export const ToolConfigFile = z
       .meta({ description: "The settings the tool runs with." }),
     cleanup_on_uninstall: z.boolean().default(true).meta({
       description:
-        "Delete every collection and alias whose name starts with `<namespace>_`, and the search key, from the cluster when the app is uninstalled. With `false` they stay until Shopify sends `shop/redact` 48 hours after the uninstall. The tool, if it still runs then, deletes them unless the Admin API answers it, as it does once the app is installed again. The admin key is never deleted.",
+        "Delete every collection and alias whose name starts with `<namespace>_`, and the search key, from the cluster when the app is uninstalled. With `false` they stay until Shopify sends `shop/redact` 48 hours after the uninstall. The tool, if it still runs then, deletes them unless the Admin API answers it, as it does once the app is installed again. They also stay when the Admin API cannot be reached, is throttled or answers with a server error, and Shopify sends `shop/redact` again. The admin key is never deleted.",
     }),
   })
   .superRefine((file, ctx) => {

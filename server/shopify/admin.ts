@@ -113,11 +113,14 @@ const toError = (reported: unknown): ShopifyAdminError =>
         return new ShopifyAuthError({ status: 401, message: "access token rejected", tokenRejected: true });
       }
       const graphql = errors.graphQLErrors ?? [];
+      const status = errors.networkStatusCode ?? null;
+      // a 2xx without graphql errors is a body cut off, not json or without data, and counts as a lost connection
+      const cutOff = graphql.length === 0 && status !== null && status < 300;
       return new ShopifyGraphqlError({
-        status: errors.networkStatusCode ?? null,
+        status: cutOff ? null : status,
         message: graphql.length > 0 ? graphql.map((e) => e.message).join("; ") : (errors.message ?? "request failed"),
         transient:
-          errors.networkStatusCode === 429 ||
+          status === 429 ||
           graphql.some((e) => e.extensions?.code === "THROTTLED" || e.extensions?.code === "INTERNAL_SERVER_ERROR"),
       });
     },
@@ -184,11 +187,16 @@ export const createShopifyAdmin = ({ config, fetch, now, log }: ShopifyAdminDeps
         }),
       catch: authError(null),
     })
+      // a body cut off is a lost connection, whatever the status said. a whole body that is not json is an answer
       .then(
         Result.andThenAsync(async (response: Response) =>
           response.status >= 400
             ? Result.err(authError(response.status)(await bodyText(response)))
-            : Result.tryPromise({ try: (): Promise<unknown> => response.json(), catch: authError(response.status) }),
+            : Result.tryPromise({ try: () => response.text(), catch: authError(null) }).then(
+                Result.andThen((text: string) =>
+                  Result.try({ try: (): unknown => JSON.parse(text), catch: authError(response.status) }),
+                ),
+              ),
         ),
       )
       .then(Result.andThen((json: unknown) => decode(TokenResponse, json, "shopify access token response")))
