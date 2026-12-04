@@ -186,9 +186,12 @@ const outcomeOf = (answers: Answers): SearchOutcome => {
 
 const urlOf = (node: StorefrontNode): string => `${node.protocol}://${node.host}:${node.port}${node.path ?? ""}`;
 
+// typesense's search client gives a node as long on the results page
+const NODE_TIMEOUT_MS = 5_000;
+
 // as typesense's search client does, the key goes in the query string and the body as text/plain, which spares the
-// browser a cors preflight. the nearest node is tried first, and a node that does not answer or answers 5xx hands the
-// request to the next one
+// browser a cors preflight. the nearest node is tried first, and a node that does not answer within 5 seconds or
+// answers 5xx hands the request to the next one
 export const search = async (
   config: StorefrontConfig,
   q: string,
@@ -201,34 +204,50 @@ export const search = async (
   const body = JSON.stringify({ searches: sent.map(([, params]) => params) });
   let outcome = failed("no typesense node");
   for (const node of nearest_node === undefined ? nodes : [nearest_node, ...nodes]) {
+    if (signal.aborted) {
+      return outcome;
+    }
     const url = `${urlOf(node)}/multi_search`;
-    let response: Response;
+    // AbortSignal.any would join the two, and safari has it only from 17.4
+    const attempt = new AbortController();
+    const abort = () => attempt.abort();
+    const timer = setTimeout(abort, NODE_TIMEOUT_MS);
+    signal.addEventListener("abort", abort, { once: true });
     try {
-      response = await fetch(`${url}?${query}`, { method: "POST", body, signal });
-    } catch (cause) {
-      outcome = failed(`typesense at ${url} did not answer`, cause);
-      if (signal.aborted) {
-        return outcome;
+      let response: Response;
+      try {
+        response = await fetch(`${url}?${query}`, { method: "POST", body, signal: attempt.signal });
+      } catch (cause) {
+        outcome = failed(`typesense at ${url} did not answer`, cause);
+        continue;
       }
-      continue;
-    }
-    if (!response.ok) {
-      outcome = failed(`typesense at ${url} answered ${response.status}`);
-      if (response.status < 500) {
-        return outcome;
+      if (!response.ok) {
+        outcome = failed(`typesense at ${url} answered ${response.status}`);
+        if (response.status < 500) {
+          return outcome;
+        }
+        continue;
       }
-      continue;
-    }
-    try {
-      const { results }: { readonly results: unknown } = await response.json();
-      if (!Array.isArray(results) || results.length !== sent.length) {
-        return failed(`typesense at ${url} answered with an unreadable body`);
+      try {
+        const { results }: { readonly results: unknown } = await response.json();
+        if (!Array.isArray(results) || results.length !== sent.length) {
+          return failed(`typesense at ${url} answered with an unreadable body`);
+        }
+        // typesense answers the searches in the order they were sent
+        const answers: Answers = Object.fromEntries(sent.map(([section], index) => [section, results[index]]));
+        return outcomeOf(answers);
+      } catch (cause) {
+        if (attempt.signal.aborted) {
+          outcome = failed(`typesense at ${url} did not answer`, cause);
+          continue;
+        }
+        return failed(`typesense at ${url} answered with an unreadable body`, cause);
       }
-      // typesense answers the searches in the order they were sent
-      const answers: Answers = Object.fromEntries(sent.map(([section], index) => [section, results[index]]));
-      return outcomeOf(answers);
-    } catch (cause) {
-      return failed(`typesense at ${url} answered with an unreadable body`, cause);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      // an error answer's body is left unread and would keep its connection open
+      attempt.abort();
     }
   }
   return outcome;

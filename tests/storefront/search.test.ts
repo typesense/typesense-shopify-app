@@ -13,15 +13,31 @@ interface Call {
   readonly init: RequestInit | undefined;
 }
 
-const stubFetch = (respond: (url: URL, index: number) => Response | Promise<Response>): ReadonlyArray<Call> => {
+const stubFetch = (
+  respond: (url: URL, index: number, init: RequestInit | undefined) => Response | Promise<Response>,
+): ReadonlyArray<Call> => {
   const calls: Array<Call> = [];
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input);
     calls.push({ url, init });
-    return respond(url, calls.length - 1);
+    return respond(url, calls.length - 1, init);
   });
   return calls;
 };
+
+// a node that takes the connection and never answers, until the request is aborted
+const hang = (init: RequestInit | undefined) =>
+  new Promise<Response>((_, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+  });
+
+// a body that never ends, until the request is aborted
+const stalled = (init: RequestInit | undefined) =>
+  new ReadableStream({
+    start: (controller) => {
+      init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+    },
+  });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -69,6 +85,7 @@ const answered = {
 const signal = () => new AbortController().signal;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -240,6 +257,69 @@ describe("storefront search", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("gives a node 5 seconds to answer, then hands the request to the next", async () => {
+    vi.useFakeTimers();
+    const calls = stubFetch((_, index, init) => (index === 0 ? hang(init) : json(answered)));
+    const outcome = search(testConfig(), "jack", "last", signal());
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(2);
+    expect((await outcome).ok).toBe(true);
+    expect(calls[0]?.init?.signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives a node 5 seconds to send its body, then hands the request to the next", async () => {
+    vi.useFakeTimers();
+    const calls = stubFetch((_, index, init) => (index === 0 ? new Response(stalled(init)) : json(answered)));
+    const outcome = search(testConfig(), "jack", "last", signal());
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toHaveLength(2);
+    expect((await outcome).ok).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives every node its own 5 seconds", async () => {
+    vi.useFakeTimers();
+    const calls = stubFetch((_, _index, init) => hang(init));
+    let settled = false;
+    const outcome = search(testConfig(), "jack", "last", signal()).then((done) => {
+      settled = true;
+      return done;
+    });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.init?.signal?.aborted).toBe(false);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const failed = await outcome;
+    expect(!failed.ok && failed.error.message).toBe(
+      "typesense at https://b.example.com:443/ts/multi_search did not answer",
+    );
+  });
+
+  it("aborts an error answer it does not read before it tries the next node", async () => {
+    const calls = stubFetch((_, index, init) =>
+      index === 0 ? new Response(stalled(init), { status: 503 }) : json(answered),
+    );
+    expect((await search(testConfig(), "jack", "last", signal())).ok).toBe(true);
+    expect(calls[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it("aborts the node it is waiting on when the search is aborted", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const calls = stubFetch((_, _index, init) => hang(init));
+    const outcome = search(testConfig(), "jack", "last", controller.signal);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(calls).toHaveLength(2);
+    controller.abort();
+    expect((await outcome).ok).toBe(false);
+    expect(calls.map((call) => call.init?.signal?.aborted)).toEqual([true, true]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops at a node that refuses the request", async () => {
     const calls = stubFetch(() => json({ message: "Forbidden" }, 401));
     const outcome = await search(testConfig(), "jack", "last", signal());
@@ -265,6 +345,16 @@ describe("storefront search", () => {
     });
     const outcome = await search(testConfig(), "jack", "last", controller.signal);
     expect(outcome.ok).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops when the search is aborted as a node answers 5xx", async () => {
+    const controller = new AbortController();
+    const calls = stubFetch(() => {
+      controller.abort();
+      return json({ message: "busy" }, 503);
+    });
+    expect((await search(testConfig(), "jack", "last", controller.signal)).ok).toBe(false);
     expect(calls).toHaveLength(1);
   });
 

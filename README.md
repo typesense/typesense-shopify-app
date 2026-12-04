@@ -443,9 +443,9 @@ The block hides the theme's results until Typesense first answers. The theme's r
 - the collection's default sort is one the index cannot serve
 - the first search fails
 
-The results page tries the nearest node first and then each node, with a 5 second connection timeout per attempt. So the theme's results can take several seconds to come back. If a later search fails, the last results stay, dimmed, under "Search is not available right now. Try again in a moment." until a search answers.
+The results page tries the nearest node first and then each node, with 5 seconds per attempt. So the theme's results can take several seconds to come back. If a later search fails, the last results stay, dimmed, under "Search is not available right now. Try again in a moment." until a search answers.
 
-The autocomplete tries the nearest node first and then each node in order. It moves on when a request fails or a node answers with a server error. It sets no timeout, so a node that accepts the connection and never answers holds the request. When the products search fails, the list closes and the error goes to the browser's console, and the theme's own suggestions stay off.
+The autocomplete tries the nearest node first and then each node in order. It moves on when a request fails, when a node answers with a server error, and when a node has not answered in full after 5 seconds, as the results page does. When the products search fails, the list closes and the error goes to the browser's console, and the theme's own suggestions stay off.
 
 ### Currencies
 
