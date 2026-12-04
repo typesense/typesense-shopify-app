@@ -78,7 +78,7 @@ export interface RunOptions {
 }
 
 export interface FullReindex {
-  // null when the resource is not indexed
+  // null when the resource is not indexed, or when a startup build finds its index built or being built
   run(
     resource: SyncResource,
     reason: BuildReason,
@@ -591,6 +591,24 @@ export const createFullReindex = ({
     return Result.ok({ buildId: b.buildId, resource: b.resource, startedAt: started.startedAt, report });
   };
 
+  // a startup build is for a missing index. the hourly check and a retry of the same first build can both start one,
+  // and the one that runs second finds the index the other made or is making. a live build lets go of the lock before
+  // its record says DONE, and it is checked before the records are read. a newest build with an error, such as a step
+  // after the swap that failed, is built again
+  const nothingToBuild = async (
+    resource: SyncResource,
+    alias: string,
+  ): Promise<Result<boolean, TypesenseRequestError | StateStoreError>> => {
+    const found = await searchable(cluster, alias);
+    if (found.isErr() || !found.value) {
+      return found;
+    }
+    if (builds.active().some((build) => build.resource === resource)) {
+      return Result.ok(true);
+    }
+    return (await builds.recent(resource)).map(([newest]) => newest?.status === "DONE" && newest.error === undefined);
+  };
+
   const run: FullReindex["run"] = async (resource, reason, { signal } = {}) => {
     if (!resourceEnabled(settings, resource)) {
       log.info("resource is not indexed, nothing to build", { resource });
@@ -609,6 +627,16 @@ export const createFullReindex = ({
       return definitions;
     }
     const alias = resourceName(ns.value, resource);
+    if (reason === "startup") {
+      const skip = await nothingToBuild(resource, alias);
+      if (skip.isErr()) {
+        return skip;
+      }
+      if (skip.value) {
+        log.info("the index exists, nothing to build", { resource });
+        return Result.ok(null);
+      }
+    }
     const reserved = await builds.reserve(resource, reason, (id) => physicalName(alias, id));
     if (reserved.isErr()) {
       return reserved;

@@ -496,13 +496,13 @@ Open the app in the store's admin to see the status page. It shows times in UTC,
 | **Recent builds**          | the 20 newest finished builds of each resource, with status, reason, documents written and failed, start and end times, and error lines                                                                                                                                                                                                                                                                                         |
 | **Webhooks**               | the last time each topic arrived, recorded at most once a minute                                                                                                                                                                                                                                                                                                                                                                |
 
-| Action             | What it does                                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------- |
-| **Reindex all**    | builds every enabled index again from a full export, then switches search to it                               |
-| **Reindex**        | does the same for one resource. It is disabled when the resource is off                                       |
-| **Cancel**         | stops a running build before it switches search to the new index                                              |
-| **Reconcile now**  | runs the changes reconcile of every resource now                                                              |
-| **Full reconcile** | compares every indexed id of every resource with Shopify's, adds what is missing and removes what was deleted |
+| Action             | What it does                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Reindex all**    | builds every enabled index again from a full export, then switches search to it                                                 |
+| **Reindex**        | does the same for one resource. It is disabled when the resource is off                                                         |
+| **Cancel**         | stops a running build before it switches search to the new index. A cancelled first build starts again at the next hourly check |
+| **Reconcile now**  | runs the changes reconcile of every resource now                                                                                |
+| **Full reconcile** | compares every indexed id of every resource with Shopify's, adds what is missing and removes what was deleted                   |
 
 A build goes through `pending`, `running` and `swapping` to `done`, `failed` or `cancelled`. Only one build per resource runs at a time.
 
@@ -510,13 +510,13 @@ A build goes through `pending`, `running` and `swapping` to `done`, `failed` or 
 
 All times are UTC.
 
-| When                                                                      | What runs                                                                                                           |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| every `shopify.reconcile.content_interval_minutes` minutes, 15 by default | the products changes reconcile, and the blog posts and pages changes and full reconciles                            |
-| hourly, at minute 0                                                       | the cluster check, which also rebuilds an index whose schema or settings drifted. Each status page load runs it too |
-| daily at 03:00                                                            | the best-selling refresh                                                                                            |
-| daily at 03:30                                                            | the collections changes reconcile                                                                                   |
-| Sundays at 04:00                                                          | the products and collections full reconciles                                                                        |
+| When                                                                      | What runs                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| every `shopify.reconcile.content_interval_minutes` minutes, 15 by default | the products changes reconcile, and the blog posts and pages changes and full reconciles                                                                                                   |
+| hourly, at minute 0                                                       | the cluster check, which rebuilds an index whose schema or settings drifted, and a build of every missing index while the app is installed. A status page load runs only the cluster check |
+| daily at 03:00                                                            | the best-selling refresh                                                                                                                                                                   |
+| daily at 03:30                                                            | the collections changes reconcile                                                                                                                                                          |
+| Sundays at 04:00                                                          | the products and collections full reconciles                                                                                                                                               |
 
 A change whose webhook was lost waits for the next run that covers it:
 
@@ -547,7 +547,7 @@ The steps run again on the first admin page load after a start. A step that fail
 - A restart loses the ids waiting to be read again, and the admin sessions. The next changes reconcile reads the ids, and the next admin page load signs in again.
 - On `docker stop` the tool cancels its running builds and exports and exits, and search stays on the previous index. If the process is killed before it exits, the next start marks the build failed and drops its collection.
 - Downtime loses no edits. Each changes reconcile starts from its last run's start, so the first run after a restart covers the downtime. Shopify delivers the webhooks it could not deliver again, for up to 4 hours. A delete whose webhook gave up waits for the full reconcile that [Schedules](#schedules) lists.
-- A first build that fails is tried 3 more times, then waits for a restart or **Reindex**. The hourly check does not build a missing index.
+- A first build that fails is tried 3 more times. Each hourly check then starts it again, with the same 3 retries, until it is built.
 
 ### Logs
 
@@ -555,15 +555,15 @@ The tool writes one JSON object per line to stdout, with `time`, `level`, `msg` 
 
 Two libraries add plain text lines that `LOG_LEVEL` does not change. The server under the tool, `react-router-serve`, writes one when it starts listening and one per HTTP request, such as `GET /healthz 200`. Shopify's app library writes its own notes as plain text too. A log pipeline that parses JSON must skip every line that is not JSON.
 
-| Message                                                    | Meaning                                                                                                                       |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `store data removed`                                       | the uninstall or redact clean-up finished. `store data partly removed` lists what failed, and Shopify sends the webhook again |
-| `startup step failed`                                      | the step in `step` failed. Before the install this is expected                                                                |
-| `task failed`                                              | a task failed after its retries                                                                                               |
-| `documents not written`                                    | Typesense rejected some documents of a build                                                                                  |
-| `products built without the best-selling order`            | the build could not read the order, and the next refresh adds it                                                              |
-| `webhook failed, shopify sends it again`                   | a delivery failed and Shopify will retry it                                                                                   |
-| `scheduled reconcile skipped, the last run is still going` | a reconcile took longer than its interval                                                                                     |
+| Message                                                    | Meaning                                                                                                                                               |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store data removed`                                       | the uninstall or redact clean-up finished. `store data partly removed` lists what failed, and Shopify sends the webhook again                         |
+| `startup step failed`                                      | the step in `step` failed at a start. The hourly check logs it too, for `missing aliases`. Before the install and after an uninstall this is expected |
+| `task failed`                                              | a task failed after its retries                                                                                                                       |
+| `documents not written`                                    | Typesense rejected some documents of a build                                                                                                          |
+| `products built without the best-selling order`            | the build could not read the order, and the next refresh adds it                                                                                      |
+| `webhook failed, shopify sends it again`                   | a delivery failed and Shopify will retry it                                                                                                           |
+| `scheduled reconcile skipped, the last run is still going` | a reconcile took longer than its interval                                                                                                             |
 
 ### Retries
 
@@ -583,12 +583,12 @@ Two libraries add plain text lines that `LOG_LEVEL` does not change. The server 
 | The app is not installed yet                        | `startup step failed` for the steps that need Shopify                                                      | install the app                                                                                                                           |
 | Typesense cannot be reached                         | **Error** under **Cluster**, and an unreachable node under **Configuration problems**                      | check the nodes and the network                                                                                                           |
 | The admin key lacks rights                          | the missing actions under **Configuration problems**                                                       | create the key as [The Typesense key](#the-typesense-key) shows                                                                           |
-| The Online Store sales channel is missing           | products and collections builds fail and are not retried                                                   | add the Online Store channel                                                                                                              |
+| The Online Store sales channel is missing           | products and collections builds fail without a retry. A first build is tried again at each hourly check    | add the Online Store channel                                                                                                              |
 | Typesense rejects documents                         | the build is **done** with a failed count and up to 20 error lines, and `documents not written` in the log | fix the data named in the error lines                                                                                                     |
 | Too many variant metafield definitions              | products stop updating, see [Known limit](#known-limit)                                                    | remove filterable variant definitions, or rely on **Reindex**                                                                             |
 | `unauthenticated_read_product_listings` not granted | products build without a best-selling rank, and the best-selling refresh fails                             | approve the scope                                                                                                                         |
 | `read_content` not granted                          | blog post and page builds fail                                                                             | approve the scope, restart and **Reindex**                                                                                                |
-| The first build failed                              | the index stays **Not built**                                                                              | restart, or choose **Reindex**                                                                                                            |
+| The first build failed                              | the index stays **Not built** until an hourly check builds it                                              | fix what the build's error names, then wait for the next hour or choose **Reindex**. For a missing scope, do what its row above says      |
 | The process was killed during a build               | the build is **failed** with `process restarted` at the next start                                         | nothing for a first build or a drift rebuild, which the next start runs again. Choose **Reindex** again for one you started               |
 | `<namespace>_meta` was deleted                      | build history and bookmarks are gone, and a new search key is minted                                       | choose **Reindex all**. The tool recreates `<namespace>_meta`, and the rebuilds write the schema records the drift check compares against |
 | The client secret was rotated                       | Shopify requests fail with an authentication error                                                         | set the new secret and run the container again, as [The container](#the-container) shows                                                  |

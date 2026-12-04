@@ -788,6 +788,51 @@ describe("full reindex", () => {
     expect((await skipping.reindex.missingAliases()).unwrap()).toEqual([]);
   });
 
+  it("builds nothing for a missing index that another build has made since", async () => {
+    const live = await aliasTarget(`${NS}_products`);
+    const newest = (await latest("products"))?.id;
+    expect(live).not.toBeNull();
+    expect((await app.reindex.run("products", "startup")).unwrap()).toBeNull();
+    expect(await aliasTarget(`${NS}_products`)).toBe(live);
+    expect((await latest("products"))?.id).toBe(newest);
+  });
+
+  it("builds nothing for a missing index while another build of it runs", async () => {
+    const during: Array<Awaited<ReturnType<typeof app.reindex.run>>> = [];
+    onBulkStatus = async () => {
+      if (during.length === 0) {
+        during.push(await app.reindex.run("products", "startup"));
+      }
+      return "COMPLETED";
+    };
+    (await app.reindex.run("products", "manual")).unwrap();
+    expect(during.map((result) => result.isOk() && result.value)).toEqual([null]);
+  });
+
+  it("rebuilds at a retry of a first build whose steps after the swap failed", async () => {
+    await cluster.client.aliases(`${NS}_products`).delete();
+    const lagging = new TypesenseRequestError({
+      operation: "collections.documents.delete",
+      status: 503,
+      message: "Not Ready or Lagging",
+    });
+    const failing = services({
+      indexer: (indexer) => ({ ...indexer, removeProducts: () => Promise.resolve(Result.err(lagging)) }),
+    });
+    onBulkRun = async (kind) => {
+      if (kind === "products") {
+        failing.deleteLog.record("products", "7");
+      }
+    };
+    const first = await failing.reindex.run("products", "startup");
+    expect(first.isErr() && first.error._tag).toBe("BuildFinishFailed");
+    onBulkRun = async () => undefined;
+    const retried = (await app.reindex.run("products", "startup")).unwrap();
+    expect(retried).not.toBeNull();
+    expect(await aliasTarget(`${NS}_products`)).toBe(`${NS}_products__${retried?.buildId}`);
+    expect((await latest("products"))?.error).toBeUndefined();
+  });
+
   it("reads no manual collection order for products when collections are not indexed", async () => {
     const without = services({ settings: { collections: false } });
     (await without.reindex.run("products", "manual")).unwrap();

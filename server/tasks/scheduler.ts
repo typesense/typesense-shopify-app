@@ -65,7 +65,13 @@ export const createScheduler = ({
 
   // contracts section e. a slot missed while the process was down is not caught up
   const schedules: ReadonlyArray<readonly [pattern: string, fire: () => void]> = [
-    ["0 * * * *", () => tasks.submit("connection.probe", {})],
+    [
+      "0 * * * *",
+      () => {
+        tasks.submit("connection.probe", {});
+        void buildMissingHourly();
+      },
+    ],
     ["0 3 * * *", refreshBestSelling],
     ["30 3 * * *", reconcileTick(["collections"], ["updated_at"])],
     ["0 4 * * 0", reconcileTick(["products", "collections"], ["id_diff"])],
@@ -103,6 +109,11 @@ export const createScheduler = ({
         }
       }),
     );
+
+  // a first build that failed is tried again without a restart. shop details cached before an uninstall would let a
+  // build write the removed data again
+  const buildMissingHourly = () =>
+    tasks.track(() => step("missing aliases", () => shopDetails.refresh().then(Result.andThenAsync(buildMissing))));
 
   const runSteps = async () => {
     // a reinstall gives the shop a new app installation

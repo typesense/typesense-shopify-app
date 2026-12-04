@@ -111,7 +111,8 @@ const setup = (
     submitted.filter((s) => s.name === "sync.reconcile").map((s) => TaskPayloads["sync.reconcile"].parse(s.payload));
   const probes = () => submitted.filter((s) => s.name === "connection.probe").length;
   const refreshes = () => submitted.filter((s) => s.name === "sync.best-selling").length;
-  return { deps, calls, submitted, logs, reconciles, probes, refreshes, running };
+  const builds = () => submitted.filter((s) => s.name === "sync.full-reindex").map((s) => s.payload);
+  return { deps, calls, submitted, logs, reconciles, probes, refreshes, builds, running };
 };
 
 describe("schedules", () => {
@@ -232,6 +233,70 @@ describe("schedules", () => {
     expect(probes()).toBe(0);
     await advanceTo(Date.UTC(2026, 9, 8, 6, 59, 59));
     expect(probes()).toBe(3);
+  });
+
+  it("builds each missing alias at the top of every hour", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, builds } = setup(["pages"]);
+    await createScheduler(deps).start();
+    const pages = { resource: "pages", reason: "startup" };
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 59, 59));
+    expect(builds()).toEqual([pages]);
+    await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
+    expect(builds()).toEqual([pages, pages]);
+  });
+
+  it("builds nothing at the top of the hour when every alias exists", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, builds } = setup();
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
+    expect(builds()).toEqual([]);
+  });
+
+  // shop details cached before an uninstall would let a build write the removed data again
+  it("builds nothing at the top of the hour when shopify does not answer", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, builds, logs } = setup(["pages"]);
+    let installed = true;
+    const uninstalling: SchedulerDeps = {
+      ...deps,
+      shopDetails: {
+        refresh: () =>
+          Promise.resolve(
+            installed
+              ? Result.ok(shop)
+              : Result.err(new ShopifyAuthError({ status: 400, message: "not installed", tokenRejected: false })),
+          ),
+      },
+    };
+    await createScheduler(uninstalling).start();
+    installed = false;
+    await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
+    expect(builds()).toEqual([{ resource: "pages", reason: "startup" }]);
+    expect(logs.filter((l) => l.msg === "startup step failed").map((l) => l.step)).toEqual(["missing aliases"]);
+  });
+
+  it("builds nothing at the top of the hour while the store's data is being removed", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, calls, builds } = setup(["pages"]);
+    let removing = false;
+    const refusing: SchedulerDeps = {
+      ...deps,
+      tasks: {
+        ...deps.tasks,
+        track: (work) =>
+          removing
+            ? Promise.resolve(Result.err(new NotStarted({ message: "the store's data is being removed" })))
+            : deps.tasks.track(work),
+      },
+    };
+    await createScheduler(refusing).start();
+    removing = true;
+    calls.length = 0;
+    await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
+    expect(builds()).toEqual([{ resource: "pages", reason: "startup" }]);
+    expect(calls).not.toContain("shop details");
   });
 
   it("refreshes the best-selling order at start and at 03:00 utc every day", LONG, async () => {

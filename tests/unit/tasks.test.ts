@@ -320,6 +320,16 @@ describe("tasks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(build).toHaveBeenCalledTimes(4);
   });
+
+  // each status page load runs a probe, and the page reloads every 5 seconds while an index is missing
+  it("builds no missing index after a probe", async () => {
+    const { deps, tasks } = setup();
+    vi.spyOn(deps.fullReindex, "missingAliases").mockResolvedValue(Result.ok(["products"]));
+    const build = vi.spyOn(deps.fullReindex, "run");
+    await tasks.run("connection.probe", {}, { retry: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(build).not.toHaveBeenCalled();
+  });
 });
 
 // the refetch of product 1 takes a second to stop once aborted
