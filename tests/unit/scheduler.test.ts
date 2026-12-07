@@ -112,7 +112,8 @@ const setup = (
   const probes = () => submitted.filter((s) => s.name === "connection.probe").length;
   const refreshes = () => submitted.filter((s) => s.name === "sync.best-selling").length;
   const builds = () => submitted.filter((s) => s.name === "sync.full-reindex").map((s) => s.payload);
-  return { deps, calls, submitted, logs, reconciles, probes, refreshes, builds, running };
+  const publishes = () => submitted.filter((s) => s.name === "config.publish").length;
+  return { deps, calls, submitted, logs, reconciles, probes, refreshes, builds, publishes, running };
 };
 
 describe("schedules", () => {
@@ -246,6 +247,17 @@ describe("schedules", () => {
     expect(builds()).toEqual([pages, pages]);
   });
 
+  // a reinstall whose admin page load found the old session runs no afterAuth
+  it("publishes the storefront config at the top of every hour", LONG, async () => {
+    vi.useFakeTimers({ now: THURSDAY_0300 });
+    const { deps, publishes } = setup();
+    await createScheduler(deps).start();
+    await advanceTo(Date.UTC(2026, 9, 8, 3, 59, 59));
+    expect(publishes()).toBe(1);
+    await advanceTo(Date.UTC(2026, 9, 8, 5, 0, 1));
+    expect(publishes()).toBe(3);
+  });
+
   it("builds nothing at the top of the hour when every alias exists", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
     const { deps, builds } = setup();
@@ -257,7 +269,7 @@ describe("schedules", () => {
   // shop details cached before an uninstall would let a build write the removed data again
   it("builds nothing at the top of the hour when shopify does not answer", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
-    const { deps, builds, logs } = setup(["pages"]);
+    const { deps, builds, publishes, logs } = setup(["pages"]);
     let installed = true;
     const uninstalling: SchedulerDeps = {
       ...deps,
@@ -274,12 +286,13 @@ describe("schedules", () => {
     installed = false;
     await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
     expect(builds()).toEqual([{ resource: "pages", reason: "startup" }]);
+    expect(publishes()).toBe(1);
     expect(logs.filter((l) => l.msg === "startup step failed").map((l) => l.step)).toEqual(["missing aliases"]);
   });
 
   it("builds nothing at the top of the hour while the store's data is being removed", LONG, async () => {
     vi.useFakeTimers({ now: THURSDAY_0300 });
-    const { deps, calls, builds } = setup(["pages"]);
+    const { deps, calls, builds, publishes } = setup(["pages"]);
     let removing = false;
     const refusing: SchedulerDeps = {
       ...deps,
@@ -296,6 +309,7 @@ describe("schedules", () => {
     calls.length = 0;
     await advanceTo(Date.UTC(2026, 9, 8, 4, 0, 1));
     expect(builds()).toEqual([{ resource: "pages", reason: "startup" }]);
+    expect(publishes()).toBe(1);
     expect(calls).not.toContain("shop details");
   });
 

@@ -69,7 +69,7 @@ export const createScheduler = ({
       "0 * * * *",
       () => {
         tasks.submit("connection.probe", {});
-        void buildMissingHourly();
+        void hourlyCheck();
       },
     ],
     ["0 3 * * *", refreshBestSelling],
@@ -110,10 +110,19 @@ export const createScheduler = ({
       }),
     );
 
-  // a first build that failed is tried again without a restart. shop details cached before an uninstall would let a
-  // build write the removed data again
-  const buildMissingHourly = () =>
-    tasks.track(() => step("missing aliases", () => shopDetails.refresh().then(Result.andThenAsync(buildMissing))));
+  // a first build that failed is tried again without a restart, and the config reaches an installation that no
+  // afterAuth published to. shop details cached before an uninstall would let a build write the removed data again
+  const hourlyCheck = () =>
+    tasks.track(() =>
+      step("missing aliases", () =>
+        shopDetails.refresh().then(
+          Result.andThenAsync(() => {
+            tasks.submit("config.publish", { reason: "startup" });
+            return buildMissing();
+          }),
+        ),
+      ),
+    );
 
   const runSteps = async () => {
     // a reinstall gives the shop a new app installation

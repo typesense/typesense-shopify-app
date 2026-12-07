@@ -10,6 +10,7 @@ import { type App, createApp } from "@server/app";
 import type { ToolConfig } from "@server/config/toolConfig";
 import { defaultIndexSettings } from "@server/domain/indexSettings";
 import { Redacted } from "@server/lib/redacted";
+import { ShopifyAuthError } from "@server/shopify/errors";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
 import { schemaFor } from "@server/sync/fullReindex";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
@@ -58,7 +59,10 @@ const store = {
   // inventory item to the product of its variant
   inventoryItems: new Map<string, string>(),
   onlineStore: true,
-  installed: true,
+  // unknown is shopify failing to answer
+  install: "installed" as "installed" | "uninstalled" | "unknown",
+  // the install check waits for it
+  installCheck: Promise.resolve(),
 };
 
 let exportsStarted = 0;
@@ -91,8 +95,14 @@ const productNode = (id: number) => ({
 });
 
 const responsesFor = (shopifyShopId: string): FakeResponses => ({
-  typesenseShopDetails: () =>
-    store.installed ? shopDetailsResponse(shopifyShopId).typesenseShopDetails : notInstalled(),
+  typesenseShopDetails: async () => {
+    await store.installCheck;
+    return {
+      installed: shopDetailsResponse(shopifyShopId).typesenseShopDetails,
+      uninstalled: notInstalled(),
+      unknown: new ShopifyAuthError({ status: 503, message: "Service Unavailable", tokenRejected: false }),
+    }[store.install];
+  },
   typesenseMetafieldDefinitions: { metafieldDefinitions: { pageInfo: page, nodes: [] } },
   typesensePublications: () => ({
     publications: {
@@ -256,6 +266,8 @@ const delivery = (
 
 const receive = (request: Request) => webhookAction(args(request));
 
+const unset = () => undefined;
+
 const settledWithin = { timeout: 5_000, interval: 50 };
 
 const errors = () => shop.entries.filter((entry) => entry.level === "error").map((entry) => entry.msg);
@@ -276,7 +288,8 @@ afterEach(async () => {
   store.collections.clear();
   store.inventoryItems.clear();
   store.onlineStore = true;
-  store.installed = true;
+  store.install = "installed";
+  store.installCheck = Promise.resolve();
   const prefix = `${shop.ns}_`;
   const { aliases } = await cluster.client.aliases().retrieve();
   for (const alias of aliases.filter((a) => a.name.startsWith(prefix))) {
@@ -387,7 +400,7 @@ describe("webhook route", () => {
     // the delivery's record is written before the uninstall arrives
     await vi.waitFor(async () => expect(await collectionNames()).toContain(`${shop.ns}_meta`), settledWithin);
 
-    store.installed = false;
+    store.install = "uninstalled";
     const response = await receive(delivery("app/uninstalled", { id: Number(shop.id), domain: SHOP }));
     expect(response.status).toBe(200);
     expect(await sessionStorage.findSessionsByShop(SHOP)).toEqual([]);
@@ -413,6 +426,35 @@ describe("webhook route", () => {
     ]);
     expect(shop.entries.map((entry) => entry.msg)).toContain("store data kept, the app is installed");
     expect(errors()).toEqual([]);
+  });
+
+  it("drops the sessions before an uninstall's check and again after it, and keeps the data when the check fails", async () => {
+    await setup();
+    const signIn = () =>
+      sessionStorage.storeSession(
+        new Session({ id: `offline_${SHOP}`, shop: SHOP, state: "", isOnline: false, accessToken: "token" }),
+      );
+    await signIn();
+    let answer: () => void = unset;
+    store.installCheck = new Promise((resolve) => {
+      answer = resolve;
+    });
+    store.install = "unknown";
+    const response = receive(delivery("app/uninstalled", { id: Number(shop.id), domain: SHOP }));
+    try {
+      // an admin page load during the check finds no session and runs afterAuth
+      await vi.waitFor(async () => expect(await sessionStorage.findSessionsByShop(SHOP)).toEqual([]), settledWithin);
+      await signIn();
+    } finally {
+      answer();
+    }
+    expect((await response).status).toBe(500);
+    expect(await sessionStorage.findSessionsByShop(SHOP)).toEqual([]);
+    expect((await collectionNames()).filter((name) => name.startsWith(`${shop.ns}_`)).toSorted()).toEqual([
+      `${shop.ns}_collections__1`,
+      `${shop.ns}_products__1`,
+    ]);
+    expect(shop.entries.map((entry) => entry.msg)).toContain("store data kept, the install could not be checked");
   });
 });
 
