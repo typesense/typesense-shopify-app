@@ -129,9 +129,14 @@ test("Dawn: the header search suggests pages and blog posts by their titles", as
 });
 
 for (const theme of setup.themes.filter((candidate) => candidate.results)) {
-  test(`${theme.name}: the search page shows results from typesense in place of the theme's`, async ({ page }) => {
+  test(`${theme.name}: the search page shows results from typesense in place of the theme's, and the theme's own without typesense`, async ({
+    page,
+  }) => {
+    const path = "/search?q=jacket";
+    await (await themePage(page, path, theme)).close();
+
     const searches = page.waitForRequest((request) => isSearch(request.url(), setup.nodes), { timeout: 15_000 });
-    await page.goto(previewUrl("/search?q=jacket", theme));
+    await page.goto(previewUrl(path, theme));
     await searches;
     await expect(page.locator("#typesense-shopify-results .ts-results__card").first()).toBeVisible();
     const productLinks = page.locator('a[href*="/products/"]').filter({ visible: true });

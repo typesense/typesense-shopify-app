@@ -109,7 +109,7 @@ Products the suite creates are tagged `ts-e2e`, and the blogs, posts and pages i
 
 On each theme with the Search results block:
 
-- The search page shows Typesense's results in place of the theme's, and the URL stays as it is while the shopper scrolls.
+- The search page shows Typesense's results in place of the theme's, and the URL stays as it is while the shopper scrolls. Without Typesense it shows the theme's own.
 - The "Best sellers" and "Most relevant" collections list Typesense's results in the theme's order and keep what the theme shows above its products. Without Typesense they show the theme's own.
 
 On Dawn:
