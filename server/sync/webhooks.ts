@@ -194,8 +194,14 @@ export const createWebhooks = ({
       const deliveryLog = log.child({ topic, webhookId });
       const at = now();
       forgetBefore(at - DELIVERY_KEPT_MS);
-      if (seen.has(webhookId) || inFlight.has(webhookId)) {
+      if (seen.has(webhookId)) {
         return Result.ok("duplicate");
+      }
+      // shopify stops waiting after 5 seconds and sends the delivery again while the first try still runs. failing that
+      // copy makes shopify send another about a minute later
+      if (inFlight.has(webhookId)) {
+        deliveryLog.info("webhook still running, shopify sends it again");
+        return Result.err(new WebhookFailed({ topic, message: "the delivery is still running" }));
       }
       recordDelivery(topic, at, deliveryLog);
       const read = topics.get(topic);

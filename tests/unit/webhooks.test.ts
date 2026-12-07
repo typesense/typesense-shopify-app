@@ -40,7 +40,7 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
   const runs: Array<[TaskName, unknown, RunOptions | undefined]> = [];
   const removed: Array<string> = [];
   const finished: Array<string> = [];
-  const warnings: Array<string> = [];
+  const logged: Array<string> = [];
   const store = memoryStore();
   let definitionChanges = 0;
   const deleteLog = createDeleteLog();
@@ -75,11 +75,11 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
     queueRefetch: (resource, ids) => queued.push([resource, ids]),
     store,
     log: createLogger({
-      level: "warn",
+      level: "info",
       now: () => clock,
       write: (line) => {
         const entry: Record<string, unknown> = JSON.parse(line);
-        warnings.push(String(entry.msg));
+        logged.push(String(entry.msg));
       },
     }),
     now: () => clock,
@@ -95,7 +95,7 @@ const setup = ({ failedRuns = 0, hold }: Options = {}) => {
     runs,
     removed,
     finished,
-    warnings,
+    logged,
     store,
     deleteLog,
     indexer,
@@ -204,16 +204,22 @@ describe("webhooks", () => {
     expect(removed).toEqual(["products 3", "collection 5"]);
   });
 
-  it("answers a delivery that is still running as a duplicate", async () => {
+  // shopify gives up on a delivery after 5 seconds and sends it again a second or two later
+  it("fails a delivery that is still running, and runs it again when shopify sends it after the first try failed", async () => {
     const [hold, release] = held();
-    const { receive, runs } = setup({ hold });
-    const first = receive("SHOP_REDACT", "r", `{"shop_id": 954889}`);
-    const resent = await receive("SHOP_REDACT", "r", `{"shop_id": 954889}`);
-    expect(resent.isOk() && resent.value).toBe("duplicate");
+    const { receive, runs, logged } = setup({ hold, failedRuns: 1 });
+    const body = `{"shop_id": 954889}`;
+    const first = receive("SHOP_REDACT", "r", body);
+    const resent = await receive("SHOP_REDACT", "r", body);
+    expect(resent.isErr() && resent.error).toMatchObject({ _tag: "WebhookFailed", topic: "SHOP_REDACT" });
+    expect(logged).toEqual(["webhook still running, shopify sends it again"]);
     release();
-    const handled = await first;
-    expect(handled.isOk() && handled.value).toBe("handled");
-    expect(runs).toHaveLength(1);
+    expect((await first).isErr()).toBe(true);
+    const later = await receive("SHOP_REDACT", "r", body);
+    expect(later.isOk() && later.value).toBe("handled");
+    const last = await receive("SHOP_REDACT", "r", body);
+    expect(last.isOk() && last.value).toBe("duplicate");
+    expect(runs).toHaveLength(2);
   });
 
   it("forgets a delivery four hours after it succeeded", async () => {
@@ -230,7 +236,7 @@ describe("webhooks", () => {
   });
 
   it("records the last delivery per topic at most once a minute, never for uninstall or redact", async () => {
-    const { receive, at, store, warnings } = setup();
+    const { receive, at, store, logged } = setup();
     const put = vi.spyOn(store, "put");
     at(120_000);
     await receive("SHOP_UPDATE", "1", "{}");
@@ -256,12 +262,12 @@ describe("webhooks", () => {
       ),
     );
     const handled = await receive("PRODUCTS_UPDATE", "7", `{"id": 1}`);
-    await vi.waitFor(() => expect(warnings).toEqual(["webhook delivery not recorded"]));
+    await vi.waitFor(() => expect(logged).toEqual(["webhook delivery not recorded"]));
     expect(handled.isOk() && handled.value).toBe("handled");
   });
 
   it("ignores a body it cannot read and a topic it does not handle", async () => {
-    const { receive, queued, warnings } = setup();
+    const { receive, queued, logged } = setup();
     const unread = [
       await receive("PRODUCTS_UPDATE", "a", `{"id": "gid://shopify/Product/1"}`),
       await receive("PRODUCTS_UPDATE", "a", `{"id": "gid://shopify/Product/1"}`),
@@ -271,7 +277,7 @@ describe("webhooks", () => {
     ];
     expect(unread.map((o) => o.isOk() && o.value)).toEqual(["ignored", "duplicate", "ignored", "ignored", "ignored"]);
     expect(queued).toEqual([]);
-    expect(warnings).toEqual([
+    expect(logged).toEqual([
       "webhook payload not understood, ignored",
       "webhook payload not understood, ignored",
       "webhook payload not understood, ignored",

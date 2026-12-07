@@ -252,7 +252,7 @@ A new scope waits for approval in the store's admin, which asks the next time th
 | `shop/redact`                                                     | deletes the store's data unless the app is installed again. When the Admin API cannot be reached, is throttled or answers with a server error, it keeps the data and fails the delivery, and Shopify sends it again |
 | `app/scopes_update`, `customers/data_request`, `customers/redact` | answered and ignored. The tool holds no customer data                                                                                                                                                               |
 
-The tool drops a delivery it has already handled, by its webhook id, for 4 hours. Shopify sends a failed delivery again up to 8 times over 4 hours. Metaobjects have no subscription, so the products changes reconcile reads the metaobjects changed since its last run.
+The tool drops a delivery it has already handled, by its webhook id, for 4 hours. Shopify sends a failed delivery again up to 8 times over 4 hours. When a first try has no answer after 5 seconds, Shopify sends the delivery again a second or two later. While the first try still runs, the tool fails that copy, and Shopify sends another about a minute later. Metaobjects have no subscription, so the products changes reconcile reads the metaobjects changed since its last run.
 
 ## Configuration
 
@@ -563,6 +563,7 @@ Two libraries add plain text lines that `LOG_LEVEL` does not change. The server 
 | `documents not written`                                    | Typesense rejected some documents of a build                                                                                                          |
 | `products built without the best-selling order`            | the build could not read the order, and the next refresh adds it                                                                                      |
 | `webhook failed, shopify sends it again`                   | a delivery failed and Shopify will retry it                                                                                                           |
+| `webhook still running, shopify sends it again`            | a delivery came again while its first try still ran, and the tool failed the copy. A later copy runs it again if the first try failed                 |
 | `scheduled reconcile skipped, the last run is still going` | a reconcile took longer than its interval                                                                                                             |
 
 ### Retries
