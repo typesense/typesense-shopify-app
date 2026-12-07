@@ -1,9 +1,10 @@
-import type { Result } from "better-result";
+import { Result } from "better-result";
 import type { z } from "zod";
 import { decode } from "../lib/decode";
 import { aborted, type ShopifyAdmin, type ShopifyAdminError } from "./admin";
+import { ShopifyAuthError, ShopifyGraphqlError } from "./errors";
 
-// a response value, or a function of the variables that returns one
+// a response value or a shopify error, or a function of the variables that returns one
 export type FakeResponse = unknown;
 
 export interface FakeResponses {
@@ -71,7 +72,14 @@ export const fakeShopifyAdmin = (
         Promise.resolve(isResponder(registered) ? registered(variables) : registered),
         options.signal,
       );
-      return response === ABORTED ? aborted() : decode(options.schema, response, `fake ${operation} response`);
+      if (response === ABORTED) {
+        return aborted();
+      }
+      // shopify's refusal, such as the token an app that is not installed asks for
+      if (ShopifyAuthError.is(response) || ShopifyGraphqlError.is(response)) {
+        return Result.err(response);
+      }
+      return decode(options.schema, response, `fake ${operation} response`);
     };
   return { calls, graphql: answer("admin", responses), storefront: answer("storefront", storefrontResponses) };
 };

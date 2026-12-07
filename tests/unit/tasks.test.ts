@@ -5,6 +5,7 @@ import { createDebouncer } from "@server/lib/debouncer";
 import { DecodeFailed } from "@server/lib/errors";
 import { createLogger } from "@server/lib/log";
 import { ShopifyAuthError, ShopifyGraphqlError } from "@server/shopify/errors";
+import type { ShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { BuildInProgress } from "@server/state/errors";
 import { BuildCancelled, BuildFinishFailed } from "@server/sync/errors";
@@ -12,7 +13,7 @@ import { emptyRefetchReport } from "@server/sync/refetch";
 import type { TaskName } from "@server/tasks/contracts";
 import { createTasks, type TasksDeps } from "@server/tasks/tasks";
 import { TypesenseRequestError } from "@server/typesense/errors";
-import { idleTaskDeps, memoryStore, uninstalledShopDetails } from "../support/tasks";
+import { fixedShopDetails, idleTaskDeps, memoryStore, uninstalledShopDetails } from "../support/tasks";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 0 });
@@ -335,11 +336,11 @@ describe("tasks", () => {
 });
 
 // the refetch of product 1 takes a second to stop once aborted
-const removal = (cleanupOnUninstall = true) => {
+const removal = (cleanupOnUninstall = true, shopDetails: ShopDetails = uninstalledShopDetails) => {
   const order: Array<string> = [];
   const refetched: Array<ReadonlyArray<string>> = [];
   const window = debouncer((ids) => tasks.run("sync.refetch", { resource: "products", ids }));
-  const { deps, tasks, logged } = setup({ cleanupOnUninstall, debouncers: [window] });
+  const { deps, tasks, logged } = setup({ cleanupOnUninstall, debouncers: [window], shopDetails: { ...shopDetails } });
   vi.spyOn(deps.refetch, "products").mockImplementation(async (ids, options) => {
     refetched.push(ids);
     if (ids.includes("1")) {
@@ -421,85 +422,121 @@ describe("removing the store's data", () => {
     expect((await tasks.track(() => Promise.resolve(3))).unwrap()).toBe(3);
   });
 
-  it("keeps the data on uninstall when the config says to, and removes it on redact once the app is gone", async () => {
-    const { deps, tasks, cancel, cleanup } = removal(false);
+  it("keeps the data, the tasks and the windows on uninstall when the config says to, and removes it on redact", async () => {
+    const { deps, tasks, logged, window, cancel, cleanup } = removal(false);
+    const refresh = vi.spyOn(deps.shopDetails, "refresh");
+    window.add(["2"]);
     await tasks.run("lifecycle.uninstall", { shopifyShopId: SHOP_ID });
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
     expect(cleanup).not.toHaveBeenCalled();
-    vi.spyOn(deps.shopDetails, "refresh").mockImplementationOnce(() => uninstalledShopDetails.refresh());
+    expect(window.pending()).toBe(1);
+    expect(logged("lifecycle.uninstall")).toEqual([
+      "store data kept until shop/redact, cleanup_on_uninstall is off",
+      "task finished",
+    ]);
     await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID });
     expect(cleanup).toHaveBeenCalledWith("770001");
   });
 
-  it("keeps the data, the tasks and the windows when a redact finds the app installed again", async () => {
-    const { tasks, logged, window, order, cancel, cleanup } = removal();
-    const refetch = tasks.run("sync.refetch", { resource: "products", ids: ["1"] });
-    window.add(["2"]);
-    expect((await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID }, { retry: false })).isOk()).toBe(true);
+  it("removes the data once when two deliveries find the app gone at the same time", async () => {
+    const { deps, tasks, logged, cleanup } = removal();
+    const [hold, release] = held();
+    vi.spyOn(deps.shopDetails, "refresh").mockImplementation(async () => {
+      await hold;
+      return uninstalledShopDetails.refresh();
+    });
+    const uninstall = tasks.run("lifecycle.uninstall", { shopifyShopId: SHOP_ID }, { retry: false });
+    const redact = tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID }, { retry: false });
+    release();
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(order).toEqual([]);
-    expect(cancel).not.toHaveBeenCalled();
-    expect(cleanup).not.toHaveBeenCalled();
-    expect(window.pending()).toBe(1);
-    expect(logged("lifecycle.redact-shop")).toEqual(["task finished"]);
-    const stopping = tasks.stop();
-    await vi.advanceTimersByTimeAsync(1_000);
-    await stopping;
-    expect((await refetch).isOk()).toBe(true);
+    expect((await uninstall).isOk()).toBe(true);
+    expect((await redact).isErr()).toBe(true);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(logged("lifecycle.redact-shop")).toEqual(["task stopped"]);
   });
 
-  it.each([
-    [
-      "the token request gets no answer",
-      new ShopifyAuthError({ status: null, message: "fetch failed", tokenRejected: false }),
-    ],
-    [
-      "the token request is throttled",
-      new ShopifyAuthError({ status: 429, message: "Too Many Requests", tokenRejected: false }),
-    ],
-    [
-      "the token request fails",
-      new ShopifyAuthError({ status: 503, message: "Service Unavailable", tokenRejected: false }),
-    ],
-    ["the query gets no answer", new ShopifyGraphqlError({ status: null, message: "fetch failed", transient: false })],
-    ["the query is throttled", new ShopifyGraphqlError({ status: 429, message: "Too Many Requests", transient: true })],
-    [
-      "the query is throttled in a 200",
-      new ShopifyGraphqlError({ status: 200, message: "Throttled", transient: true }),
-    ],
-    ["the query fails", new ShopifyGraphqlError({ status: 503, message: "Service Unavailable", transient: false })],
-  ])("keeps the data and fails a redact when %s", async (_case, error) => {
-    const { deps, tasks, logged, cancel, cleanup } = removal();
-    vi.spyOn(deps.shopDetails, "refresh").mockResolvedValue(Result.err(error));
-    expect((await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID }, { retry: false })).isErr()).toBe(true);
-    expect(cancel).not.toHaveBeenCalled();
-    expect(cleanup).not.toHaveBeenCalled();
-    expect(logged()).toEqual(["shop data kept, the install could not be checked", "task failed"]);
-  });
+  describe.each(["lifecycle.uninstall", "lifecycle.redact-shop"] as const)("%s", (task) => {
+    it("keeps the data, the tasks and the windows when the app is installed again", async () => {
+      const { tasks, logged, window, order, cancel, cleanup } = removal(true, fixedShopDetails(SHOP_ID));
+      const refetch = tasks.run("sync.refetch", { resource: "products", ids: ["1"] });
+      window.add(["2"]);
+      const kept = tasks.run(task, { shopifyShopId: SHOP_ID }, { retry: false });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await kept).isOk()).toBe(true);
+      expect(order).toEqual([]);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(window.pending()).toBe(1);
+      expect(logged(task)).toEqual(["store data kept, the app is installed", "task finished"]);
+      const stopping = tasks.stop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopping;
+      expect((await refetch).isOk()).toBe(true);
+    });
 
-  it.each([
-    [
-      "rejects the app's credentials",
-      new ShopifyAuthError({ status: 400, message: "invalid_client", tokenRejected: false }),
-    ],
-    [
-      "rejects a fresh token",
-      new ShopifyAuthError({ status: 401, message: "access token rejected", tokenRejected: true }),
-    ],
-    ["answers the query with a 403", new ShopifyGraphqlError({ status: 403, message: "Forbidden", transient: false })],
-    [
-      "answers the query with an error in a 200",
-      new ShopifyGraphqlError({ status: 200, message: "Access denied", transient: false }),
-    ],
-    [
-      "answers with data that does not decode",
-      new DecodeFailed({ source: "shopify graphql data", issues: ["shop.id"], message: "invalid" }),
-    ],
-  ])("removes the data at a redact when shopify %s", async (_case, error) => {
-    const { deps, tasks, cleanup } = removal();
-    vi.spyOn(deps.shopDetails, "refresh").mockResolvedValue(Result.err(error));
-    expect((await tasks.run("lifecycle.redact-shop", { shopifyShopId: SHOP_ID }, { retry: false })).isOk()).toBe(true);
-    expect(cleanup).toHaveBeenCalledWith("770001");
+    it.each([
+      [
+        "the token request gets no answer",
+        new ShopifyAuthError({ status: null, message: "fetch failed", tokenRejected: false }),
+      ],
+      [
+        "the token request is throttled",
+        new ShopifyAuthError({ status: 429, message: "Too Many Requests", tokenRejected: false }),
+      ],
+      [
+        "the token request fails",
+        new ShopifyAuthError({ status: 503, message: "Service Unavailable", tokenRejected: false }),
+      ],
+      [
+        "the query gets no answer",
+        new ShopifyGraphqlError({ status: null, message: "fetch failed", transient: false }),
+      ],
+      [
+        "the query is throttled",
+        new ShopifyGraphqlError({ status: 429, message: "Too Many Requests", transient: true }),
+      ],
+      [
+        "the query is throttled in a 200",
+        new ShopifyGraphqlError({ status: 200, message: "Throttled", transient: true }),
+      ],
+      ["the query fails", new ShopifyGraphqlError({ status: 503, message: "Service Unavailable", transient: false })],
+    ])("keeps the data and fails when %s", async (_case, error) => {
+      const { deps, tasks, logged, cancel, cleanup } = removal();
+      vi.spyOn(deps.shopDetails, "refresh").mockResolvedValue(Result.err(error));
+      expect((await tasks.run(task, { shopifyShopId: SHOP_ID }, { retry: false })).isErr()).toBe(true);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(logged()).toEqual(["store data kept, the install could not be checked", "task failed"]);
+    });
+
+    it.each([
+      [
+        "rejects the app's credentials",
+        new ShopifyAuthError({ status: 400, message: "invalid_client", tokenRejected: false }),
+      ],
+      [
+        "rejects a fresh token",
+        new ShopifyAuthError({ status: 401, message: "access token rejected", tokenRejected: true }),
+      ],
+      [
+        "answers the query with a 403",
+        new ShopifyGraphqlError({ status: 403, message: "Forbidden", transient: false }),
+      ],
+      [
+        "answers the query with an error in a 200",
+        new ShopifyGraphqlError({ status: 200, message: "Access denied", transient: false }),
+      ],
+      [
+        "answers with data that does not decode",
+        new DecodeFailed({ source: "shopify graphql data", issues: ["shop.id"], message: "invalid" }),
+      ],
+    ])("removes the data when shopify %s", async (_case, error) => {
+      const { deps, tasks, cleanup } = removal();
+      vi.spyOn(deps.shopDetails, "refresh").mockResolvedValue(Result.err(error));
+      expect((await tasks.run(task, { shopifyShopId: SHOP_ID }, { retry: false })).isOk()).toBe(true);
+      expect(cleanup).toHaveBeenCalledWith("770001");
+    });
   });
 
   it("stops every task on shutdown, waits for them and starts nothing after", async () => {

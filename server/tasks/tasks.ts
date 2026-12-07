@@ -59,7 +59,11 @@ export interface TasksDeps {
 }
 
 type Handlers = {
-  readonly [N in TaskName]: (payload: TaskPayload<N>, signal: AbortSignal) => Promise<Result<unknown, unknown>>;
+  readonly [N in TaskName]: (
+    payload: TaskPayload<N>,
+    signal: AbortSignal,
+    taskLog: Logger,
+  ) => Promise<Result<unknown, unknown>>;
 };
 
 interface Running {
@@ -105,8 +109,10 @@ export const createTasks = ({
   let stopped = false;
   let recovery: ReturnType<Tasks["recover"]> | null = null;
 
-  const attempt = <N extends TaskName>(name: N, payload: TaskPayload<N>, signal: AbortSignal) =>
-    decode(payloads[name], payload, `${name} payload`).andThenAsync((decoded) => handlers[name](decoded, signal));
+  const attempt = <N extends TaskName>(name: N, payload: TaskPayload<N>, signal: AbortSignal, taskLog: Logger) =>
+    decode(payloads[name], payload, `${name} payload`).andThenAsync((decoded) =>
+      handlers[name](decoded, signal, taskLog),
+    );
 
   const execute = async <N extends TaskName>(
     name: N,
@@ -117,7 +123,7 @@ export const createTasks = ({
   ): Promise<Result<void, TaskFailed>> => {
     try {
       const result = await retrying(
-        () => attempt(name, payload, signal),
+        () => attempt(name, payload, signal, taskLog),
         {
           times: retry ? RETRIES : 0,
           delayMs: backoff,
@@ -222,6 +228,31 @@ export const createTasks = ({
     }
   };
 
+  // shopify does not say whether a reinstall cancels a pending uninstall or redact. an admin api that answers means
+  // the app is installed, and a delivery that fails is sent again
+  const unlessInstalled = async <A, E>(
+    shopifyShopId: string,
+    signal: AbortSignal,
+    taskLog: Logger,
+    remove: () => Promise<Result<A, E>>,
+  ): Promise<Result<A | null, E | ShopifyAdminError | NotStarted>> => {
+    const installed = await shopDetails.refresh();
+    if (installed.isOk()) {
+      taskLog.info("store data kept, the app is installed", { shopifyShopId });
+      return Result.ok(null);
+    }
+    if (inconclusive(installed.error)) {
+      taskLog.info("store data kept, the install could not be checked", { shopifyShopId });
+      return installed;
+    }
+    // a removal that began during the check aborted this task, and two removals would wait for each other
+    const reason = refusal();
+    if (reason !== null) {
+      return Result.err(new NotStarted({ message: reason }));
+    }
+    return alone(signal, remove);
+  };
+
   const reindexOnDrift = () =>
     fullReindex.drift().then(
       Result.map((drifted: ReadonlyArray<Drift>) => {
@@ -288,22 +319,15 @@ export const createTasks = ({
     "sync.definitions": () => reindexOnDrift().then(Result.andThenAsync(() => publisher.publish())),
     "config.publish": () => publisher.publish(),
     "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
-    "lifecycle.uninstall": ({ shopifyShopId }, signal) =>
-      alone(signal, async () => (cleanupOnUninstall ? cleanup.removeStoreData(shopifyShopId) : Result.ok(null))),
-    // shopify does not say whether a reinstall within the 48 hours cancels the redact.
-    // an admin api that answers means the app is installed. a failed redact is sent again
-    "lifecycle.redact-shop": async ({ shopifyShopId }, signal) => {
-      const installed = await shopDetails.refresh();
-      if (installed.isOk()) {
-        log.info("shop data kept, the app is installed", { shopifyShopId });
+    "lifecycle.uninstall": async ({ shopifyShopId }, signal, taskLog) => {
+      if (!cleanupOnUninstall) {
+        taskLog.info("store data kept until shop/redact, cleanup_on_uninstall is off", { shopifyShopId });
         return Result.ok(null);
       }
-      if (inconclusive(installed.error)) {
-        log.info("shop data kept, the install could not be checked", { shopifyShopId });
-        return installed;
-      }
-      return alone(signal, () => cleanup.removeStoreData(shopifyShopId));
+      return unlessInstalled(shopifyShopId, signal, taskLog, () => cleanup.removeStoreData(shopifyShopId));
     },
+    "lifecycle.redact-shop": ({ shopifyShopId }, signal, taskLog) =>
+      unlessInstalled(shopifyShopId, signal, taskLog, () => cleanup.removeStoreData(shopifyShopId)),
     "lifecycle.shop-update": () => shopDetails.refresh().then(Result.andThenAsync(reindexOnDrift)),
   };
 

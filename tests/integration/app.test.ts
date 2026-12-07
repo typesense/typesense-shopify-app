@@ -15,6 +15,7 @@ import {
   variantLine,
 } from "../support/bulk";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
+import { notInstalled } from "../support/tasks";
 
 const SHOP_ID = "880007001";
 const SHOP = "app-test.myshopify.com";
@@ -157,15 +158,18 @@ describe("app", () => {
 
   it("runs the startup steps again after a reinstall, and publishes to the new app installation", async () => {
     const shopifyShopId = "880007003";
-    let installation = "gid://shopify/AppInstallation/1";
+    let installation: string | null = "gid://shopify/AppInstallation/1";
     const { log, entries } = capturedLogger();
     const admin = fakeShopifyAdmin(
       {
         ...responses,
-        typesenseShopDetails: () => ({
-          ...shopDetailsResponse(shopifyShopId).typesenseShopDetails,
-          currentAppInstallation: { id: installation },
-        }),
+        typesenseShopDetails: () =>
+          installation === null
+            ? notInstalled()
+            : {
+                ...shopDetailsResponse(shopifyShopId).typesenseShopDetails,
+                currentAppInstallation: { id: installation },
+              },
       },
       storefrontResponses,
     );
@@ -197,7 +201,9 @@ describe("app", () => {
     // the startup steps publish, and the products build publishes again once it swaps
     await vi.waitFor(() => expect(owners()).toEqual(["AppInstallation/1", "AppInstallation/1"]));
 
-    (await app.tasks.run("lifecycle.uninstall", { shopifyShopId: NumericId.parse(shopifyShopId) })).unwrap();
+    installation = null;
+    const uninstall = () => app.tasks.run("lifecycle.uninstall", { shopifyShopId: NumericId.parse(shopifyShopId) });
+    (await uninstall()).unwrap();
     expect(await searchKeys()).toEqual([]);
     installation = "gid://shopify/AppInstallation/2";
 
@@ -207,6 +213,10 @@ describe("app", () => {
     await vi.waitFor(() =>
       expect(owners()).toEqual(["AppInstallation/1", "AppInstallation/1", "AppInstallation/2", "AppInstallation/2"]),
     );
+    // shopify sends the first uninstall again
+    (await uninstall()).unwrap();
+    expect(await searchKeys()).toHaveLength(1);
+    await built();
     await app.stop();
     expect(entries.filter((entry) => entry.level === "error").map((entry) => entry.msg)).toEqual([]);
   });
@@ -218,17 +228,25 @@ describe("app", () => {
       release = resolve;
     });
     const { log, entries } = capturedLogger();
+    let reads = 0;
     const admin = fakeShopifyAdmin(
       {
         ...responses,
+        // the start reads the shop, and the uninstall finds the app gone
         typesenseShopDetails: async () => {
+          reads += 1;
+          if (reads > 1) {
+            return notInstalled();
+          }
           await held;
           return shopDetailsResponse(shopifyShopId).typesenseShopDetails;
         },
       },
       storefrontResponses,
     );
-    const app = createApp({ config: testConfig(SHOP, ts), admin, fetch, log, now: Date.now });
+    // configured, the namespace needs no shop details, which fail once the uninstall finds the app gone
+    const config = testConfig(SHOP, ts, { namespace: `s${shopifyShopId}` });
+    const app = createApp({ config, admin, fetch, log, now: Date.now });
 
     const started = app.start();
     await vi.waitFor(() => expect(admin.calls.map((call) => call.operation)).toContain("typesenseShopDetails"));

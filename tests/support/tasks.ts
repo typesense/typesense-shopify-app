@@ -33,7 +33,8 @@ export const memoryStore = (): StateStore & { readonly docs: Map<string, unknown
   };
 };
 
-const notInstalled = () =>
+// shopify refuses a token to an app that is not installed
+export const notInstalled = () =>
   new ShopifyAuthError({ status: 400, message: "the app is not installed", tokenRejected: false });
 
 export const fixedShopDetails = (shopifyShopId: string): ShopDetails => {

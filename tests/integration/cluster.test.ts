@@ -376,38 +376,43 @@ const leftovers = async (shop: ReturnType<typeof shopFor>) => ({
   keys: (await shop.shopKeys()).length,
 });
 
-describe("uninstall", () => {
-  it("removes the store's data on uninstall only when the config asks for it, and on redact once the app is gone", async () => {
-    const shop = shopFor("990301");
-    await seedShop(shop);
-    expect(
-      (await shop.tasks({ cleanupOnUninstall: false }).run("lifecycle.uninstall", { shopifyShopId: shop.id })).isOk(),
-    ).toBe(true);
-    expect(await leftovers(shop)).toEqual({
-      collections: [`${shop.ns}_meta`, `${shop.ns}_products__1`],
-      aliases: [`${shop.ns}_products`],
-      keys: 1,
-    });
-    expect((await shop.tasks().run("lifecycle.uninstall", { shopifyShopId: shop.id })).isOk()).toBe(true);
-    expect(await leftovers(shop)).toEqual({ collections: [], aliases: [], keys: 0 });
+// what seedShop leaves on the cluster
+const seeded = (shop: ReturnType<typeof shopFor>) => ({
+  collections: [`${shop.ns}_meta`, `${shop.ns}_products__1`],
+  aliases: [`${shop.ns}_products`],
+  keys: 1,
+});
 
-    const redacted = shopFor("990302");
-    await seedShop(redacted);
-    expect((await redacted.tasks().run("lifecycle.redact-shop", { shopifyShopId: redacted.id })).isOk()).toBe(true);
-    expect(await leftovers(redacted)).toEqual({
-      collections: [`${redacted.ns}_meta`, `${redacted.ns}_products__1`],
-      aliases: [`${redacted.ns}_products`],
-      keys: 1,
-    });
-    const gone = redacted.tasks({ shopDetails: uninstalledShopDetails });
-    expect((await gone.run("lifecycle.redact-shop", { shopifyShopId: redacted.id })).isOk()).toBe(true);
-    expect(await leftovers(redacted)).toEqual({ collections: [], aliases: [], keys: 0 });
+describe("uninstall", () => {
+  it.each([
+    ["lifecycle.uninstall", "990301"],
+    ["lifecycle.redact-shop", "990302"],
+  ] as const)(
+    "%s keeps the store's data while the app is installed and removes it once the app is gone",
+    async (task, id) => {
+      const shop = shopFor(id);
+      await seedShop(shop);
+      expect((await shop.tasks().run(task, { shopifyShopId: shop.id })).isOk()).toBe(true);
+      expect(await leftovers(shop)).toEqual(seeded(shop));
+      const gone = shop.tasks({ shopDetails: uninstalledShopDetails });
+      expect((await gone.run(task, { shopifyShopId: shop.id })).isOk()).toBe(true);
+      expect(await leftovers(shop)).toEqual({ collections: [], aliases: [], keys: 0 });
+    },
+  );
+
+  it("keeps the store's data on uninstall when the config says to", async () => {
+    const shop = shopFor("990304");
+    await seedShop(shop);
+    const tasks = shop.tasks({ shopDetails: uninstalledShopDetails, cleanupOnUninstall: false });
+    expect((await tasks.run("lifecycle.uninstall", { shopifyShopId: shop.id })).isOk()).toBe(true);
+    expect(await leftovers(shop)).toEqual(seeded(shop));
   });
 
   it("lets a running task write before the data goes, and leaves nothing behind", async () => {
     const shop = shopFor("990303");
     await seedShop(shop);
     const tasks = shop.tasks({
+      shopDetails: uninstalledShopDetails,
       refetch: {
         // stops half a second after the abort and then reports success, which writes the refetch record
         products: async (_ids, options) => {

@@ -20,6 +20,7 @@ import { authenticate, sessionStorage } from "../../app/shopify.server";
 import { capturedLogger, type LogEntry, testConfig } from "../support/app";
 import { collectionLine, productLine, variantLine } from "../support/bulk";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
+import { notInstalled } from "../support/tasks";
 
 const shared = vi.hoisted((): { app: App | undefined } => {
   process.env.SHOPIFY_API_KEY = "route-test-key";
@@ -57,6 +58,7 @@ const store = {
   // inventory item to the product of its variant
   inventoryItems: new Map<string, string>(),
   onlineStore: true,
+  installed: true,
 };
 
 let exportsStarted = 0;
@@ -89,7 +91,8 @@ const productNode = (id: number) => ({
 });
 
 const responsesFor = (shopifyShopId: string): FakeResponses => ({
-  ...shopDetailsResponse(shopifyShopId),
+  typesenseShopDetails: () =>
+    store.installed ? shopDetailsResponse(shopifyShopId).typesenseShopDetails : notInstalled(),
   typesenseMetafieldDefinitions: { metafieldDefinitions: { pageInfo: page, nodes: [] } },
   typesensePublications: () => ({
     publications: {
@@ -273,6 +276,7 @@ afterEach(async () => {
   store.collections.clear();
   store.inventoryItems.clear();
   store.onlineStore = true;
+  store.installed = true;
   const prefix = `${shop.ns}_`;
   const { aliases } = await cluster.client.aliases().retrieve();
   for (const alias of aliases.filter((a) => a.name.startsWith(prefix))) {
@@ -383,6 +387,7 @@ describe("webhook route", () => {
     // the delivery's record is written before the uninstall arrives
     await vi.waitFor(async () => expect(await collectionNames()).toContain(`${shop.ns}_meta`), settledWithin);
 
+    store.installed = false;
     const response = await receive(delivery("app/uninstalled", { id: Number(shop.id), domain: SHOP }));
     expect(response.status).toBe(200);
     expect(await sessionStorage.findSessionsByShop(SHOP)).toEqual([]);
@@ -391,6 +396,22 @@ describe("webhook route", () => {
     // past the window, whose refetch record would recreate the meta collection
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     expect(await ours()).toEqual([]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("keeps the data of a store installed again when its uninstall arrives late, and drops its sessions", async () => {
+    await setup();
+    await sessionStorage.storeSession(
+      new Session({ id: `offline_${SHOP}`, shop: SHOP, state: "", isOnline: false, accessToken: "token" }),
+    );
+    const response = await receive(delivery("app/uninstalled", { id: Number(shop.id), domain: SHOP }));
+    expect(response.status).toBe(200);
+    expect(await sessionStorage.findSessionsByShop(SHOP)).toEqual([]);
+    expect((await collectionNames()).filter((name) => name.startsWith(`${shop.ns}_`)).toSorted()).toEqual([
+      `${shop.ns}_collections__1`,
+      `${shop.ns}_products__1`,
+    ]);
+    expect(shop.entries.map((entry) => entry.msg)).toContain("store data kept, the app is installed");
     expect(errors()).toEqual([]);
   });
 });
