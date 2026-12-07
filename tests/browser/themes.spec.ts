@@ -250,9 +250,15 @@ const openResults = (page: Page, path: string, theme: Theme): Promise<Array<stri
 // the page as the theme shows it when typesense cannot be reached, in a tab of its own
 const themePage = async (page: Page, path: string, theme: Theme): Promise<Page> => {
   const own = await page.context().newPage();
-  await own.route(toTypesense, (route) => route.abort());
+  let blocked = 0;
+  await own.route(toTypesense, (route) => {
+    blocked += 1;
+    return route.abort();
+  });
   await own.goto(previewUrl(path, theme));
   await expect(own.locator("#typesense-shopify-results")).toHaveCount(0);
+  // a page that never asks typesense shows the theme's results too
+  expect(blocked, "searches blocked before the theme's results came back").toBeGreaterThan(0);
   await expect(own.locator('a[href*="/products/"]').filter({ visible: true }).first()).toBeVisible();
   return own;
 };
