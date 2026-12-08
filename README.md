@@ -664,13 +664,11 @@ Run the new version of the tool before you release the new storefront. A new sto
 2. Stop and remove the old container with `docker stop` and `docker rm`, then start the new one with the same environment and config file. Two containers at once cancel each other's bulk exports and drop each other's new collections. The new container publishes its storefront config at start. If the release changes that config's version, shoppers get the theme's own search from this step until step 4 releases the new storefront.
 3. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time.
 
-   If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 5 grants it and step 6 rebuilds. From step 4 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index. On an upgrade that adds `read_content`, blog post and page builds can stay **failed** until step 6.
+   If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 5 grants it and step 6 rebuilds. From step 4 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index.
 
 4. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`. The app's **Versions** page in the Dev Dashboard shows the new version as active.
 5. If the release adds scopes, open the app in the store's admin and approve them. The app's status page opens.
 6. After approving new scopes, run `docker restart typesense-shopify` and choose **Reindex all** on the status page. The builds in step 3 ran without those scopes, and granting a scope rebuilds nothing. Each build then shows **done** with a new time.
-
-Upgrading from v0.1 rebuilds Products and Collections in step 3 and adds scopes, so it needs steps 5 and 6.
 
 ## Contributing
 
