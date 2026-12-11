@@ -10,7 +10,7 @@ export const isValidNamespace = (ns: string): boolean => NAMESPACE_PATTERN.test(
 export const ALIASES = ["products", "collections", "articles", "pages"] as const;
 export type Alias = (typeof ALIASES)[number];
 export const COLLECTIONS = ["queries", "nohits", "meta"] as const;
-export const PRESETS = ["search", "autocomplete", "search_a", "search_b"] as const;
+export const PRESETS = ["search", "autocomplete", "collection_page", "search_a", "search_b"] as const;
 export const SETS = ["synonyms", "stopwords", "curation"] as const;
 export const ANALYTICS_RULES = ["popular_queries", "nohits_queries", "clicks", "conversions", "log"] as const;
 
@@ -67,6 +67,8 @@ export const ADMIN_KEY_ACTIONS: ReadonlyArray<string> = [
   "collections:*",
   "documents:*",
   "aliases:*",
+  "synonym_sets:list",
+  "curation_sets:list",
   "keys:create",
   "keys:delete",
   "keys:list",

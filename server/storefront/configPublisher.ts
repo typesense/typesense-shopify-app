@@ -175,7 +175,11 @@ export const createConfigPublisher = ({
     },
     index: { products: true, collections: settings.collections, pages: settings.pages, articles: settings.articles },
     show_products: true,
-    presets: { search: resourceName(ns, "search"), autocomplete: resourceName(ns, "autocomplete") },
+    presets: {
+      search: resourceName(ns, "search"),
+      autocomplete: resourceName(ns, "autocomplete"),
+      collection_page: resourceName(ns, "collection_page"),
+    },
     query: PRODUCTS_QUERY,
     autocomplete: AUTOCOMPLETE,
     instant_search: INSTANT_SEARCH,

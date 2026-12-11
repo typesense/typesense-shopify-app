@@ -295,7 +295,11 @@ describe("storefront config", () => {
       },
       index: { products: true, collections: true, pages: false, articles: false },
       show_products: true,
-      presets: { search: `${shop.ns}_search`, autocomplete: `${shop.ns}_autocomplete` },
+      presets: {
+        search: `${shop.ns}_search`,
+        autocomplete: `${shop.ns}_autocomplete`,
+        collection_page: `${shop.ns}_collection_page`,
+      },
       query: {
         query_by: [
           "title",

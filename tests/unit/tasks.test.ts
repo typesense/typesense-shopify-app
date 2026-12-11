@@ -324,6 +324,18 @@ describe("tasks", () => {
     expect(build).toHaveBeenCalledTimes(4);
   });
 
+  it("checks drift after a probe whose unlink of deleted sets failed, and fails the probe", async () => {
+    const { deps, tasks } = setup();
+    vi.spyOn(deps.fullReindex, "unlinkDeletedSets").mockResolvedValue(Result.err(lagging()));
+    vi.spyOn(deps.fullReindex, "drift").mockResolvedValue(
+      Result.ok([{ resource: "products", reason: "settings_change" }]),
+    );
+    const build = vi.spyOn(deps.fullReindex, "run");
+    expect((await tasks.run("connection.probe", {}, { retry: false })).isErr()).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(build.mock.calls.map((call) => call.slice(0, 2))).toEqual([["products", "settings_change"]]);
+  });
+
   // each status page load runs a probe, and the page reloads every 5 seconds while an index is missing
   it("builds no missing index after a probe", async () => {
     const { deps, tasks } = setup();

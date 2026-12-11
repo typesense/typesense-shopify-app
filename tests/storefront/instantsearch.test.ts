@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAdapter, optionNames } from "../../packages/storefront/src/instantsearch/adapter";
+import { createAdapter, optionNames, resultsPreset } from "../../packages/storefront/src/instantsearch/adapter";
 import {
   HIDE_ELEMENT_ID,
   RESULTS_ELEMENT_ID,
   ROOT_ELEMENT_ID,
   removeThemeResults,
 } from "../../packages/storefront/src/instantsearch/page";
-import { testConfig, testResultsPage } from "./support";
+import { testCollection, testConfig, testResultsPage } from "./support";
 
 afterEach(() => {
   vi.resetModules();
@@ -29,6 +29,19 @@ describe("results page chunk", () => {
     await import("../../packages/storefront/src/instantsearch/index");
     expect(document.getElementById(HIDE_ELEMENT_ID)).toBeNull();
     expect(document.getElementById(ROOT_ELEMENT_ID)).toBeNull();
+  });
+});
+
+describe("results preset", () => {
+  it("names the collection page's preset on a collection page and the search page's elsewhere", () => {
+    expect(resultsPreset(testConfig(), null)).toBe("s1_search");
+    expect(resultsPreset(testConfig(), testCollection())).toBe("s1_collection_page");
+    expect(resultsPreset(testConfig(), testCollection({ id: null }))).toBe("s1_collection_page");
+  });
+
+  it("names the search page's preset on a collection page when an older server wrote the config", () => {
+    const older = testConfig({ presets: { search: "s1_search", autocomplete: "s1_autocomplete" } });
+    expect(resultsPreset(older, testCollection())).toBe("s1_search");
   });
 });
 

@@ -16,7 +16,7 @@ import { createIndexer, type Indexer } from "@server/sync/indexer";
 import { createReconcile } from "@server/sync/reconcile";
 import { createRefetch } from "@server/sync/refetch";
 import { createWriter } from "@server/sync/write";
-import type { RefetchResource } from "@server/tasks/contracts";
+import type { RefetchResource, SyncResource } from "@server/tasks/contracts";
 import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { TypesenseRequestError } from "@server/typesense/errors";
@@ -213,6 +213,8 @@ interface Options {
   readonly documentsPerRequest?: number;
   readonly indexer?: (indexer: Indexer) => Indexer;
   readonly builds?: (builds: Builds) => Builds;
+  // the reindex's own requests, the other services keep the bootstrap key
+  readonly cluster?: TypesenseCluster;
 }
 
 const services = (options: Options = {}) => {
@@ -223,10 +225,17 @@ const services = (options: Options = {}) => {
   const deleteLog = createDeleteLog();
   const indexer = createIndexer({ cluster, namespace, queueRefetch: (resource, ids) => queued.push([resource, ids]) });
   const errors: Array<string> = [];
+  const lines: Array<Record<string, unknown>> = [];
   const log = createLogger({
-    level: "error",
+    level: "info",
     now: Date.now,
-    write: (line) => errors.push(String(JSON.parse(line).msg)),
+    write: (line) => {
+      const entry: Record<string, unknown> = JSON.parse(line);
+      lines.push(entry);
+      if (entry.level === "error") {
+        errors.push(String(entry.msg));
+      }
+    },
   });
   const shopDetails = createShopDetails({ admin });
   const settings = { ...defaultIndexSettings, ...options.settings };
@@ -238,7 +247,7 @@ const services = (options: Options = {}) => {
     now: Date.now,
   });
   const reindex = createFullReindex({
-    cluster,
+    cluster: options.cluster ?? cluster,
     namespace,
     shopDetails,
     settings,
@@ -276,7 +285,7 @@ const services = (options: Options = {}) => {
     now: Date.now,
   });
   const tasks = createTasks({ ...idleTaskDeps(store), fullReindex: reindex, refetch, reconcile, builds, store });
-  return { reindex, reconcile, tasks, admin, builds, store, deleteLog, indexer, errors };
+  return { reindex, reconcile, tasks, admin, builds, store, deleteLog, indexer, errors, lines };
 };
 
 let app: ReturnType<typeof services>;
@@ -297,6 +306,26 @@ const aliasTarget = (alias: string) =>
     );
 
 const collectionNames = async () => (await cluster.client.collections().retrieve()).map((c) => c.name);
+
+// the cluster, running hook once a named request has answered
+const hooked = (hook: (operation: string) => Promise<void>): TypesenseCluster => ({
+  client: cluster.client,
+  request: async (operation, f) => {
+    const answered = await cluster.request(operation, f);
+    await hook(operation);
+    return answered;
+  },
+});
+
+const linkThenDelete = async (alias: string, kept: string, gone: string) => {
+  for (const name of [kept, gone]) {
+    await cluster.client.synonymSets(name).upsert({ items: [] });
+    await cluster.client.curationSets(name).upsert({ items: [] });
+  }
+  await cluster.client.collections(alias).update({ synonym_sets: [gone, kept], curation_sets: [kept, gone] });
+  await cluster.client.synonymSets(gone).delete();
+  await cluster.client.curationSets(gone).delete();
+};
 
 const latest = async (resource: string) => (await app.builds.recent(resource)).unwrap()[0];
 
@@ -1133,5 +1162,296 @@ describe("full reindex", () => {
 
     await cluster.client.collections(physical).delete();
     expect((await other.reindex.missingAliases()).unwrap()).toEqual(["products", "collections"]);
+  });
+
+  // the word in every title of the resource, and one of its documents
+  it.each<[SyncResource, string, string]>([
+    ["products", "product", "101"],
+    ["collections", "collection", "501"],
+    ["articles", "article", "601"],
+    ["pages", "page", "801"],
+  ])("keeps the synonym and curation sets of the live %s collection on the next build", async (resource, word, id) => {
+    const tuned = services({ namespace: "tuned", settings: { articles: true, pages: true } });
+    const alias = `tuned_${resource}`;
+    const first = (await tuned.reindex.run(resource, "startup")).unwrap();
+    const live = `${alias}__${first?.buildId}`;
+    expect(await cluster.client.collections(live).retrieve()).toMatchObject({ synonym_sets: [], curation_sets: [] });
+
+    const sets = { synonym_sets: [`${alias}_synonyms`], curation_sets: [`${alias}_curation`] };
+    // a synonym applies only to fields of its locale, and the title has the shop's
+    await cluster.client
+      .synonymSets(`${alias}_synonyms`)
+      .upsert({ items: [{ id: "zephyr", root: "zephyr", synonyms: [word], locale: "en" }] });
+    await cluster.client.curationSets(`${alias}_curation`).upsert({
+      items: [{ id: "featured", rule: { query: "featured", match: "exact" }, includes: [{ id, position: 1 }] }],
+    });
+    await cluster.client.collections(live).update(sets);
+
+    const next = (await tuned.reindex.run(resource, "manual")).unwrap();
+    expect(await aliasTarget(alias)).toBe(`${alias}__${next?.buildId}`);
+    const rebuilt = await cluster.client.collections(alias).retrieve();
+    expect(rebuilt).toMatchObject(sets);
+    expect(rebuilt.num_documents).toBeGreaterThan(0);
+    const search = (q: string) =>
+      cluster.client.collections<{ id: string }>(alias).documents().search({ q, query_by: "title" });
+    expect((await search("zephyr")).found).toBe(rebuilt.num_documents);
+    expect((await search("featured")).hits?.map((hit) => [hit.document.id, hit.curated])).toEqual([[id, true]]);
+  });
+
+  it("leaves the deleted sets the live collection still lists off the next build", async () => {
+    const tuned = services({ namespace: "tuned", settings: { articles: true, pages: true } });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    const live = (await cluster.client.aliases("tuned_pages").retrieve()).collection_name;
+    for (const name of ["tuned_kept", "tuned_gone"]) {
+      await cluster.client.synonymSets(name).upsert({ items: [] });
+      await cluster.client.curationSets(name).upsert({ items: [] });
+    }
+    await cluster.client
+      .collections(live)
+      .update({ synonym_sets: ["tuned_gone", "tuned_kept"], curation_sets: ["tuned_kept", "tuned_gone"] });
+    // typesense keeps a deleted set attached
+    await cluster.client.synonymSets("tuned_gone").delete();
+    await cluster.client.curationSets("tuned_gone").delete();
+
+    const next = (await tuned.reindex.run("pages", "manual")).unwrap();
+    expect(await aliasTarget("tuned_pages")).toBe(`tuned_pages__${next?.buildId}`);
+    expect(await cluster.client.collections("tuned_pages").retrieve()).toMatchObject({
+      synonym_sets: ["tuned_kept"],
+      curation_sets: ["tuned_kept"],
+    });
+    expect(tuned.lines.filter((line) => line.msg === "deleted set left off the new collection")).toEqual([
+      expect.objectContaining({ level: "info", field: "synonym_sets", name: "tuned_gone" }),
+      expect.objectContaining({ level: "info", field: "curation_sets", name: "tuned_gone" }),
+    ]);
+  });
+
+  it("needs the right to list sets only once the live collection has some, and checks it before the export", async () => {
+    const value = "plain-admin";
+    await cluster.client.keys().create({
+      value,
+      description: "the admin key before sets were carried over",
+      actions: ["collections:*", "documents:*", "aliases:*"],
+      collections: ["^plain_.*"],
+    });
+    const limited = services({
+      namespace: "plain",
+      settings: { pages: true },
+      cluster: createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(value) }),
+    });
+    (await limited.reindex.run("pages", "startup")).unwrap();
+    const live = `plain_pages__${(await limited.reindex.run("pages", "manual")).unwrap()?.buildId}`;
+    expect(await aliasTarget("plain_pages")).toBe(live);
+
+    await cluster.client.synonymSets("plain_synonyms").upsert({ items: [] });
+    await cluster.client.collections(live).update({ synonym_sets: ["plain_synonyms"] });
+    const exports = operations.size;
+    const result = await limited.reindex.run("pages", "manual");
+    expect(result.isErr() && result.error).toMatchObject({ _tag: "TypesenseRequestError", status: 401 });
+    expect(operations.size).toBe(exports);
+    expect(await aliasTarget("plain_pages")).toBe(live);
+    expect((await collectionNames()).filter((n) => n.startsWith("plain_pages__"))).toEqual([live]);
+  });
+
+  it("unlinks the deleted sets of a live collection at the cluster check, and its search works again", async () => {
+    const tuned = services({ namespace: "unlinked", settings: { pages: true } });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    await linkThenDelete("unlinked_pages", "unlinked_kept", "unlinked_gone");
+    const search = () => cluster.client.collections("unlinked_pages").documents().search({ q: "*" });
+    // typesense fails every search of a collection that lists a deleted synonym set
+    await expect(search()).rejects.toMatchObject({ httpStatus: 404 });
+
+    (await tuned.tasks.run("connection.probe", {})).unwrap();
+    expect(await cluster.client.collections("unlinked_pages").retrieve()).toMatchObject({
+      synonym_sets: ["unlinked_kept"],
+      curation_sets: ["unlinked_kept"],
+    });
+    expect((await search()).found).toBeGreaterThan(0);
+    expect(tuned.lines.filter((line) => line.msg === "deleted set unlinked from the live collection")).toEqual([
+      expect.objectContaining({ level: "warn", resource: "pages", field: "synonym_sets", name: "unlinked_gone" }),
+      expect.objectContaining({ level: "warn", resource: "pages", field: "curation_sets", name: "unlinked_gone" }),
+    ]);
+  });
+
+  // a status page load can start a cluster check while the hourly one runs
+  it("unlinks each deleted set once when two cluster checks run at once", async () => {
+    const tuned = services({ namespace: "overlap", settings: { pages: true } });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    await linkThenDelete("overlap_pages", "overlap_kept", "overlap_gone");
+    const probes = await Promise.all([
+      tuned.tasks.run("connection.probe", {}),
+      tuned.tasks.run("connection.probe", {}),
+    ]);
+    expect(probes.map((probe) => (probe.isOk() ? "ok" : probe.error.message))).toEqual(["ok", "ok"]);
+    expect(await cluster.client.collections("overlap_pages").retrieve()).toMatchObject({
+      synonym_sets: ["overlap_kept"],
+      curation_sets: ["overlap_kept"],
+    });
+    expect(tuned.lines.filter((line) => line.msg === "deleted set unlinked from the live collection")).toEqual([
+      expect.objectContaining({ field: "synonym_sets", name: "overlap_gone" }),
+      expect.objectContaining({ field: "curation_sets", name: "overlap_gone" }),
+    ]);
+  });
+
+  it("unlinks the deleted sets of a live collection whose build runs, and the build leaves them off", async () => {
+    const tuned = services({ namespace: "unlinking", settings: { pages: true } });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    await linkThenDelete("unlinking_pages", "unlinking_kept", "unlinking_gone");
+    const search = () => cluster.client.collections("unlinking_pages").documents().search({ q: "*" });
+    let during: unknown;
+    onBulkRun = async (kind) => {
+      if (kind === "pages") {
+        (await tuned.tasks.run("connection.probe", {})).unwrap();
+        during = await search().catch((error: unknown) => error);
+      }
+    };
+    (await tuned.reindex.run("pages", "manual")).unwrap();
+    expect(during).toMatchObject({ found: (await search()).found });
+    expect(await cluster.client.collections("unlinking_pages").retrieve()).toMatchObject({
+      synonym_sets: ["unlinking_kept"],
+      curation_sets: ["unlinking_kept"],
+    });
+  });
+
+  it("keeps a set listed on a live collection while the cluster check reads its sets, and logs only what it took off", async () => {
+    let listing = false;
+    const tuned = services({
+      namespace: "listing",
+      settings: { pages: true },
+      cluster: hooked(async (operation) => {
+        if (listing && operation === "synonymSets.retrieve") {
+          listing = false;
+          await cluster.client.synonymSets("listing_fresh").upsert({ items: [] });
+          await cluster.client.collections("listing_pages").update({ synonym_sets: ["listing_kept", "listing_fresh"] });
+        }
+      }),
+    });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    await linkThenDelete("listing_pages", "listing_kept", "listing_gone");
+    listing = true;
+    (await tuned.reindex.unlinkDeletedSets()).unwrap();
+    expect(await cluster.client.collections("listing_pages").retrieve()).toMatchObject({
+      synonym_sets: ["listing_kept", "listing_fresh"],
+      curation_sets: ["listing_kept"],
+    });
+    expect(tuned.lines.filter((line) => line.msg === "deleted set unlinked from the live collection")).toEqual([
+      expect.objectContaining({ field: "curation_sets", name: "listing_gone" }),
+    ]);
+  });
+
+  it("leaves a live collection that a build replaces during the cluster check to that build", async () => {
+    let replacing = false;
+    const tuned = services({
+      namespace: "replaced",
+      settings: { pages: true },
+      cluster: hooked(async (operation) => {
+        if (replacing && operation === "synonymSets.retrieve") {
+          replacing = false;
+          (await replacer.reindex.run("pages", "manual")).unwrap();
+        }
+      }),
+    });
+    const replacer = services({ namespace: "replaced", settings: { pages: true } });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    const live = await aliasTarget("replaced_pages");
+    await linkThenDelete("replaced_pages", "replaced_kept", "replaced_gone");
+    replacing = true;
+    (await tuned.reindex.unlinkDeletedSets()).unwrap();
+    expect(await aliasTarget("replaced_pages")).not.toBe(live);
+    expect(await cluster.client.collections("replaced_pages").retrieve()).toMatchObject({
+      synonym_sets: ["replaced_kept"],
+      curation_sets: ["replaced_kept"],
+    });
+    expect(tuned.lines.filter((line) => line.msg === "deleted set unlinked from the live collection")).toEqual([]);
+  });
+
+  it("unlinks a kept set deleted between the cluster check's reads and its update", async () => {
+    let deleting = false;
+    const tuned = services({
+      namespace: "lapsed",
+      settings: { pages: true },
+      cluster: hooked(async (operation) => {
+        if (deleting && operation === "synonymSets.retrieve") {
+          deleting = false;
+          await cluster.client.synonymSets("lapsed_kept").delete();
+        }
+      }),
+    });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    await linkThenDelete("lapsed_pages", "lapsed_kept", "lapsed_gone");
+    deleting = true;
+    (await tuned.tasks.run("connection.probe", {})).unwrap();
+    expect(await cluster.client.collections("lapsed_pages").retrieve()).toMatchObject({
+      synonym_sets: [],
+      curation_sets: ["lapsed_kept"],
+    });
+    expect((await cluster.client.collections("lapsed_pages").documents().search({ q: "*" })).found).toBeGreaterThan(0);
+    expect(tuned.lines.filter((line) => line.msg === "deleted set unlinked from the live collection")).toEqual([
+      expect.objectContaining({ level: "warn", field: "synonym_sets", name: "lapsed_gone" }),
+      expect.objectContaining({ level: "warn", field: "synonym_sets", name: "lapsed_kept" }),
+      expect.objectContaining({ level: "warn", field: "curation_sets", name: "lapsed_gone" }),
+    ]);
+  });
+
+  it("unlinks the deleted synonym sets of every index when the key cannot list curation sets", async () => {
+    const built = services({ namespace: "partly", settings: { pages: true } });
+    (await built.reindex.run("products", "startup")).unwrap();
+    (await built.reindex.run("pages", "startup")).unwrap();
+    await cluster.client.curationSets("partly_rules").upsert({ items: [] });
+    await cluster.client.collections("partly_products").update({ curation_sets: ["partly_rules"] });
+    await linkThenDelete("partly_pages", "partly_kept", "partly_gone");
+    const value = "partly-admin";
+    await cluster.client.keys().create({
+      value,
+      description: "an admin key that cannot list curation sets",
+      actions: ["collections:*", "documents:*", "aliases:*", "synonym_sets:list"],
+      collections: ["^partly_.*"],
+    });
+    const limited = services({
+      namespace: "partly",
+      settings: { pages: true },
+      cluster: createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(value) }),
+    });
+    const unlinked = await limited.reindex.unlinkDeletedSets();
+    expect(unlinked.isErr() && unlinked.error).toMatchObject({ operation: "curationSets.retrieve", status: 401 });
+    expect(await cluster.client.collections("partly_pages").retrieve()).toMatchObject({
+      synonym_sets: ["partly_kept"],
+      curation_sets: ["partly_kept", "partly_gone"],
+    });
+    expect((await cluster.client.collections("partly_pages").documents().search({ q: "*" })).found).toBeGreaterThan(0);
+  });
+
+  it("reads the sets again when one is deleted between the carry's read and its link", async () => {
+    let building = false;
+    let listings = 0;
+    let links = 0;
+    const tuned = services({
+      namespace: "vanished",
+      settings: { pages: true },
+      cluster: hooked(async (operation) => {
+        if (building && operation === "collections.update") {
+          links += 1;
+        }
+        // the first listing is the check at the build's start, the second the carry's
+        if (building && operation === "synonymSets.retrieve" && ++listings === 2) {
+          await cluster.client.synonymSets("vanished_late").delete();
+        }
+      }),
+    });
+    (await tuned.reindex.run("pages", "startup")).unwrap();
+    for (const name of ["vanished_kept", "vanished_early", "vanished_late"]) {
+      await cluster.client.synonymSets(name).upsert({ items: [] });
+    }
+    await cluster.client
+      .collections("vanished_pages")
+      .update({ synonym_sets: ["vanished_kept", "vanished_early", "vanished_late"] });
+    await cluster.client.synonymSets("vanished_early").delete();
+    building = true;
+    const next = (await tuned.reindex.run("pages", "manual")).unwrap();
+    expect(links).toBe(2);
+    expect(await aliasTarget("vanished_pages")).toBe(`vanished_pages__${next?.buildId}`);
+    expect((await cluster.client.collections("vanished_pages").retrieve()).synonym_sets).toEqual(["vanished_kept"]);
+    expect(
+      tuned.lines.filter((line) => line.msg === "deleted set left off the new collection").map((line) => line.name),
+    ).toEqual(["vanished_early", "vanished_late"]);
   });
 });

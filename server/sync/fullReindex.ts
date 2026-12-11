@@ -1,4 +1,5 @@
 import { Result } from "better-result";
+import type { CollectionSchema } from "typesense/lib/Typesense/Collection";
 import type { CollectionCreateSchema } from "typesense/lib/Typesense/Collections";
 import type { DocumentSchema } from "typesense/lib/Typesense/Documents";
 import type { IndexSettings } from "../domain/indexSettings";
@@ -36,7 +37,7 @@ import { stateIds } from "../state/documents";
 import type { BuildInProgress, BuildNotFound } from "../state/errors";
 import type { StateStore, StateStoreError } from "../state/stateStore";
 import { type BuildReason, SYNC_RESOURCES, type SyncResource } from "../tasks/contracts";
-import { absentOnNotFound, ignoreNotFound, type TypesenseCluster } from "../typesense/cluster";
+import { absentOnNotFound, type Call, ignoreNotFound, type TypesenseCluster } from "../typesense/cluster";
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
@@ -88,6 +89,8 @@ export interface FullReindex {
   recoverAbandoned(): Promise<Result<number, TypesenseRequestError | StateStoreError>>;
   missingAliases(): Promise<Result<ReadonlyArray<SyncResource>, TypesenseRequestError | ShopifyAdminError>>;
   drift(): Promise<Result<ReadonlyArray<Drift>, TypesenseRequestError | StateStoreError>>;
+  // takes the deleted synonym and curation sets off the live collections
+  unlinkDeletedSets(): Promise<Result<void, TypesenseRequestError | ShopifyAdminError>>;
 }
 
 // a built resource whose schema or documents the current settings would change
@@ -231,6 +234,20 @@ type PrepareError = TypesenseRequestError | PopulateError;
 interface Problem {
   readonly step: string;
   readonly cause: FinishCause;
+}
+
+type SetField = "synonym_sets" | "curation_sets";
+
+type LinkedSets = { readonly [F in SetField]: ReadonlyArray<string> };
+
+interface DeletedSet {
+  readonly field: SetField;
+  readonly name: string;
+}
+
+interface LiveSets {
+  readonly kept: LinkedSets;
+  readonly deleted: ReadonlyArray<DeletedSet>;
 }
 
 const cancelledError = (b: Building) =>
@@ -429,6 +446,91 @@ export const createFullReindex = ({
       ),
   };
 
+  const listSets: { readonly [F in SetField]: () => Call<ReadonlyArray<{ readonly name: string }>> } = {
+    synonym_sets: () => cluster.request("synonymSets.retrieve", (c) => c.synonymSets().retrieve()),
+    curation_sets: () => cluster.request("curationSets.retrieve", (c) => c.curationSets().retrieve()),
+  };
+
+  // typesense keeps a deleted set attached, refuses to attach it to another collection and fails every search of a
+  // collection that lists a deleted synonym set. a store that attaches no set of a kind needs no right to list that kind
+  const splitSets = async (
+    field: SetField,
+    names: ReadonlyArray<string>,
+  ): Promise<Result<{ kept: Array<string>; deleted: Array<DeletedSet> }, TypesenseRequestError>> => {
+    if (names.length === 0) {
+      return Result.ok({ kept: [], deleted: [] });
+    }
+    return (await listSets[field]()).map((listed) => {
+      const existing = new Set(listed.map((set) => set.name));
+      return {
+        kept: names.filter((name) => existing.has(name)),
+        deleted: names.filter((name) => !existing.has(name)).map((name) => ({ field, name })),
+      };
+    });
+  };
+
+  // null when the alias points nowhere
+  const liveCollection = (alias: string): Promise<Result<CollectionSchema | null, TypesenseRequestError>> =>
+    cluster.request("collections.retrieve", (c) => c.collections(alias).retrieve()).then(absentOnNotFound);
+
+  const liveSets = async (alias: string): Promise<Result<LiveSets | null, TypesenseRequestError>> => {
+    const live = await liveCollection(alias);
+    if (live.isErr() || live.value === null) {
+      return live.map(() => null);
+    }
+    const synonyms = await splitSets("synonym_sets", live.value.synonym_sets);
+    if (synonyms.isErr()) {
+      return synonyms;
+    }
+    const curations = await splitSets("curation_sets", live.value.curation_sets);
+    if (curations.isErr()) {
+      return curations;
+    }
+    return Result.ok({
+      kept: { synonym_sets: synonyms.value.kept, curation_sets: curations.value.kept },
+      deleted: [...synonyms.value.deleted, ...curations.value.deleted],
+    });
+  };
+
+  // typesense checks every name of a list before it applies that list, and leaves a list the update does not name as
+  // it is
+  const linkSets = (
+    collection: string,
+    sets: Partial<Record<SetField, Array<string>>>,
+  ): Promise<Result<void, TypesenseRequestError>> =>
+    cluster
+      .request("collections.update", (c) => c.collections(collection).update(sets))
+      .then(Result.map(() => undefined));
+
+  // read at the swap and not at the start, and a set attached to the live collection during the build carries over
+  const carryOnce = async (b: Building): Promise<Result<ReadonlyArray<DeletedSet>, TypesenseRequestError>> => {
+    const live = await liveSets(b.alias);
+    if (live.isErr() || live.value === null) {
+      return live.map(() => []);
+    }
+    const { kept, deleted } = live.value;
+    return linkSets(b.physical, { synonym_sets: [...kept.synonym_sets], curation_sets: [...kept.curation_sets] }).then(
+      Result.map(() => deleted),
+    );
+  };
+
+  // a set deleted between the read and the link fails the link with a 404, and the second read leaves it out
+  const carrySets = (b: Building): Promise<Result<void, TypesenseRequestError>> =>
+    carryOnce(b)
+      .then((carried) => (carried.isErr() && carried.error.isNotFound ? carryOnce(b) : carried))
+      .then(
+        Result.map((deleted: ReadonlyArray<DeletedSet>) => {
+          for (const { field, name } of deleted) {
+            log.info("deleted set left off the new collection", {
+              resource: b.resource,
+              buildId: b.buildId,
+              field,
+              name,
+            });
+          }
+        }),
+      );
+
   const swap = async (b: Building): Promise<Result<void, PrepareError>> => {
     if (b.signal.aborted) {
       return Result.err(cancelledError(b));
@@ -436,6 +538,10 @@ export const createFullReindex = ({
     const swapping = await builds.setStatus(b.buildId, "SWAPPING");
     if (swapping.isErr()) {
       return swapping;
+    }
+    const carried = await carrySets(b);
+    if (carried.isErr()) {
+      return carried;
     }
     if (b.signal.aborted) {
       return Result.err(cancelledError(b));
@@ -460,9 +566,11 @@ export const createFullReindex = ({
     return Result.err(swapped.error);
   };
 
+  // the carry reads the live collection's sets at the swap, and a key that cannot list them fails here and not after
+  // the export
   const prepare = (b: Building): Promise<Result<Started, PrepareError>> =>
-    cluster
-      .request("collections.create", (c) => c.collections().create(b.schema))
+    liveSets(b.alias)
+      .then(Result.andThenAsync(() => cluster.request("collections.create", (c) => c.collections().create(b.schema))))
       .then(Result.andThenAsync(() => builds.markRunning(b.buildId)))
       .then(
         Result.andThenAsync((startedAt: string) =>
@@ -785,5 +893,72 @@ export const createFullReindex = ({
     return Result.ok(drifted);
   };
 
-  return { run, recoverAbandoned, missingAliases, drift };
+  // the list is read again just before the update, and a set listed while the sets were read stays. a 404 on that read
+  // or the update comes from a build that replaced the collection or a kept set deleted in between, and the update
+  // then changed nothing. a second pass reads afresh
+  const unlinkFrom = async (
+    resource: SyncResource,
+    alias: string,
+    field: SetField,
+    again = false,
+  ): Promise<Result<void, TypesenseRequestError>> => {
+    const live = await liveCollection(alias);
+    if (live.isErr() || live.value === null) {
+      return live.map(() => undefined);
+    }
+    const collection = live.value.name;
+    const split = await splitSets(field, live.value[field]);
+    if (split.isErr() || split.value.deleted.length === 0) {
+      return split.map(() => undefined);
+    }
+    const deleted = new Set(split.value.deleted.map((set) => set.name));
+    const unlinked = await cluster
+      .request("collections.retrieve", (c) => c.collections(collection).retrieve())
+      .then(
+        Result.andThenAsync(async (current: CollectionSchema) => {
+          const removed = current[field].filter((name) => deleted.has(name));
+          if (removed.length === 0) {
+            return Result.ok(removed);
+          }
+          return linkSets(collection, { [field]: current[field].filter((name) => !deleted.has(name)) }).then(
+            Result.map(() => removed),
+          );
+        }),
+      );
+    if (unlinked.isErr()) {
+      return unlinked.error.isNotFound && !again
+        ? unlinkFrom(resource, alias, field, true)
+        : Result.err(unlinked.error);
+    }
+    for (const name of unlinked.value) {
+      log.warn("deleted set unlinked from the live collection", { resource, field, name });
+    }
+    return Result.ok(undefined);
+  };
+
+  // each kind on its own. with a key that cannot list one kind, the other kind's deleted sets still come off. one
+  // index's error does not leave the others failing every search until the next check
+  const unlinkAll: FullReindex["unlinkDeletedSets"] = async () => {
+    const ns = await namespace.get();
+    if (ns.isErr()) {
+      return ns;
+    }
+    const unlinked: Array<Result<void, TypesenseRequestError>> = [];
+    for (const resource of indexed()) {
+      for (const field of ["synonym_sets", "curation_sets"] as const) {
+        unlinked.push(await unlinkFrom(resource, resourceName(ns.value, resource), field));
+      }
+    }
+    return unlinked.find((result) => result.isErr()) ?? Result.ok(undefined);
+  };
+
+  let unlinking: ReturnType<FullReindex["unlinkDeletedSets"]> | null = null;
+
+  // checks that overlap share one run. typesense refuses a second update of a collection while one runs
+  const unlinkDeletedSets: FullReindex["unlinkDeletedSets"] = () =>
+    (unlinking ??= unlinkAll().finally(() => {
+      unlinking = null;
+    }));
+
+  return { run, recoverAbandoned, missingAliases, drift, unlinkDeletedSets };
 };

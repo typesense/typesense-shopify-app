@@ -33,7 +33,7 @@ export interface StorefrontConfig {
   // one hit per product through group_by product_id
   readonly show_products: boolean;
   // typesense ignores a preset that does not exist
-  readonly presets: { readonly search: string; readonly autocomplete: string };
+  readonly presets: { readonly search: string; readonly autocomplete: string; readonly collection_page?: string };
   // the products query, sent with each search until the presets carry it
   readonly query: { readonly query_by: ReadonlyArray<string>; readonly query_by_weights: ReadonlyArray<number> };
   readonly autocomplete: {

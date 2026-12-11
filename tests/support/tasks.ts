@@ -61,6 +61,7 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
     recoverAbandoned: () => Promise.resolve(Result.ok(0)),
     missingAliases: () => Promise.resolve(Result.ok([])),
     drift: () => Promise.resolve(Result.ok([])),
+    unlinkDeletedSets: () => Promise.resolve(Result.ok(undefined)),
   },
   refetch: {
     products: () => Promise.resolve(Result.ok(emptyRefetchReport)),

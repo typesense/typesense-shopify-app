@@ -318,7 +318,15 @@ export const createTasks = ({
     "sync.best-selling": (_payload, signal) => refetch.bestSellingRanks({ signal }),
     "sync.definitions": () => reindexOnDrift().then(Result.andThenAsync(() => publisher.publish())),
     "config.publish": () => publisher.publish(),
-    "connection.probe": () => clusterStatus.probe().then(Result.andThenAsync(reindexOnDrift)),
+    // the drift check runs whatever the unlink answers. a key that cannot list one index's sets still rebuilds the others
+    "connection.probe": () =>
+      clusterStatus.probe().then(
+        Result.andThenAsync(async () => {
+          const unlinked = await fullReindex.unlinkDeletedSets();
+          const drifted = await reindexOnDrift();
+          return unlinked.andThen(() => drifted);
+        }),
+      ),
     "lifecycle.uninstall": async ({ shopifyShopId }, signal, taskLog) => {
       if (!cleanupOnUninstall) {
         taskLog.info("store data kept until shop/redact, cleanup_on_uninstall is off", { shopifyShopId });

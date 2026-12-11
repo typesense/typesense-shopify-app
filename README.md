@@ -80,11 +80,11 @@ The tool reads the catalog the way Algolia's Shopify app does in several places.
 | Sort replicas                                                                | Sorts on one collection, with no replicas                                                                                                                                                                                                                                      |
 | Collection pages                                                             | Keep Shopify's order, manual and best-selling included                                                                                                                                                                                                                         |
 | Uninstalling                                                                 | Deletes the store's collections, aliases and search key from the cluster                                                                                                                                                                                                       |
+| Rules and synonyms in Algolia's dashboard                                    | Curation sets and synonym sets in Typesense, listed on the indexes, as [Synonyms and curations](#synonyms-and-curations) describes                                                                                                                                             |
 
 These have no counterpart yet:
 
 - a hooks API for storefront code
-- merchandising rules and synonyms
 - query suggestions
 - click and conversion events, and analytics
 - recommendations
@@ -106,7 +106,7 @@ The tool is one Node process: the embedded admin page, the webhook receiver and 
 
 ### Full reindex
 
-A full reindex reads a resource through a Shopify bulk export, writes it into a new collection and then points the resource's alias at that collection. Search reads the alias, so it never sees a half-built index. The old collection is dropped once the alias has moved. The export is staged on local disk and read back a page at a time, so memory holds file offsets and not the export. A reindex runs at the first start, when you choose **Reindex**, and when the index's schema or settings no longer match the tool's.
+A full reindex reads a resource through a Shopify bulk export, writes it into a new collection and then points the resource's alias at that collection. Search reads the alias, so it never sees a half-built index. Before the alias moves, the new collection takes the synonym sets and curation sets attached to the old one that still exist. The old collection is dropped once the alias has moved. The export is staged on local disk and read back a page at a time, so memory holds file offsets and not the export. A reindex runs at the first start, when you choose **Reindex**, and when the index's schema or settings no longer match the tool's.
 
 ### Webhooks and reconciles
 
@@ -171,6 +171,8 @@ The tool needs an admin key limited to the actions it calls, with its collection
     "collections:*",
     "documents:*",
     "aliases:*",
+    "synonym_sets:list",
+    "curation_sets:list",
     "keys:create",
     "keys:delete",
     "keys:list",
@@ -183,20 +185,22 @@ The tool needs an admin key limited to the actions it calls, with its collection
 
 The same namespace goes in the config file's `namespace`, as [Configuration](#configuration) describes.
 
-| Action          | What the tool does with it                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------- |
-| `collections:*` | creates build collections and `<namespace>_meta`, reads their counts and fields, lists and deletes old builds |
-| `documents:*`   | imports, exports and deletes documents, and reads and writes its own records                                  |
-| `aliases:*`     | reads, swaps, lists and deletes the aliases                                                                   |
-| `keys:create`   | mints the storefront's search key                                                                             |
-| `keys:get`      | checks that the search key still exists                                                                       |
-| `keys:list`     | finds duplicate search keys, and checks this key's rights for the status page                                 |
-| `keys:delete`   | deletes duplicate search keys, and the search key on uninstall                                                |
-| `debug:list`    | reads the server version for the status page                                                                  |
+| Action               | What the tool does with it                                                                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `collections:*`      | creates build collections and `<namespace>_meta`, reads their counts and fields, updates the sets they list, lists and deletes old builds |
+| `documents:*`        | imports, exports and deletes documents, and reads and writes its own records                                                              |
+| `aliases:*`          | reads, swaps, lists and deletes the aliases                                                                                               |
+| `synonym_sets:list`  | finds the synonym sets an index lists that no longer exist                                                                                |
+| `curation_sets:list` | finds the curation sets an index lists that no longer exist                                                                               |
+| `keys:create`        | mints the storefront's search key                                                                                                         |
+| `keys:get`           | checks that the search key still exists                                                                                                   |
+| `keys:list`          | finds duplicate search keys, and checks this key's rights for the status page                                                             |
+| `keys:delete`        | deletes duplicate search keys, and the search key on uninstall                                                                            |
+| `debug:list`         | reads the server version for the status page                                                                                              |
 
 The status page names any action or collection the key lacks. It cannot check the bootstrap key, or a key whose first four characters another listed key shares.
 
-Typesense applies a key's collection pattern only to requests whose route names a collection, and to the list of collections. This key can therefore also list, create, repoint and delete any alias on the cluster, and list and delete any key. Typesense does not limit a new key to the rights of the key that creates it, so `keys:create` can mint a key for every action on every collection. Treat this key like the bootstrap key and keep it in your secret store. If the cluster holds other data that this key must not reach, give the store a cluster of its own.
+Typesense applies a key's collection pattern only to requests whose route names a collection, and to the list of collections. This key can therefore also list, create, repoint and delete any alias on the cluster, list every synonym set and curation set, and list and delete any key. Typesense does not limit a new key to the rights of the key that creates it, so `keys:create` can mint a key for every action on every collection. Treat this key like the bootstrap key and keep it in your secret store. If the cluster holds other data that this key must not reach, give the store a cluster of its own.
 
 ### The storefront's key
 
@@ -481,11 +485,86 @@ To add a language, or to change the wording in one:
    - a file named after a code that Shopify never serves, or that Node's `Intl` has no plural rules for
 6. Release the app with `pnpm deploy`. The storefront shows the new text in that language.
 
+## Synonyms and curations
+
+The tool adds no synonyms or curation rules of its own. Keep them in Typesense, in Typesense Cloud's dashboard or through the [synonyms](https://typesense.org/docs/30.2/api/synonyms.html) and [curation](https://typesense.org/docs/30.2/api/curation.html) API, and list them on the indexes the storefront searches. Products are indexed in the store's primary language, and rules and synonyms apply alike in every language and market.
+
+### List a set on an index
+
+An index uses the synonym sets and curation sets it lists in `synonym_sets` and `curation_sets`. Each index is an alias, `<namespace>_products`, `<namespace>_collections`, `<namespace>_pages` or `<namespace>_articles`, that points to the collection of its latest build. Read the collection's name from the alias:
+
+```shell
+curl "https://<host>/aliases/<namespace>_products" -H "X-TYPESENSE-API-KEY: <admin key>"
+```
+
+It answers `{"collection_name": "<namespace>_products__1767225600000", "name": "<namespace>_products"}`. Update that collection by its name:
+
+```shell
+curl -X PATCH "https://<host>/collections/<namespace>_products__1767225600000" \
+  -H "X-TYPESENSE-API-KEY: <admin key>" -H "Content-Type: application/json" \
+  -d '{"synonym_sets": ["store-synonyms"]}'
+```
+
+Typesense 30.2 applies an update sent to the alias, and a restart can undo it. Send `curation_sets` in an update of its own, as `{"curation_sets": ["product-rules"]}`. Typesense answers 404 to an update that names a set it does not have. With one list, nothing changes. With both, the synonym list has already changed when Typesense finds a wrong curation set name. Each list you send replaces the one the index had. Each rebuild carries both lists to its new collection. That collection has a new name, and your next update starts from the alias again.
+
+A synonym set can go on all four indexes. Give the products index a curation set of its own. On another index, a rule that sorts by a product field fails the search, and a rule that replaces the query replaces it there too.
+
+### Synonyms
+
+- Typesense applies a synonym only in the locale of `title`, the first field the storefront searches. Give each synonym the `locale` that `GET /collections/<namespace>_products` shows on its `title` field. Copy it from there, not from the store's language code. Shopify and Typesense name some languages differently, and Norwegian is `nb` in Shopify and `no` on `title`. A synonym with any other locale, or none, does nothing. If `title` has no locale, leave it out.
+- When `title` has `stem` on, as it does in English, Typesense stems a synonym's words as it stems titles and then looks for those stems in every field. A synonym that leads to a word whose stem is not the word itself, such as `gaming` with the stem `game`, finds it in titles but not in `vendor`, `tags` or the other fields.
+- Where `title` has the locale `el`, `ru` or `sr`, the bullet above does not hold. A synonym can find nothing, not even in titles, depending on how its words stem and how they are spelled. After you add a synonym, search the storefront for each of its words and check that the products you expect show.
+- While an index lists a deleted synonym set, every search of that index fails, in the autocomplete and the results alike. The cluster check unlinks deleted sets at each start, hourly and at each status page load, and logs `deleted set unlinked from the live collection`. Unlink a set before you delete it.
+
+### Curation rules
+
+- Typesense reads the curation sets in the order the index lists them, and each set's rules in the order of their ids. The first rule that matches stops the rest, unless its `stop_processing` is `false`. When two rules pin products to the same position, the first one keeps it.
+- A document's `id` is a variant's id, and the storefront shows one card for each product. A pinned product's card takes the smallest of its variants' positions in `includes`, and other products fill every position no card took. To pin products, put one variant of each at its card's position. Then list every other variant of those products after the last pinned card, each at a position of its own. For a three-variant product on card 1 and a two-variant product on card 2, that is one variant of each at 1 and 2, and the other three at 3, 4 and 5.
+- A pinned product with a variant left out of `includes`, or with two variants at one position, adds one to the count of results the storefront shows and pages by, and the last page can come up empty. When such a variant ranks before the pinned card, the product also shows twice.
+- Hiding a variant leaves the card up through another variant. To hide a product, list every one of its variants in `excludes`.
+- A pinned product shows even where the shopper's filters, `seo.hidden` or **Sold-out products** set to **Hide** leave it out, unless the rule sets `filter_curated_hits` to `true`.
+
+### Where a rule applies
+
+Each product search the storefront sends names a preset:
+
+| Where             | Preset                        |
+| ----------------- | ----------------------------- |
+| the autocomplete  | `<namespace>_autocomplete`    |
+| the search page   | `<namespace>_search`          |
+| a collection page | `<namespace>_collection_page` |
+
+The tool creates none of them, and Typesense ignores a preset that does not exist. A [preset](https://typesense.org/docs/30.2/api/search.html#presets) fills in the parameters the request leaves out. Where both set one, the request wins, apart from `filter_by`, which Typesense joins to the request's with `&&`. The autocomplete's collection, page and blog post searches name no preset.
+
+To limit a rule to some of these places, tag it with them, using `autocomplete`, `search` and `collection_page`, as in `["search", "autocomplete"]`. Then have each place's preset send its tag, such as `"curation_tags": "search"` in `<namespace>_search`.
+
+- Once a preset sends `curation_tags`, only rules with one of its tags apply there. Rules with no tags, and rules tagged `*`, stop applying in that place.
+- With several tags in `curation_tags`, a matching rule tagged with exactly those tags stops every rule that holds only some of them.
+- A preset's `synonym_sets` adds to the sets the index lists.
+- Write `curation_tags` and `synonym_sets` as text, with the names separated by commas. A preset that holds a list saves, and then every search that names it fails. So does a preset whose `synonym_sets` names a deleted set, and the cluster check does not change presets.
+
+### One collection page
+
+A rule with no query whose `rule.filter_by` is `collection_ids:=[<collection id>]` applies on that collection's page in every sort, until the shopper picks a filter. The id is the number at the end of the collection's address in the Shopify admin. Typesense compares the filter as text, and it has to match exactly, with no spaces. If `<namespace>_collection_page` sends `curation_tags`, tag the rule with `collection_page` too. Keep `filter_by` out of that preset, as Typesense joins it to the page's filter before it compares, and the rule's text then no longer matches.
+
+```json
+{
+  "id": "coats-first",
+  "rule": { "filter_by": "collection_ids:=[501]" },
+  "includes": [
+    { "id": "<the coat's first variant id>", "position": 1 },
+    { "id": "<the coat's second variant id>", "position": 2 }
+  ]
+}
+```
+
+No such rule reaches `/collections/all`, which sends no collection filter.
+
 ## Operating
 
 ### The status page
 
-Open the app in the store's admin to see the status page. It shows times in UTC, and reloads every 5 seconds while a build or a reconcile runs. Each load also runs the cluster check, which rebuilds an index whose schema or settings drifted, as the hourly run does.
+Open the app in the store's admin to see the status page. It shows times in UTC, and reloads every 5 seconds while a build or a reconcile runs. Each load also runs the cluster check, which unlinks deleted synonym and curation sets and rebuilds an index whose schema or settings drifted, as the hourly run does.
 
 | Part                       | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -510,13 +589,13 @@ A build goes through `pending`, `running` and `swapping` to `done`, `failed` or 
 
 All times are UTC.
 
-| When                                                                      | What runs                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| every `shopify.reconcile.content_interval_minutes` minutes, 15 by default | the products changes reconcile, and the blog posts and pages changes and full reconciles                                                                                                                                               |
-| hourly, at minute 0                                                       | the cluster check, which rebuilds an index whose schema or settings drifted. While the app is installed, also a build of every missing index and the storefront config published again. A status page load runs only the cluster check |
-| daily at 03:00                                                            | the best-selling refresh                                                                                                                                                                                                               |
-| daily at 03:30                                                            | the collections changes reconcile                                                                                                                                                                                                      |
-| Sundays at 04:00                                                          | the products and collections full reconciles                                                                                                                                                                                           |
+| When                                                                      | What runs                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| every `shopify.reconcile.content_interval_minutes` minutes, 15 by default | the products changes reconcile, and the blog posts and pages changes and full reconciles                                                                                                                                                                                             |
+| hourly, at minute 0                                                       | the cluster check, which unlinks deleted synonym and curation sets and rebuilds an index whose schema or settings drifted. While the app is installed, also a build of every missing index and the storefront config published again. A status page load runs only the cluster check |
+| daily at 03:00                                                            | the best-selling refresh                                                                                                                                                                                                                                                             |
+| daily at 03:30                                                            | the collections changes reconcile                                                                                                                                                                                                                                                    |
+| Sundays at 04:00                                                          | the products and collections full reconciles                                                                                                                                                                                                                                         |
 
 A change whose webhook was lost waits for the next run that covers it:
 
@@ -565,6 +644,8 @@ Two libraries add plain text lines that `LOG_LEVEL` does not change. The server 
 | `task failed`                                                    | a task failed, after its retries when another try could help. Before the install and after an uninstall, the probe and the reconciles fail this way at each scheduled run |
 | `documents not written`                                          | Typesense rejected some documents of a build                                                                                                                              |
 | `products built without the best-selling order`                  | the build could not read the order, and the next refresh adds it                                                                                                          |
+| `deleted set left off the new collection`                        | the old collection still listed the set in `name`, which no longer exists                                                                                                 |
+| `deleted set unlinked from the live collection`                  | the index listed the set in `name`, which no longer exists. Until then a deleted synonym set failed every search of the index                                             |
 | `webhook failed, shopify sends it again`                         | a delivery failed and Shopify will retry it                                                                                                                               |
 | `webhook still running, shopify sends it again`                  | a delivery came again while its first try still ran, and the tool failed the copy. A later copy runs it again if the first try failed                                     |
 | `scheduled reconcile skipped, the last run is still going`       | a reconcile took longer than its interval                                                                                                                                 |
@@ -614,10 +695,11 @@ Storefront search fails from step 2 until the restart in step 3, so run them bac
 
 ### Switch the cluster or the namespace
 
-1. Create an admin key for the new namespace, on the new cluster or the same one, as [Deployment](#deployment) step 2 shows. Keep the old admin key until step 4.
+1. Create an admin key for the new namespace, on the new cluster or the same one, as [Deployment](#deployment) step 2 shows. Keep the old admin key until step 5.
 2. In the config file, change `typesense.nodes` and `typesense.nearest_node`, and the `storefront` nodes if you set them, or change `namespace`.
 3. Run the container again with the new key in `TYPESENSE_ADMIN_API_KEY`, as [The container](#the-container) shows. The tool finds every index missing and builds each one, mints a search key and publishes the new config. Until the products build is done, storefront searches fail and shoppers see the theme's results. The status page then shows each build **done**.
-4. With the old admin key, on the old cluster or under the old namespace, delete the aliases and collections whose names start with `<old namespace>_` and the key described `typesense-shopify:<old namespace>:search`. The tool leaves them in place. Then delete the old admin key.
+4. The new indexes list no synonym or curation sets, and step 5 deletes the old collections that list yours. On a new cluster, create your sets there first. Read `synonym_sets` and `curation_sets` from each old index with the old admin key, such as `GET /collections/<old namespace>_products`. List the same sets on each new index as [List a set on an index](#list-a-set-on-an-index) shows. Create your presets again as `<new namespace>_autocomplete`, `<new namespace>_search` and `<new namespace>_collection_page`, on the cluster the tool now uses.
+5. With the old admin key, on the old cluster or under the old namespace, delete the aliases and collections whose names start with `<old namespace>_` and the key described `typesense-shopify:<old namespace>:search`. The tool leaves them in place. Then delete the old admin key.
 
 Turning `settings.indexing.collections`, `settings.indexing.articles` or `settings.indexing.pages` off also leaves that index on the cluster, and the storefront's key can still search it. Delete its alias and collections by hand.
 
@@ -661,14 +743,15 @@ A metaobject reference stores the metaobject's id, name and swatch, and a catego
 Run the new version of the tool before you release the new storefront. A new storefront can filter and sort on fields that only a rebuilt index has, and `pnpm deploy` releases it together with the app's scopes and webhooks.
 
 1. In your clone, run `git fetch --tags`, check out the new release's tag, run `pnpm install` and build the image as [The container](#the-container) shows. If you changed files in your clone, such as a locale file, commit them on a branch and merge the tag into it instead. `docker images` lists the new build.
-2. Stop and remove the old container with `docker stop` and `docker rm`, then start the new one with the same environment and config file. Two containers at once cancel each other's bulk exports and drop each other's new collections. The new container publishes its storefront config at start. If the release changes that config's version, shoppers get the theme's own search from this step until step 4 releases the new storefront.
-3. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time.
+2. If the release adds actions to the definition in [The Typesense key](#the-typesense-key), create an admin key from the new definition as [Deployment](#deployment) step 2 shows, and use it in `TYPESENSE_ADMIN_API_KEY` in step 3. With the old key, what the tool does with those actions fails, such as the build of an index that lists a synonym or curation set.
+3. Stop and remove the old container with `docker stop` and `docker rm`, then start the new one with the same config file and environment, apart from a new admin key from step 2. Two containers at once cancel each other's bulk exports and drop each other's new collections. The new container publishes its storefront config at start. If the release changes that config's version, shoppers get the theme's own search from this step until step 5 releases the new storefront. Once the new container runs, the status page names any action its key lacks under **Configuration problems**. If you made a key in step 2, delete the old one as [Rotate the admin key](#rotate-the-admin-key) step 3 shows.
+4. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time.
 
-   If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 5 grants it and step 6 rebuilds. From step 4 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index.
+   If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 6 grants it and step 7 rebuilds. From step 5 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index.
 
-4. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`. The app's **Versions** page in the Dev Dashboard shows the new version as active.
-5. If the release adds scopes, open the app in the store's admin and approve them. The app's status page opens.
-6. After approving new scopes, run `docker restart typesense-shopify` and choose **Reindex all** on the status page. The builds in step 3 ran without those scopes, and granting a scope rebuilds nothing. Each build then shows **done** with a new time.
+5. Bring the template's scopes and webhooks over to [your app config](#the-app-config) and run `pnpm deploy`. The app's **Versions** page in the Dev Dashboard shows the new version as active.
+6. If the release adds scopes, open the app in the store's admin and approve them. The app's status page opens.
+7. After approving new scopes, run `docker restart typesense-shopify` and choose **Reindex all** on the status page. The builds in step 4 ran without those scopes, and granting a scope rebuilds nothing. Each build then shows **done** with a new time.
 
 ## Contributing
 

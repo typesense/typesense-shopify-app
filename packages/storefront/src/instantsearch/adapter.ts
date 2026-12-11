@@ -3,13 +3,23 @@ import TypesenseInstantSearchAdapter from "typesense-instantsearch-adapter";
 import type { DocumentSchema, SearchResponseFacetCountSchema } from "typesense/lib/Typesense/Documents";
 import type SearchClient from "typesense/lib/Typesense/SearchClient";
 import { PRODUCT_FIELDS } from "../search";
+import type { CollectionPage } from "./page";
+
+// a config an older server wrote names no preset for collection pages
+export const resultsPreset = (config: StorefrontConfig, collection: CollectionPage | null): string =>
+  collection === null ? config.presets.search : (config.presets.collection_page ?? config.presets.search);
 
 // one hit per product as in the autocomplete. facet counts then count products
 const grouped = (config: StorefrontConfig) => (config.show_products ? { group_by: "product_id", group_limit: 1 } : {});
 
 // the adapter's search client is typesense's, which sends the key in the query string and the body as text/plain. a
 // refinement on a field it is not told about splits at the value's last colon, which a metaobject's gid holds
-const adapterOptions = (config: StorefrontConfig, listFields: Array<string>, parentFields: ReadonlyArray<string>) => ({
+const adapterOptions = (
+  config: StorefrontConfig,
+  listFields: Array<string>,
+  parentFields: ReadonlyArray<string>,
+  preset: string,
+) => ({
   facetableFieldsWithSpecialCharacters: listFields,
   server: {
     apiKey: config.connection.search_api_key,
@@ -17,7 +27,7 @@ const adapterOptions = (config: StorefrontConfig, listFields: Array<string>, par
     ...(config.connection.nearest_node === undefined ? {} : { nearestNode: config.connection.nearest_node }),
   },
   additionalSearchParameters: {
-    preset: config.presets.search,
+    preset,
     query_by: config.query.query_by.join(","),
     query_by_weights: config.query.query_by_weights.join(","),
     include_fields: Object.keys(PRODUCT_FIELDS).join(","),
@@ -106,13 +116,14 @@ const wrapSearches = (client: SearchClient, parents: Map<string, Map<string, Fac
 export const createAdapter = (
   config: StorefrontConfig,
   parentFields: ReadonlyArray<string> = [],
+  preset: string = config.presets.search,
 ): TypesenseInstantSearchAdapter & {
   readonly facetParent: FacetParentOf;
   readonly keepColons: (fields: ReadonlyArray<string>) => void;
 } => {
   // the adapter reads this list on every search, and the results page fills it once it knows its filters
   const listFields: Array<string> = [];
-  const adapter = new TypesenseInstantSearchAdapter(adapterOptions(config, listFields, parentFields));
+  const adapter = new TypesenseInstantSearchAdapter(adapterOptions(config, listFields, parentFields, preset));
   const parents = new Map<string, Map<string, FacetParent>>();
   wrapSearches(adapter.typesenseClient, parents);
   return Object.assign(adapter, {

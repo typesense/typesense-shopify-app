@@ -1,6 +1,6 @@
 import MultiSearch from "typesense/lib/Typesense/MultiSearch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdapter, heldValues } from "../../packages/storefront/src/instantsearch/adapter";
+import { createAdapter, heldValues, resultsPreset } from "../../packages/storefront/src/instantsearch/adapter";
 import { parentFields } from "../../packages/storefront/src/instantsearch/filters";
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
 import type { LiquidFilter, LiquidFilterValue, PluralForms } from "../../packages/storefront/src/instantsearch/page";
@@ -639,6 +639,27 @@ describe("results page", () => {
     await vi.waitFor(() => expect(perform).toHaveBeenCalled());
     const filters = (perform.mock.calls[0]?.[0].searches ?? []).map((search) => search.filter_by?.split(" && "));
     expect(filters).toEqual([["seo_hidden:false", expect.stringMatching(/^vendor:/)], ["seo_hidden:false"]]);
+  });
+
+  it("sends typesense the collection page's preset and the collection's filter as they are, through the adapter", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    const adapter = createAdapter(testConfig(), [], resultsPreset(testConfig(), testCollection()));
+    const empty = {
+      hits: [],
+      facet_counts: [],
+      found: 0,
+      out_of: 0,
+      page: 1,
+      search_time_ms: 0,
+      request_params: { collection_name: "s1_products", q: "*", per_page: 24 },
+    };
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({ results: [empty] });
+    await start({ searchClient: adapter.searchClient, results: testResultsPage({ collection: testCollection() }) });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    // a curation rule whose rule.filter_by is this string applies to the collection page until the shopper filters
+    expect(perform.mock.calls[0]?.[0].searches).toEqual([
+      expect.objectContaining({ preset: "s1_collection_page", filter_by: "collection_ids:=[501]" }),
+    ]);
   });
 
   it("replaces the theme's results once the first search answers, and only then", async () => {

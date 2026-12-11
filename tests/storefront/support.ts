@@ -15,7 +15,7 @@ export const testConfig = (overrides: Partial<StorefrontConfig> = {}): Storefron
   collections: { products: "s1_products", collections: "s1_collections", pages: "s1_pages", articles: "s1_articles" },
   index: { products: true, collections: true, pages: true, articles: true },
   show_products: true,
-  presets: { search: "s1_search", autocomplete: "s1_autocomplete" },
+  presets: { search: "s1_search", autocomplete: "s1_autocomplete", collection_page: "s1_collection_page" },
   query: { query_by: ["title", "vendor"], query_by_weights: [2, 1] },
   autocomplete: { min_chars: 1, hits_per_page: { products: 6, collections: 3, pages: 2, articles: 2 } },
   instant_search: { hits_per_page: { products: 24 }, default_facet_limit: 10 },

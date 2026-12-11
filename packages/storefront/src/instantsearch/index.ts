@@ -1,7 +1,7 @@
 import "./instantsearch.css";
 import { readPage } from "../page";
 import { priceSource } from "../prices";
-import { createAdapter, heldValues, optionNames } from "./adapter";
+import { createAdapter, heldValues, optionNames, resultsPreset } from "./adapter";
 import { parentFields } from "./filters";
 import { ROOT_ELEMENT_ID, readResultsPage, removeThemeResults, showThemeResults } from "./page";
 import { startResults } from "./results";
@@ -14,7 +14,7 @@ const fail = () => showThemeResults(document);
 if (root === null || page === null || results === null) {
   fail();
 } else {
-  const adapter = createAdapter(page.config, parentFields(results));
+  const adapter = createAdapter(page.config, parentFields(results), resultsPreset(page.config, results.collection));
   void startResults({
     root,
     page,
