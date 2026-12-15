@@ -47,6 +47,7 @@
 
 .ts-autocomplete__option {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 1em;
   padding: 0.6em 1em;
@@ -68,7 +69,8 @@
 }
 
 .ts-autocomplete__text {
-  flex: 1;
+  /* the title keeps about 12em before the price, which moves to a line of its own on a narrow panel */
+  flex: 1 1 12em;
   min-width: 0;
 }
 
@@ -97,6 +99,7 @@
 
 .ts-autocomplete__price {
   flex-shrink: 0;
+  margin-inline-start: auto;
   white-space: nowrap;
 }
 
