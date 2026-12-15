@@ -464,7 +464,7 @@ export const MetaobjectDelete = z.object({ metaobjectDelete: z.object({ userErro
 export const MarketsQuery = `#graphql
   query devStoreMarkets($after: String) {
     page: markets(first: 50, after: $after) {
-      nodes { id handle catalogs(first: 5) { nodes { id priceList { id } } } }
+      nodes { id handle catalogs(first: 5) { nodes { id priceList { id } publication { id } } } }
       pageInfo { hasNextPage endCursor }
     }
   }`;
@@ -473,7 +473,13 @@ export const MarketNode = z.object({
   id: z.string(),
   handle: z.string(),
   catalogs: z.object({
-    nodes: z.array(z.object({ id: z.string(), priceList: z.object({ id: z.string() }).nullable() })),
+    nodes: z.array(
+      z.object({
+        id: z.string(),
+        priceList: z.object({ id: z.string() }).nullable(),
+        publication: z.object({ id: z.string() }).nullable(),
+      }),
+    ),
   }),
 });
 export type MarketNode = z.infer<typeof MarketNode>;
@@ -509,6 +515,41 @@ export const CatalogCreateMutation = `#graphql
   }`;
 
 export const CatalogCreate = z.object({ catalogCreate: z.object({ catalog: Created, userErrors: UserErrors }) });
+
+// a publication for a market's catalog, so the catalog can carry products
+export const PublicationCreateMutation = `#graphql
+  mutation devStorePublicationCreate($input: PublicationCreateInput!) {
+    publicationCreate(input: $input) {
+      publication { id }
+      userErrors { field message }
+    }
+  }`;
+
+export const PublicationCreate = z.object({
+  publicationCreate: z.object({ publication: Created, userErrors: UserErrors }),
+});
+
+// every product published on a publication, one page at a time
+export const PublicationProductsQuery = `#graphql
+  query devStorePublicationProducts($id: ID!, $after: String) {
+    publication(id: $id) {
+      products(first: 250, after: $after) {
+        nodes { id }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }`;
+
+export const PublicationProducts = z.object({
+  publication: z
+    .object({
+      products: z.object({
+        nodes: z.array(z.object({ id: z.string() })),
+        pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+      }),
+    })
+    .nullable(),
+});
 
 // with its price list
 export const CatalogDeleteMutation = `#graphql

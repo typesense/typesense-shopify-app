@@ -16,6 +16,10 @@ import {
   MarketDeleteMutation,
   MarketNode,
   MarketsQuery,
+  PublicationCreate,
+  PublicationCreateMutation,
+  PublicationProducts,
+  PublicationProductsQuery,
   ArticleDelete,
   ArticleDeleteMutation,
   ArticlesQuery,
@@ -585,6 +589,57 @@ export const markedMarkets = (admin: ShopifyAdmin): Promise<Result<ReadonlyArray
   allNodes(admin, MarketsQuery, MarketNode).then(
     Result.map((markets) => markets.filter((m) => m.handle.startsWith(HANDLE_PREFIX))),
   );
+
+// a publication for a market's catalog, made once; catalogs made before it have none
+export const createCatalogPublication = (
+  admin: ShopifyAdmin,
+  catalogId: string,
+): Promise<Result<string, HelperError>> =>
+  admin
+    .graphql(PublicationCreateMutation, {
+      variables: { input: { catalogId, autoPublish: false } },
+      schema: PublicationCreate,
+    })
+    .then(Result.andThen((data) => accepted("publicationCreate", data.publicationCreate)))
+    .then(Result.andThen(({ publication }) => createdId("publicationCreate")(publication)));
+
+// the ids of every product published on a publication, read through all of its pages
+type PublicationPage = {
+  readonly publication: {
+    readonly products: {
+      readonly nodes: ReadonlyArray<{ readonly id: string }>;
+      readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
+    };
+  } | null;
+};
+
+type PublicationProductsPage = NonNullable<PublicationPage["publication"]>["products"];
+
+export const publishedProductIds = async (
+  admin: ShopifyAdmin,
+  publicationId: string,
+): Promise<Result<ReadonlyArray<string>, HelperError>> => {
+  const ids: Array<string> = [];
+  let after: string | null = null;
+  for (;;) {
+    const page: Result<PublicationPage, ShopifyAdminError> = await admin.graphql(PublicationProductsQuery, {
+      variables: { id: publicationId, after },
+      schema: PublicationProducts,
+    });
+    if (page.isErr()) {
+      return page;
+    }
+    if (page.value.publication === null) {
+      return Result.err(new StoreRefused({ operation: "publication", message: `no publication ${publicationId}` }));
+    }
+    const products: PublicationProductsPage = page.value.publication.products;
+    ids.push(...products.nodes.map((node) => node.id));
+    if (!products.pageInfo.hasNextPage) {
+      return Result.ok(ids);
+    }
+    after = products.pageInfo.endCursor;
+  }
+};
 
 export const createMarket = (
   admin: ShopifyAdmin,

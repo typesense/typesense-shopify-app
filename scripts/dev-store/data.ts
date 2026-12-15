@@ -564,12 +564,21 @@ export const marketInput = () => ({
   currencySettings: { baseCurrency: MARKET.currency, localCurrencies: false, roundingEnabled: true },
 });
 
+// the first ranked variants also carry a euro compare-at price ten euros above their price, so the market shows sale cards
+export const GERMANY_SALE_COUNT = 3;
+
 // euro prices ending in .50, which rounding a converted price would not give
 export const fixedPrices = (variantGids: ReadonlyArray<string>) =>
-  variantGids.map((variantId, i) => ({
-    variantId,
-    price: { amount: `${19 + i * 10}.50`, currencyCode: MARKET.currency },
-  }));
+  variantGids.map((variantId, i) => {
+    const price = 19 + i * 10;
+    return {
+      variantId,
+      price: { amount: `${price}.50`, currencyCode: MARKET.currency },
+      ...(i < GERMANY_SALE_COUNT
+        ? { compareAtPrice: { amount: `${price + 10}.50`, currencyCode: MARKET.currency } }
+        : {}),
+    };
+  });
 
 // a hat that cannot be sold, named after the query, and one in stock that only mentions it. typesense ranks the sold-out
 // one first unless the search lists sold-out products last
@@ -605,6 +614,38 @@ export const soldOutProducts = (): ReadonlyArray<{
     handle: IN_STOCK_HANDLE,
     input: hat(IN_STOCK_HANDLE, "Felt Hat", "<p>Cut like a quillon hat, and in stock.</p>", true),
   },
+];
+
+// two products for the sale checks: one variant on sale, and one whose compare-at price is under its price
+export const SINGLE_SALE_HANDLE = `${HANDLE_PREFIX}single-sale-tee`;
+export const BELOW_COMPARE_HANDLE = `${HANDLE_PREFIX}below-compare-tee`;
+
+const tee = (handle: string, title: string, price: string, compareAtPrice: string) => ({
+  title,
+  handle,
+  vendor: at(VENDORS, 0),
+  productType: "T-Shirt",
+  status: "ACTIVE",
+  tags: [MARKER],
+  descriptionHtml: `<p>${title}, for the sale checks.</p>`,
+  productOptions: [{ name: "Title", values: [{ name: "Default Title" }] }],
+  variants: [
+    {
+      optionValues: [{ optionName: "Title", name: "Default Title" }],
+      price,
+      compareAtPrice,
+      inventoryPolicy: "CONTINUE",
+      inventoryItem: { sku: handle.toUpperCase(), tracked: false },
+    },
+  ],
+});
+
+export const saleProducts = (): ReadonlyArray<{
+  readonly handle: string;
+  readonly input: Record<string, unknown>;
+}> => [
+  { handle: SINGLE_SALE_HANDLE, input: tee(SINGLE_SALE_HANDLE, "Single Sale Tee", "34.00", "45.00") },
+  { handle: BELOW_COMPARE_HANDLE, input: tee(BELOW_COMPARE_HANDLE, "Below Compare Tee", "40.00", "30.00") },
 ];
 
 // a left to right and a right to left language, each at its /<locale> subfolder

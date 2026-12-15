@@ -38,6 +38,7 @@ import {
   type PlannedProduct,
   TRANSLATED_NAMES,
   TRANSLATED_PRODUCT_HANDLE,
+  saleProducts,
   soldOutProducts,
   translatedProduct,
   UNLINKED_PRODUCT_HANDLE,
@@ -52,7 +53,9 @@ import {
   createBlog,
   createCollection,
   createMarket,
+  createCatalogPublication,
   createMarketCatalog,
+  publishedProductIds,
   createMetafieldDefinition,
   createPage,
   createPaidOrder,
@@ -516,7 +519,10 @@ const populateLinked = async (admin: ShopifyAdmin, publicationId: string): Promi
   ]);
 };
 
-const populateMarket = async (admin: ShopifyAdmin): Promise<Result<number, HelperError>> => {
+const populateMarket = async (
+  admin: ShopifyAdmin,
+  onlinePublicationId: string,
+): Promise<Result<number, HelperError>> => {
   const markets = await markedMarkets(admin);
   if (markets.isErr()) {
     return markets;
@@ -541,6 +547,14 @@ const populateMarket = async (admin: ShopifyAdmin): Promise<Result<number, Helpe
   if (catalogId.isErr()) {
     return catalogId;
   }
+  // a catalog carries products through a publication, and the catalog made before this run may have none
+  const marketPublication =
+    catalog?.publication == null
+      ? await createCatalogPublication(admin, catalogId.value)
+      : Result.ok(catalog.publication.id);
+  if (marketPublication.isErr()) {
+    return marketPublication;
+  }
   const priceListId =
     catalog?.priceList == null
       ? await createPriceList(admin, {
@@ -557,6 +571,18 @@ const populateMarket = async (admin: ShopifyAdmin): Promise<Result<number, Helpe
   if (variants.isErr()) {
     return variants;
   }
+  // the market's catalog offers every product the online store publishes, the same set and no more
+  const shared = await publishedProductIds(admin, onlinePublicationId);
+  if (shared.isErr()) {
+    return shared;
+  }
+  const onMarket = await forEachLimit(shared.value, CONCURRENCY, (gid): Promise<Result<void, HelperError>> =>
+    publish(admin, marketPublication.value, gid),
+  );
+  if (onMarket.isErr()) {
+    return onMarket;
+  }
+  console.log(`market: published ${shared.value.length} products to its catalog`);
   const ranked = rankedProductHandles().flatMap((handle) => variants.value.get(handle) ?? []);
   return (await setFixedPrices(admin, priceListId.value, fixedPrices(ranked))).map(() =>
     existing === undefined ? 1 : 0,
@@ -725,7 +751,7 @@ run(async () => {
   if (linked.isErr()) {
     return linked;
   }
-  const market = await populateMarket(admin);
+  const market = await populateMarket(admin, publicationId.value);
   if (market.isErr()) {
     return market;
   }
@@ -740,6 +766,10 @@ run(async () => {
   const soldOut = await ensureProducts(admin, publicationId.value, "sold-out product", soldOutProducts());
   if (soldOut.isErr()) {
     return soldOut;
+  }
+  const sales = await ensureProducts(admin, publicationId.value, "sale product", saleProducts());
+  if (sales.isErr()) {
+    return sales;
   }
   const content = await populateContent(admin);
   if (content.isErr()) {
