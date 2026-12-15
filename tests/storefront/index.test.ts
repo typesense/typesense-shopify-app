@@ -13,6 +13,7 @@ const product: StorefrontProduct = {
   price: 120,
   variants_min_price: 120,
   variants_max_price: 120,
+  product_available: true,
 };
 
 const THEME = `

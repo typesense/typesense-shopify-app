@@ -33,6 +33,7 @@ const product = (id: string, price: number, min = price, max = price): Storefron
   price,
   variants_min_price: min,
   variants_max_price: max,
+  product_available: true,
 });
 
 const signal = () => new AbortController().signal;

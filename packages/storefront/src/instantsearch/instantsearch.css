@@ -525,6 +525,11 @@
   font-size: 0.85em;
 }
 
+.ts-results__sold-out {
+  font-size: 0.85em;
+  color: var(--ts-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+
 /* a price in another currency arrives after its card and takes the line kept for it */
 .ts-results__price {
   display: flex;

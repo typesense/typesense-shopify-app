@@ -102,6 +102,8 @@ export type StorefrontProduct = {
   readonly variants_compare_at_price_max?: number;
   readonly image?: string;
   readonly product_image?: string;
+  // whether any indexed variant of the product can be sold, the same on every variant
+  readonly product_available: boolean;
 };
 
 // how a metafield is typed in the index. metaobject and taxonomy values are objects matched by their id

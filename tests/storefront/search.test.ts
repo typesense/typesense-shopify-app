@@ -50,6 +50,7 @@ const product: StorefrontProduct = {
   price: 120,
   variants_min_price: 120,
   variants_max_price: 135,
+  product_available: true,
 };
 
 const collection: StorefrontCollection = { id: "7", handle: "jackets", title: "Jackets" };
@@ -106,7 +107,7 @@ describe("storefront search", () => {
           sort_by: "product_available:desc,_text_match:desc,best_selling_rank:asc",
           include_fields:
             "id,handle,title,vendor,product_type,price,compare_at_price,variants_min_price,variants_max_price," +
-            "variants_compare_at_price_min,variants_compare_at_price_max,image,product_image",
+            "variants_compare_at_price_min,variants_compare_at_price_max,image,product_image,product_available",
           highlight_fields: "title",
           highlight_full_fields: "title",
           group_by: "product_id",

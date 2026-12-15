@@ -762,6 +762,7 @@ export const startResults = async ({
               data-variant=${hit.id}
               ref=${(line: HTMLElement | null) => line !== null && fillPrice(line, hit)}
             ></span>
+            ${hit.product_available ? "" : html`<span class="ts-results__sold-out">${strings.sold_out}</span>`}
           </a>`;
           const hook = productTemplate();
           if (hook === undefined) {

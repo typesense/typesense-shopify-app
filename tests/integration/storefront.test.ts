@@ -470,6 +470,7 @@ describe("storefront config", () => {
           variants_compare_at_price_max: 150,
           image: expect.any(String),
           product_image: first?.product_image,
+          product_available: true,
         },
         title: "Alpine <mark>Jack</mark>et",
       },

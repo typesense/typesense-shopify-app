@@ -29,6 +29,7 @@ const jacket = {
   price: 99.5,
   variants_min_price: 99.5,
   variants_max_price: 120,
+  product_available: true,
   image: "https://cdn.shopify.com/s/files/1/blue.jpg?v=1",
   product_image: "https://cdn.shopify.com/s/files/1/jacket.jpg?v=1",
   _highlightResult: {
@@ -231,6 +232,14 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+// a product that cannot be sold: the hit carries product_available false
+const soldOut: Reply = (requests) =>
+  Promise.resolve(
+    JSON.stringify({
+      results: requests.map((request) => ({ ...answer(request), hits: [{ ...jacket, product_available: false }] })),
+    }),
+  );
+
 const withHits =
   (nbHits: number): Reply =>
   (requests) =>
@@ -404,6 +413,20 @@ describe("results page", () => {
       "https://cdn.shopify.com/s/files/1/jacket.jpg?v=1&width=600",
     );
     expect(document.querySelector(".ts-results__stats")?.textContent?.trim()).toBe("1 result");
+  });
+
+  it("shows no sold-out mark on a product that can be sold", async () => {
+    await start();
+    expect(await shown(".ts-results__card")).toHaveLength(1);
+    expect(document.querySelector(".ts-results__sold-out")).toBeNull();
+  });
+
+  it("marks a product that cannot be sold as sold out", async () => {
+    await start({ searchClient: scriptedClient([soldOut]).client });
+    await vi.waitFor(() => expect(document.querySelector(".ts-results__sold-out")?.textContent).toBe("Sold out"));
+    expect(document.querySelector(".ts-results__card")?.contains(document.querySelector(".ts-results__sold-out"))).toBe(
+      true,
+    );
   });
 
   it("shows the variant a filter picked, with its price, image and link", async () => {

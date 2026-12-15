@@ -87,6 +87,7 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
     show_less: "Show less",
     in_stock: "In stock",
     out_of_stock: "Out of stock",
+    sold_out: "Sold out",
     yes: "Yes",
     no: "No",
     from_price: "From [price]",

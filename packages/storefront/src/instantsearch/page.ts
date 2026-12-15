@@ -96,6 +96,8 @@ export interface ResultsPage {
     // availability's values and a true or false metafield's
     readonly in_stock: string;
     readonly out_of_stock: string;
+    // a product card's mark for a product that cannot be sold
+    readonly sold_out: string;
     readonly yes: string;
     readonly no: string;
     // a product card's lowest price where its variants' prices differ and it strikes one, with [price] for it

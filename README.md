@@ -28,7 +28,7 @@ Search differs in these ways:
 
 - Search matches the words a shopper types. It does not find related words or concepts.
 - Field syntax such as `title:shirt`, and the `OR` operator, are searched as plain words.
-- Product cards are the app's own: an image, the title, the product type and vendor, and the price, with a compare-at price above it struck through. They show no sale or sold-out badge, no quick add and none of the theme's card settings. A developer can draw them instead, as [Replacing the card](#replacing-the-card) describes.
+- Product cards are the app's own: an image, the title, the product type and vendor, and the price, with a compare-at price above it struck through. They show a "Sold out" label on a product that cannot be sold, and no sale badge, no quick add and none of the theme's card settings. A developer can draw them instead, as [Replacing the card](#replacing-the-card) describes.
 - Gift cards are never indexed, so they show in no suggestion, no search result and no collection page that uses the Search results block.
 - Typesense matches a search to the terms of a Search & Discovery product boost, by the rules [Product boosts](#product-boosts) lists.
 - The autocomplete suggests no search terms. Shopify's [predictive search](https://shopify.dev/docs/storefronts/themes/navigation-search/search/predictive-search) can.
@@ -558,6 +558,7 @@ The hit holds these fields. Prices are in the store's currency, whatever the sho
 | `variants_compare_at_price_min`, `variants_compare_at_price_max` | the lowest and highest compare-at price among the variants, left out where none has one          |
 | `image`                                                          | the variant's image, or the product's where the variant has none. Left out where neither has one |
 | `product_image`                                                  | the product's image, left out where it has none                                                  |
+| `product_available`                                              | `false` where no variant can be sold                                                             |
 | `_highlightResult.title`                                         | the title with the matched words marked, which `components.Highlight` reads                      |
 
 ## Synonyms and curations

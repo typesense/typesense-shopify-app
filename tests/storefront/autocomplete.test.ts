@@ -54,6 +54,7 @@ const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct 
   handle: "alpine-jacket",
   title: "Alpine Jacket",
   vendor: "Summit",
+  product_available: true,
   product_type: "Jackets",
   price: 120,
   variants_min_price: 120,
