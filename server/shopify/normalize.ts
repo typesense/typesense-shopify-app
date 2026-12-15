@@ -9,6 +9,9 @@ import type { DecodeFailed } from "../lib/errors";
 
 const SEO_HIDDEN = `seoHidden: metafield(namespace: "seo", key: "hidden") { value }`;
 
+// search & discovery writes a product boost's terms here, a list of up to 10 texts
+const SEARCH_BOOSTS = `searchBoosts: metafield(namespace: "shopify--discovery--product_search_boost", key: "queries") { value }`;
+
 const publicationArg = (publicationRef: string) =>
   `onlineStorePublished: publishedOnPublication(publicationId: ${publicationRef})`;
 
@@ -41,6 +44,7 @@ export const productFields = (publicationRef: string, selection: MetafieldSelect
   id handle title descriptionHtml productType vendor tags status isGiftCard publishedAt templateSuffix createdAt updatedAt
   ${publicationArg(publicationRef)}
   ${SEO_HIDDEN}
+  ${SEARCH_BOOSTS}
   ${metafieldFields(selection.product)}
   options { name position values linkedMetafield { namespace key } }
   category { id name fullName }
@@ -174,6 +178,8 @@ export type MediaNode = z.infer<typeof MediaNode>;
 
 const SeoHidden = z.object({ value: z.string() }).nullable();
 
+const MetafieldAlias = z.object({ value: z.string() }).nullable();
+
 export const ProductStatus = z.enum(["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]);
 export type ProductStatus = z.infer<typeof ProductStatus>;
 
@@ -196,6 +202,7 @@ export const ProductNode = z.looseObject({
   updatedAt: z.string(),
   onlineStorePublished: z.boolean(),
   seoHidden: SeoHidden,
+  searchBoosts: MetafieldAlias,
   options: z.array(
     z.object({
       name: z.string(),
@@ -425,6 +432,8 @@ export interface ProductInput {
   readonly publishedAt: string | null;
   readonly onlineStorePublished: boolean;
   readonly seoHidden: string | null;
+  // the boost metafield's json list as shopify stores it
+  readonly searchBoosts: string | null;
   readonly templateSuffix: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -520,8 +529,6 @@ export interface RawProduct {
   readonly media: ReadonlyArray<MediaNode>;
   readonly collections: ReadonlyArray<CollectionRef>;
 }
-
-const MetafieldAlias = z.object({ value: z.string() }).nullable();
 
 // an unset metafield comes back null and is left out
 const metafieldValues = (
@@ -627,6 +634,7 @@ export const normalizeProduct = (raw: RawProduct): ShopifyProductInput => {
     publishedAt: p.publishedAt,
     onlineStorePublished: p.onlineStorePublished,
     seoHidden: p.seoHidden?.value ?? null,
+    searchBoosts: p.searchBoosts?.value ?? null,
     templateSuffix: p.templateSuffix === "" ? null : p.templateSuffix,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,

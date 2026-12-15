@@ -14,6 +14,7 @@ import { createStateStore } from "@server/state/stateStore";
 import { NumericId } from "@server/domain/ids";
 import { emptyRankReport, emptyRefetchReport } from "@server/sync/refetch";
 import { createTasks, type TasksDeps } from "@server/tasks/tasks";
+import { recordRemoved } from "@server/sync/removedProducts";
 import { createCleanup } from "@server/typesense/cleanup";
 import {
   absentOnNotFound,
@@ -26,6 +27,7 @@ import { createClusterStatus, probeConfig } from "@server/typesense/clusterStatu
 import { createConfigCheck } from "@server/typesense/configCheck";
 import { createSearchKeys, listKeys } from "@server/typesense/keys";
 import { createShopNamespace, fixedNamespace } from "@server/typesense/namespace";
+import { ADMIN_KEY_ACTIONS, adminKeyCollectionsPattern } from "@server/typesense/naming";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 import { idleTaskDeps, uninstalledShopDetails } from "../support/tasks";
 
@@ -149,6 +151,7 @@ const seedShop = async (shop: ReturnType<typeof shopFor>) => {
     c.aliases().upsert(`${shop.ns}_products`, { collection_name: `${shop.ns}_products__1` }),
   );
   expect(aliased.isOk()).toBe(true);
+  expect((await recordRemoved(cluster, `${shop.ns}_removed`, new Map([["7", 1_765_706_400]]))).isOk()).toBe(true);
 };
 
 describe("cluster status", () => {
@@ -338,21 +341,58 @@ describe("cleanup", () => {
     await seedShop(shop);
     await seedShop(other);
     const report = (await shop.removeStoreData()).unwrap();
-    expect(report).toEqual({ aliases: 1, collections: 2, keys: 1 });
+    expect(report).toEqual({ aliases: 1, collections: 3, keys: 1, curationSets: 0 });
     expect(await collectionNames(`${shop.ns}_`)).toEqual([]);
     expect(await aliasNames(`${shop.ns}_`)).toEqual([]);
     expect(await shop.shopKeys()).toEqual([]);
-    expect(await collectionNames(`${other.ns}_`)).toEqual([`${other.ns}_meta`, `${other.ns}_products__1`]);
+    expect(await collectionNames(`${other.ns}_`)).toEqual(seeded(other).collections);
     expect(await aliasNames(`${other.ns}_`)).toEqual([`${other.ns}_products`]);
     expect(await other.shopKeys()).toHaveLength(1);
     const admin = await cluster.request("health.retrieve", (c) => c.health.retrieve());
     expect(admin.isOk()).toBe(true);
   });
 
+  it("removes the store's boost set with the admin key's actions, and leaves every other curation set", async () => {
+    const shop = shopFor("990204");
+    const other = shopFor("9902040");
+    for (const name of [`${shop.ns}_boosts`, `${shop.ns}_curation`, `${other.ns}_boosts`]) {
+      await cluster.client.curationSets(name).upsert({ items: [] });
+    }
+    const value = "cleanup-admin";
+    await cluster.client.keys().create({
+      value,
+      description: "the admin key the readme defines",
+      actions: [...ADMIN_KEY_ACTIONS],
+      collections: [adminKeyCollectionsPattern(shop.ns)],
+    });
+    const limited = createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(value) });
+    const cleanup = createCleanup({ cluster: limited, namespace: undefined, log: silentLogger });
+    expect((await cleanup.removeStoreData(shop.id)).unwrap()).toEqual({
+      aliases: 0,
+      collections: 0,
+      keys: 0,
+      curationSets: 1,
+    });
+    const left = (await cluster.client.curationSets().retrieve()).map((set) => set.name);
+    expect(left).not.toContain(`${shop.ns}_boosts`);
+    expect(left).toEqual(expect.arrayContaining([`${shop.ns}_curation`, `${other.ns}_boosts`]));
+    expect((await cleanup.removeStoreData(shop.id)).unwrap().curationSets).toBe(0);
+    // the key's collection pattern does not reach curation sets
+    const elsewhere = await limited.request("curationSets.delete", (c) =>
+      c.curationSets(`${other.ns}_boosts`).delete(),
+    );
+    expect(elsewhere.isOk()).toBe(true);
+  });
+
   it("removes the namespace from the config file", async () => {
     await seedCollection("custom990203_products__1");
     const cleanup = createCleanup({ cluster, namespace: "custom990203", log: silentLogger });
-    expect((await cleanup.removeStoreData("990203")).unwrap()).toEqual({ aliases: 0, collections: 1, keys: 0 });
+    expect((await cleanup.removeStoreData("990203")).unwrap()).toEqual({
+      aliases: 0,
+      collections: 1,
+      keys: 0,
+      curationSets: 0,
+    });
     expect(await collectionNames("custom990203_")).toEqual([]);
   });
 
@@ -366,7 +406,7 @@ describe("cleanup", () => {
     expect(await aliasNames(`${shop.ns}_`)).toEqual([`${shop.ns}_products`]);
     expect(await collectionNames(`${shop.ns}_`)).toHaveLength(1);
     expect(await shop.shopKeys()).toEqual([]);
-    expect((await shop.removeStoreData()).unwrap()).toEqual({ aliases: 1, collections: 1, keys: 0 });
+    expect((await shop.removeStoreData()).unwrap()).toEqual({ aliases: 1, collections: 1, keys: 0, curationSets: 0 });
   });
 });
 
@@ -378,7 +418,7 @@ const leftovers = async (shop: ReturnType<typeof shopFor>) => ({
 
 // what seedShop leaves on the cluster
 const seeded = (shop: ReturnType<typeof shopFor>) => ({
-  collections: [`${shop.ns}_meta`, `${shop.ns}_products__1`],
+  collections: [`${shop.ns}_meta`, `${shop.ns}_products__1`, `${shop.ns}_removed`],
   aliases: [`${shop.ns}_products`],
   keys: 1,
 });

@@ -157,6 +157,7 @@ const variantFields = (ctx: SchemaContext): ReadonlyArray<CollectionFieldSchema>
   field("created_at", "int64"),
   field("product_created_at", "int64"),
   field("updated_at", "int64"),
+  field("product_updated_at", "int64", stored),
   field("published_at", "int64", optional),
   field(DEFAULT_SORTING_FIELD, "int32"),
   field("popularity", "int32", optional),

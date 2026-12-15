@@ -1,5 +1,5 @@
 import MultiSearch from "typesense/lib/Typesense/MultiSearch";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdapter, heldValues, resultsPreset } from "../../packages/storefront/src/instantsearch/adapter";
 import { parentFields } from "../../packages/storefront/src/instantsearch/filters";
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
@@ -647,6 +647,83 @@ describe("results page", () => {
     await vi.waitFor(() => expect(perform).toHaveBeenCalled());
     const filters = (perform.mock.calls[0]?.[0].searches ?? []).map((search) => search.filter_by?.split(" && "));
     expect(filters).toEqual([["seo_hidden:false", expect.stringMatching(/^vendor:/)], ["seo_hidden:false"]]);
+  });
+
+  it("sends typesense the namespace's sorted tag on every sort but relevance, through the adapter", async () => {
+    const adapter = createAdapter(testConfig());
+    const perform = vi
+      .spyOn(adapter.typesenseClient.multiSearch, "perform")
+      .mockImplementation(async (request: { readonly searches: ReadonlyArray<unknown> }) => ({
+        results: request.searches.map(() => ({
+          hits: [],
+          facet_counts: [],
+          found: 0,
+          out_of: 0,
+          page: 1,
+          search_time_ms: 0,
+          request_params: { collection_name: "s1_products", q: "jack", per_page: 24 },
+        })),
+      }));
+    const sorts = [
+      { key: "price-ascending", field: "variants_min_price", direction: "asc" },
+      { key: "price-descending", field: "variants_min_price", direction: "desc" },
+      { key: "published-descending", field: "published_at", direction: "desc" },
+    ] as const;
+    await start({ searchClient: adapter.searchClient, results: testResultsPage({ sort_orders: [...sorts] }) });
+    await vi.waitFor(() => expect(perform).toHaveBeenCalled());
+    const sent = () =>
+      (perform.mock.calls.at(-1)?.[0].searches ?? []).map((search) => [
+        search.sort_by,
+        Reflect.get(search, "curation_tags"),
+      ]);
+    const relevance = "product_available:desc,_text_match:desc,best_selling_rank:asc";
+    expect(sent()).toEqual([[relevance, undefined]]);
+
+    const select = await vi.waitFor(() => {
+      const found = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+      assert(found !== null, "no sort select");
+      return found;
+    });
+    for (const sort of [...sorts.map(({ field, direction }) => `${field}:${direction}`), relevance]) {
+      select.value = `s1_products/sort/${sort}`;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await vi.waitFor(() => expect(sent()).toEqual([[sort, sort === relevance ? undefined : "s1_sorted"]]));
+    }
+  });
+
+  it("sends typesense no curation tag from a collection page in any sort, through the adapter", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    const adapter = createAdapter(testConfig(), [], resultsPreset(testConfig(), testCollection()));
+    const perform = vi.spyOn(adapter.typesenseClient.multiSearch, "perform").mockResolvedValue({
+      results: [
+        {
+          hits: [],
+          facet_counts: [],
+          found: 0,
+          out_of: 0,
+          page: 1,
+          search_time_ms: 0,
+          request_params: { collection_name: "s1_products", q: "*", per_page: 24 },
+        },
+      ],
+    });
+    await start({ searchClient: adapter.searchClient, results: testResultsPage({ collection: testCollection() }) });
+    const select = await vi.waitFor(() => {
+      const found = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
+      assert(found !== null, "no sort select");
+      return found;
+    });
+    const options = [...select.options].map((option) => option.value);
+    expect(options.length).toBeGreaterThan(1);
+    for (const value of options) {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await vi.waitFor(() =>
+        expect(perform.mock.calls.at(-1)?.[0].searches[0]?.sort_by).toBe(value.slice("s1_products/sort/".length)),
+      );
+    }
+    const searches = perform.mock.calls.flatMap(([request]) => request.searches);
+    expect(searches.filter((search) => Reflect.has(search, "curation_tags"))).toEqual([]);
   });
 
   it("sends typesense the collection page's preset and the collection's filter as they are, through the adapter", async () => {

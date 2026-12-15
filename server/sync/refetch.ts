@@ -24,12 +24,15 @@ import type { TypesenseCluster } from "../typesense/cluster";
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { resourceName } from "../typesense/naming";
+import { readBoosts, writeBoosts } from "./boostSet";
+import { type BoostedProducts, boostWrites, type ProductBoosts, productBoosts } from "./build/boosts";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { referencedMetaobjects } from "./build/metafields";
-import { type BuildContext, buildProductDocuments, type ShopContext } from "./build/products";
+import { type BuildContext, buildProductDocuments, epochSeconds, type ShopContext } from "./build/products";
 import { readBestSellingRanks } from "./bestSelling";
 import { resourceEnabled, searchable } from "./fullReindex";
 import { createMetaobjectReader, type MetaobjectReader } from "./metaobjects";
+import { readRemoved } from "./removedProducts";
 import type { Indexer, IndexerError } from "./indexer";
 import {
   addReports,
@@ -66,7 +69,10 @@ const StoredVariant = Versioned.extend({ product_id: z.string() });
 type StoredVariant = z.infer<typeof StoredVariant>;
 
 // the rank is read on its own, not with shopify's product, and a refetch carries it over
-const RankedVariant = StoredVariant.extend({ best_selling_rank: z.number().optional() });
+const RankedVariant = StoredVariant.extend({
+  best_selling_rank: z.number().optional(),
+  product_updated_at: z.number().optional(),
+});
 type RankedVariant = z.infer<typeof RankedVariant>;
 
 const IdOnly = z.object({ id: z.string() });
@@ -87,25 +93,61 @@ export const freshDocuments = <D extends Versioned>(
   return built.filter((d) => d.updated_at >= (storedAt.get(d.id) ?? 0));
 };
 
+// a product as a refetch read it
+export interface ProductRead<D> {
+  readonly id: string;
+  // the product's updatedAt in seconds, null when shopify has deleted it
+  readonly updatedAt: number | null;
+  // none when shopify hides the product
+  readonly docs: ReadonlyArray<D>;
+}
+
 export interface ProductWritePlan<D> {
   readonly write: ReadonlyArray<D>;
   readonly stale: number;
-  readonly removed: ReadonlyMap<string, ReadonlyArray<string>>;
+  // the variants a written product no longer has
+  readonly dropped: ReadonlyArray<string>;
+  // the products whose documents go
+  readonly removed: ReadonlyArray<string>;
+  // the newest updatedAt seen of each removed product. a read that found it hidden gives its own, and one that found it
+  // deleted gives the newest the index or the record holds
+  readonly hiddenAt: ReadonlyMap<string, number>;
+  // written products the record of removed products holds
+  readonly shown: ReadonlyArray<string>;
+  readonly late: ReadonlySet<string>;
 }
 
+// a product read older than the newest the tool has seen, in the index or in the record of removed products, changes
+// none of its documents. that holds for a hidden read too, and for a read with a variant older than its document. a
+// late read that wrote or removed documents would move the newest back
 export const planProductWrite = <D extends StoredVariant>(
-  built: ReadonlyArray<D>,
-  stored: ReadonlyArray<StoredVariant>,
+  reads: ReadonlyArray<ProductRead<D>>,
+  stored: ReadonlyArray<StoredVariant & { readonly product_updated_at?: number }>,
+  removedAt: ReadonlyMap<string, number>,
 ): ProductWritePlan<D> => {
-  const write = freshDocuments(built, stored);
-  const kept = new Set(built.map((d) => d.id));
-  const removed = new Map<string, Array<string>>();
+  const storedAt = new Map(stored.map((d) => [d.id, d.updated_at]));
+  const newest = new Map(removedAt);
   for (const d of stored) {
-    if (!kept.has(d.id)) {
-      removed.set(d.product_id, [...(removed.get(d.product_id) ?? []), d.id]);
-    }
+    newest.set(d.product_id, Math.max(newest.get(d.product_id) ?? 0, d.product_updated_at ?? 0));
   }
-  return { write, stale: built.length - write.length, removed };
+  const isLate = ({ id, updatedAt, docs }: ProductRead<D>) =>
+    updatedAt !== null &&
+    (updatedAt < (newest.get(id) ?? 0) || docs.some((d) => d.updated_at < (storedAt.get(d.id) ?? 0)));
+  const late = new Set(reads.filter(isLate).map((read) => read.id));
+  const fresh = reads.filter((read) => !late.has(read.id));
+  const write = fresh.flatMap((read) => read.docs);
+  const kept = new Set(write.map((d) => d.id));
+  const visible = new Set(fresh.filter((read) => read.docs.length > 0).map((read) => read.id));
+  const removed = fresh.filter((read) => read.docs.length === 0);
+  return {
+    write,
+    stale: reads.reduce((sum, read) => sum + (late.has(read.id) ? read.docs.length : 0), 0),
+    dropped: stored.filter((d) => visible.has(d.product_id) && !kept.has(d.id)).map((d) => d.id),
+    removed: removed.map((read) => read.id),
+    hiddenAt: new Map(removed.map(({ id, updatedAt }) => [id, updatedAt ?? newest.get(id) ?? 0])),
+    shown: [...visible].filter((id) => removedAt.has(id)),
+    late,
+  };
 };
 
 export interface RankReport extends WriteReport {
@@ -276,11 +318,14 @@ export const createRefetch = ({
     return Result.ok(report);
   };
 
+  // the boost terms of each product read come back with the report, and no terms for a product the batch removes. a
+  // late product is left out and keeps its boosts. a search & discovery boost edit moves the product's updatedAt and
+  // not its variants'
   const productBatch = async (
     run: ProductRun,
     alias: string,
     ids: ReadonlyArray<string>,
-  ): Promise<Result<RefetchReport, RefetchError>> => {
+  ): Promise<Result<{ report: RefetchReport; boosts: ReadonlyArray<ProductBoosts> }, RefetchError>> => {
     const refetched = await catalog.refetchProducts(run.publicationId, ids, run.selection, run.signal);
     if (refetched.isErr()) {
       return refetched;
@@ -303,7 +348,7 @@ export const createRefetch = ({
             "product_id",
             inputs.map((input) => input.id),
           ),
-          includeFields: "id,product_id,updated_at,best_selling_rank",
+          includeFields: "id,product_id,updated_at,best_selling_rank,product_updated_at",
           schema: RankedVariant,
         },
         (doc) => stored.push(doc),
@@ -312,6 +357,16 @@ export const createRefetch = ({
         return read;
       }
     }
+    // read after the documents. a removal writes the record before it deletes them
+    const record = resourceName(run.ns, "removed");
+    const removedAt = await readRemoved(
+      cluster,
+      record,
+      inputs.map((input) => input.id),
+    );
+    if (removedAt.isErr()) {
+      return removedAt;
+    }
     const ranks = new Map(
       stored.flatMap((d) => (d.best_selling_rank === undefined ? [] : [[d.product_id, d.best_selling_rank] as const])),
     );
@@ -319,38 +374,49 @@ export const createRefetch = ({
     if (positions.isErr()) {
       return positions;
     }
-    const built = inputs.flatMap((input) =>
-      buildProductDocuments(
-        withBestSellingRank(
-          withCollectionPositions(input, positions.value.get(input.id) ?? NO_POSITIONS),
-          ranks.get(input.id) ?? null,
-        ),
-        settings,
-        run.products,
-      ),
-    );
-    const visible = new Set(built.map((d) => d.product_id));
-    const plan = planProductWrite(
-      built,
-      stored.filter((d) => visible.has(d.product_id)),
-    );
+    const reads = refetched.value.map(({ id, input }) => ({
+      id,
+      updatedAt: input === null ? null : epochSeconds(input.updatedAt),
+      docs:
+        input === null
+          ? []
+          : buildProductDocuments(
+              withBestSellingRank(
+                withCollectionPositions(input, positions.value.get(input.id) ?? NO_POSITIONS),
+                ranks.get(input.id) ?? null,
+              ),
+              settings,
+              run.products,
+            ),
+    }));
+    const plan = planProductWrite(reads, stored, removedAt.value);
     const imported = await writer.importDocuments(alias, plan.write, { signal: run.signal });
     if (imported.isErr()) {
       return imported;
     }
-    const gone = await indexer.removeProducts(ids.filter((id) => !visible.has(id)));
+    const gone = await indexer.removeProducts(plan.removed, plan.hiddenAt);
     if (gone.isErr()) {
       return gone;
     }
-    let deleted = gone.value;
-    for (const variantIds of plan.removed.values()) {
-      const removed = await deleteByFilter(cluster, alias, filterIn("id", variantIds));
-      if (removed.isErr()) {
-        return removed;
-      }
-      deleted += removed.value;
+    const dropped: Result<number, TypesenseRequestError> =
+      plan.dropped.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, alias, filterIn("id", plan.dropped));
+    if (dropped.isErr()) {
+      return dropped;
     }
-    return Result.ok({ ...imported.value, deleted, stale: plan.stale });
+    // once the documents are written, and a refetch between the two finds both
+    const forgotten: Result<number, TypesenseRequestError> =
+      plan.shown.length === 0 ? Result.ok(0) : await deleteByFilter(cluster, record, filterIn("id", plan.shown));
+    if (forgotten.isErr()) {
+      return forgotten;
+    }
+    const indexed = new Set(plan.write.map((d) => d.product_id));
+    return Result.ok({
+      report: { ...imported.value, deleted: gone.value + dropped.value, stale: plan.stale },
+      boosts: [
+        ...inputs.filter((input) => indexed.has(input.id)).map((input) => productBoosts(input)),
+        ...plan.removed.map((id) => ({ id, terms: [] })),
+      ],
+    });
   };
 
   // a resource the full reindex has not built yet has nothing to refetch
@@ -384,8 +450,27 @@ export const createRefetch = ({
     if (definitions.isErr()) {
       return definitions;
     }
+    const set = resourceName(run.ns, "boosts");
+    const read = await readBoosts(cluster, set);
+    if (read.isErr()) {
+      return read;
+    }
+    // each batch writes what changed against this read. runs never overlap, and only a products build writes the set
+    // meanwhile, whose reconcile refetches what changed during it. null until the first products build makes the set
+    let boosted: BoostedProducts | null = read.value;
     const products = productRun(run, definitions.value);
-    return inBatches("products", ids, (page) => productBatch(products, alias, page));
+    return inBatches("products", ids, async (page) => {
+      const done = await productBatch(products, alias, page);
+      if (done.isErr() || boosted === null) {
+        return done.map(({ report }) => report);
+      }
+      const { next, ...writes } = boostWrites(boosted, done.value.boosts);
+      const written = await writeBoosts(cluster, set, writes);
+      if (written.isOk()) {
+        boosted = next;
+      }
+      return written.map(() => done.value.report);
+    });
   };
 
   // collections, articles and pages: one document per id, deleted when shopify no longer shows it

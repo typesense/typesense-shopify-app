@@ -41,15 +41,18 @@ import { absentOnNotFound, type Call, ignoreNotFound, type TypesenseCluster } fr
 import type { TypesenseRequestError } from "../typesense/errors";
 import type { ShopNamespace } from "../typesense/namespace";
 import { isPhysicalOf, physicalName, resourceName } from "../typesense/naming";
+import { readBoosts, replaceBoosts } from "./boostSet";
+import { groupBoosts, productBoosts, type ProductBoosts } from "./build/boosts";
 import { buildArticleDocument, buildCollectionDocument, buildPageDocument } from "./build/content";
 import { referencedMetaobjects } from "./build/metafields";
-import { type BuildContext, buildProductDocuments } from "./build/products";
+import { type BuildContext, buildProductDocuments, epochSeconds } from "./build/products";
 import { changedSettings, documentSettings } from "./build/settings";
 import { type BestSellingRanks, readBestSellingRanks } from "./bestSelling";
 import type { DeleteLog, DeleteTracking } from "./deleteLog";
 import { BuildCancelled, BuildFinishFailed, type FinishCause } from "./errors";
 import type { Indexer, IndexerError } from "./indexer";
 import { createMetaobjectReader, type MetaobjectReader } from "./metaobjects";
+import { replaceRemoved } from "./removedProducts";
 import { articlesSchema, collectionsSchema, pagesSchema } from "./schema/content";
 import { schemaHash } from "./schema/hash";
 import { productsSchema, type SchemaContext } from "./schema/products";
@@ -142,6 +145,18 @@ export const schemaFor = (
   ctx: SchemaContext,
 ): CollectionCreateSchema => SCHEMAS[resource](name, settings, ctx);
 
+// a products index lists the app's boost set, and an index built before it differs and is built again
+const indexSchema = (
+  resource: SyncResource,
+  ns: string,
+  name: string,
+  settings: IndexSettings,
+  ctx: SchemaContext,
+): CollectionCreateSchema => {
+  const schema = schemaFor(resource, name, settings, ctx);
+  return resource === "products" ? { ...schema, curation_sets: [resourceName(ns, "boosts")] } : schema;
+};
+
 interface Built {
   readonly docs: ReadonlyArray<DocumentSchema>;
   readonly failures: ReadonlyArray<string>;
@@ -155,7 +170,7 @@ const NO_POSITIONS: ReadonlyMap<string, number> = new Map();
 const productDocuments = async (
   groups: ReadonlyArray<BulkGroup>,
   settings: IndexSettings,
-  b: Pick<Building, "ctx" | "selection" | "metaobjects" | "signal">,
+  b: Pick<Building, "ctx" | "selection" | "metaobjects" | "signal" | "products">,
   positions: Positions,
   ranks: BestSellingRanks,
 ): Promise<Result<Built, ShopifyAdminError>> => {
@@ -176,7 +191,14 @@ const productDocuments = async (
   return resolved.map(() => ({
     docs: inputs.flatMap((input) => {
       const placed = withCollectionPositions(input, positions.get(input.id) ?? NO_POSITIONS);
-      return buildProductDocuments(withBestSellingRank(placed, ranks.get(input.id) ?? null), settings, b.ctx);
+      const docs = buildProductDocuments(withBestSellingRank(placed, ranks.get(input.id) ?? null), settings, b.ctx);
+      const boosted = productBoosts(input);
+      if (docs.length === 0) {
+        b.products?.hidden.set(input.id, epochSeconds(input.updatedAt));
+      } else if (boosted.terms.length > 0) {
+        b.products?.boosted.push(boosted);
+      }
+      return docs;
     }),
     failures,
   }));
@@ -215,6 +237,14 @@ interface Building {
   readonly metaobjects: MetaobjectReader;
   readonly signal: AbortSignal;
   readonly tracking: DeleteTracking;
+  // what a products build gathers from its export, null for other resources. the boosted products, and the updatedAt of
+  // each product it indexes nothing of
+  readonly products: {
+    readonly boostSet: string;
+    readonly boosted: Array<ProductBoosts>;
+    readonly removedRecord: string;
+    readonly hidden: Map<string, number>;
+  } | null;
   swapSent: boolean;
 }
 
@@ -509,7 +539,11 @@ export const createFullReindex = ({
       return live.map(() => []);
     }
     const { kept, deleted } = live.value;
-    return linkSets(b.physical, { synonym_sets: [...kept.synonym_sets], curation_sets: [...kept.curation_sets] }).then(
+    // the boost set goes last. the last matching rule's sort applies, and a stem rule stems the query every later
+    // rule sees
+    const boosts = b.products === null ? [] : [b.products.boostSet];
+    const curations = [...kept.curation_sets.filter((name) => !boosts.includes(name)), ...boosts];
+    return linkSets(b.physical, { synonym_sets: [...kept.synonym_sets], curation_sets: curations }).then(
       Result.map(() => deleted),
     );
   };
@@ -539,6 +573,12 @@ export const createFullReindex = ({
     if (swapping.isErr()) {
       return swapping;
     }
+    if (b.products !== null) {
+      const boosted = await replaceBoosts(cluster, b.products.boostSet, groupBoosts(b.products.boosted));
+      if (boosted.isErr()) {
+        return boosted;
+      }
+    }
     const carried = await carrySets(b);
     if (carried.isErr()) {
       return carried;
@@ -566,10 +606,24 @@ export const createFullReindex = ({
     return Result.err(swapped.error);
   };
 
+  // the new collection lists the boost set, which typesense refuses to list before it exists. an existing set keeps its
+  // rules until the swap
+  const boostSetReady = async (b: Building): Promise<Result<void, TypesenseRequestError | DecodeFailed>> => {
+    if (b.products === null) {
+      return Result.ok(undefined);
+    }
+    const read = await readBoosts(cluster, b.products.boostSet);
+    if (read.isErr() || read.value !== null) {
+      return read.map(() => undefined);
+    }
+    return replaceBoosts(cluster, b.products.boostSet, new Map());
+  };
+
   // the carry reads the live collection's sets at the swap, and a key that cannot list them fails here and not after
   // the export
   const prepare = (b: Building): Promise<Result<Started, PrepareError>> =>
     liveSets(b.alias)
+      .then(Result.andThenAsync(() => boostSetReady(b)))
       .then(Result.andThenAsync(() => cluster.request("collections.create", (c) => c.collections().create(b.schema))))
       .then(Result.andThenAsync(() => builds.markRunning(b.buildId)))
       .then(
@@ -655,6 +709,10 @@ export const createFullReindex = ({
         });
       }
     };
+    // the export is the store's truth. the replay records again the deletes it missed
+    if (b.products !== null) {
+      check("removed products write", await replaceRemoved(cluster, b.products.removedRecord, b.products.hidden));
+    }
     check("delete replay", await replay(b.resource, b.tracking.stop()));
     check("stale collection sweep", await dropStale(b.alias, (name) => name === b.physical));
     check(
@@ -769,12 +827,21 @@ export const createFullReindex = ({
         buildId,
         alias,
         physical,
-        schema: schemaFor(resource, physical, settings, ctx),
+        schema: indexSchema(resource, ns.value, physical, settings, ctx),
         ctx,
         selection: metafieldSelection(definitions.value),
         metaobjects,
         signal: signal === undefined ? reserved.value.signal : AbortSignal.any([reserved.value.signal, signal]),
         tracking,
+        products:
+          resource === "products"
+            ? {
+                boostSet: resourceName(ns.value, "boosts"),
+                boosted: [],
+                removedRecord: resourceName(ns.value, "removed"),
+                hidden: new Map(),
+              }
+            : null,
         swapSent: false,
       };
       const started = await prepare(b);
@@ -879,7 +946,7 @@ export const createFullReindex = ({
       if (stored.value === null) {
         continue;
       }
-      if (stored.value.schemaHash !== schemaHash(schemaFor(resource, alias, settings, ctx))) {
+      if (stored.value.schemaHash !== schemaHash(indexSchema(resource, ns.value, alias, settings, ctx))) {
         drifted.push({ resource, reason: "schema_change" });
         continue;
       }

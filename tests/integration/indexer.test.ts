@@ -28,6 +28,7 @@ beforeAll(async () => {
     cluster,
     namespace: fixedNamespace("t"),
     queueRefetch: (resource, ids) => queued.push([resource, ids]),
+    now: Date.now,
   });
 });
 
@@ -92,6 +93,7 @@ describe("removing products", () => {
           ),
       },
       queueRefetch: () => undefined,
+      now: Date.now,
     });
     expect((await unreachable.removeProducts([])).unwrap()).toBe(0);
     expect((await unreachable.removeProducts(["p1"])).isErr()).toBe(true);

@@ -9,9 +9,9 @@ export const isValidNamespace = (ns: string): boolean => NAMESPACE_PATTERN.test(
 // every per shop resource is <ns>_<suffix>, grouped by what it is in typesense
 export const ALIASES = ["products", "collections", "articles", "pages"] as const;
 export type Alias = (typeof ALIASES)[number];
-export const COLLECTIONS = ["queries", "nohits", "meta"] as const;
+export const COLLECTIONS = ["queries", "nohits", "meta", "removed"] as const;
 export const PRESETS = ["search", "autocomplete", "collection_page", "search_a", "search_b"] as const;
-export const SETS = ["synonyms", "stopwords", "curation"] as const;
+export const SETS = ["synonyms", "stopwords", "curation", "boosts"] as const;
 export const ANALYTICS_RULES = ["popular_queries", "nohits_queries", "clicks", "conversions", "log"] as const;
 
 export type Resource =
@@ -69,6 +69,11 @@ export const ADMIN_KEY_ACTIONS: ReadonlyArray<string> = [
   "aliases:*",
   "synonym_sets:list",
   "curation_sets:list",
+  "curation_sets:upsert",
+  "curation_sets:delete",
+  "curation_sets/items:get",
+  "curation_sets/items:upsert",
+  "curation_sets/items:delete",
   "keys:create",
   "keys:delete",
   "keys:list",
@@ -109,6 +114,7 @@ export const missingAdminAccess = (
     ...indexed.flatMap((alias) => [
       resourceName(namespace, alias),
       physicalName(resourceName(namespace, alias), SAMPLE_BUILD_ID),
+      ...(alias === "products" ? [resourceName(namespace, "removed")] : []),
     ]),
     resourceName(namespace, "meta"),
   ]

@@ -19,7 +19,7 @@ import { createRefetch } from "@server/sync/refetch";
 import { createWriter } from "@server/sync/write";
 import { ReconcileMode, SYNC_RESOURCES } from "@server/tasks/contracts";
 import { createTasks } from "@server/tasks/tasks";
-import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
+import { createCluster, ignoreNotFound, type TypesenseCluster } from "@server/typesense/cluster";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { articleLine, collectionLine, type JsonlServer, pageLine, startJsonlServer } from "../support/bulk";
 import { collectionSort } from "../../packages/storefront/src/instantsearch/collection";
@@ -307,7 +307,7 @@ const services = ({ namespace = NS, idsPerRequest = 50, settings: overrides = {}
     settings,
     catalog,
     writer,
-    indexer: createIndexer({ cluster, namespace: ns, queueRefetch: () => undefined }),
+    indexer: createIndexer({ cluster, namespace: ns, queueRefetch: () => undefined, now: Date.now }),
     log: silentLogger,
     now: Date.now,
   });
@@ -459,6 +459,10 @@ beforeEach(async () => {
   for (const collection of [PRODUCTS, COLLECTIONS, ARTICLES, PAGES]) {
     await cluster.client.collections(collection).documents().delete({ filter_by: "updated_at:>=0" });
   }
+  // a product one test removes would be late in the next, which reads the same fixture
+  (
+    await cluster.request("collections.delete", (c) => c.collections(`${NS}_removed`).delete()).then(ignoreNotFound)
+  ).unwrap();
   const store = createStateStore({ cluster, namespace: fixedNamespace(NS), now: Date.now, log: silentLogger });
   for (const resource of SYNC_RESOURCES) {
     for (const mode of ReconcileMode.options) {
@@ -530,13 +534,13 @@ describe("product refetch", () => {
     ]);
   });
 
-  it("leaves a newer stored document alone", async () => {
+  it("writes none of a product's documents when the index holds a newer one", async () => {
     await seed(PRODUCTS, [storedVariant("10011", "1001", { updated_at: 2_000_000_000 })]);
     shop.products.set("1001", productNode("1001"));
 
     const report = (await services().refetch.products(["1001"])).unwrap();
-    expect(report).toMatchObject({ written: 3, stale: 1, deleted: 0 });
-    expect((await docsIn(PRODUCTS)).find((d) => d.id === "10011")?.title).toBe("Old");
+    expect(report).toMatchObject({ written: 0, stale: 4, deleted: 0 });
+    expect((await docsIn(PRODUCTS)).map((d) => [d.id, d.title])).toEqual([["10011", "Old"]]);
   });
 
   it("removes a product shopify no longer returns and one that is no longer visible", async () => {

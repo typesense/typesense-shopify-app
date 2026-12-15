@@ -365,7 +365,7 @@ const removal = (cleanupOnUninstall = true, shopDetails: ShopDetails = uninstall
   const cancel = vi.spyOn(deps.builds, "cancel");
   const cleanup = vi.spyOn(deps.cleanup, "removeStoreData").mockImplementation(async (shopifyShopId) => {
     order.push(`cleanup ${shopifyShopId}`);
-    return Result.ok({ aliases: 1, collections: 1, keys: 1 });
+    return Result.ok({ aliases: 1, collections: 1, keys: 1, curationSets: 1 });
   });
   return { deps, tasks, logged, window, refetched, order, cancel, cleanup };
 };

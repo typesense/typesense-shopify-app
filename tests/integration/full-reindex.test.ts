@@ -11,16 +11,18 @@ import { type Builds, createBuilds } from "@server/state/builds";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
 import { createDeleteLog } from "@server/sync/deleteLog";
-import { createFullReindex } from "@server/sync/fullReindex";
+import { createFullReindex, schemaFor } from "@server/sync/fullReindex";
 import { createIndexer, type Indexer } from "@server/sync/indexer";
 import { createReconcile } from "@server/sync/reconcile";
 import { createRefetch } from "@server/sync/refetch";
+import { schemaHash } from "@server/sync/schema/hash";
 import { createWriter } from "@server/sync/write";
 import type { RefetchResource, SyncResource } from "@server/tasks/contracts";
 import { createTasks } from "@server/tasks/tasks";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { TypesenseRequestError } from "@server/typesense/errors";
 import { fixedNamespace } from "@server/typesense/namespace";
+import { ADMIN_KEY_ACTIONS, adminKeyCollectionsPattern } from "@server/typesense/naming";
 import Alias from "typesense/lib/Typesense/Alias";
 import Aliases from "typesense/lib/Typesense/Aliases";
 import Documents from "typesense/lib/Typesense/Documents";
@@ -223,7 +225,12 @@ const services = (options: Options = {}) => {
   const store = createStateStore({ cluster, namespace, now: Date.now, log: silentLogger });
   const builds = createBuilds({ store, now: Date.now });
   const deleteLog = createDeleteLog();
-  const indexer = createIndexer({ cluster, namespace, queueRefetch: (resource, ids) => queued.push([resource, ids]) });
+  const indexer = createIndexer({
+    cluster,
+    namespace,
+    queueRefetch: (resource, ids) => queued.push([resource, ids]),
+    now: Date.now,
+  });
   const errors: Array<string> = [];
   const lines: Array<Record<string, unknown>> = [];
   const log = createLogger({
@@ -285,7 +292,7 @@ const services = (options: Options = {}) => {
     now: Date.now,
   });
   const tasks = createTasks({ ...idleTaskDeps(store), fullReindex: reindex, refetch, reconcile, builds, store });
-  return { reindex, reconcile, tasks, admin, builds, store, deleteLog, indexer, errors, lines };
+  return { reindex, refetch, reconcile, tasks, admin, builds, store, deleteLog, indexer, errors, lines };
 };
 
 let app: ReturnType<typeof services>;
@@ -295,6 +302,9 @@ const docsIn = async (collection: string): Promise<Array<Record<string, unknown>
     .split("\n")
     .filter((line) => line.length > 0)
     .map((line): Record<string, unknown> => JSON.parse(line));
+
+const fieldsIn = async (collection: string, field: string) =>
+  (await docsIn(collection)).map((d) => String(d[field])).toSorted((a, b) => a.localeCompare(b));
 
 const aliasTarget = (alias: string) =>
   cluster.client
@@ -306,6 +316,12 @@ const aliasTarget = (alias: string) =>
     );
 
 const collectionNames = async () => (await cluster.client.collections().retrieve()).map((c) => c.name);
+
+// each rule's term and the products it boosts
+const boostRules = async (set: string) =>
+  (await cluster.client.curationSets(set).items().retrieve())
+    .map((item) => [item.rule.query ?? "", item.sort_by?.match(/product_id:\[([^\]]*)\]/)?.[1]] as const)
+    .toSorted(([a], [b]) => a.localeCompare(b));
 
 // the cluster, running hook once a named request has answered
 const hooked = (hook: (operation: string) => Promise<void>): TypesenseCluster => ({
@@ -419,6 +435,28 @@ beforeAll(async () => {
   files.set(
     "products-sale",
     lines([productLine(1), variantLine(1, 1), { ...productLine(2), tags: ["synthetic", "Sale"] }, variantLine(2, 1)]),
+  );
+  files.set(
+    "products-boosted",
+    lines([
+      { ...productLine(1), searchBoosts: { value: JSON.stringify(["Snowboard", "t-shirt"]) } },
+      variantLine(1, 1),
+      { ...productLine(2), searchBoosts: { value: JSON.stringify(["snowboard"]) } },
+      variantLine(2, 1),
+      { ...productLine(3), status: "DRAFT", searchBoosts: { value: JSON.stringify(["snowboard"]) } },
+      variantLine(3, 1),
+      productLine(4),
+      variantLine(4, 1),
+    ]),
+  );
+  files.set(
+    "products-boosted-later",
+    lines([
+      { ...productLine(1), searchBoosts: { value: JSON.stringify(["Snowboard"]) } },
+      variantLine(1, 1),
+      productLine(2),
+      variantLine(2, 1),
+    ]),
   );
   app = services();
 });
@@ -1175,7 +1213,11 @@ describe("full reindex", () => {
     const alias = `tuned_${resource}`;
     const first = (await tuned.reindex.run(resource, "startup")).unwrap();
     const live = `${alias}__${first?.buildId}`;
-    expect(await cluster.client.collections(live).retrieve()).toMatchObject({ synonym_sets: [], curation_sets: [] });
+    const boosts = resource === "products" ? ["tuned_boosts"] : [];
+    expect(await cluster.client.collections(live).retrieve()).toMatchObject({
+      synonym_sets: [],
+      curation_sets: boosts,
+    });
 
     const sets = { synonym_sets: [`${alias}_synonyms`], curation_sets: [`${alias}_curation`] };
     // a synonym applies only to fields of its locale, and the title has the shop's
@@ -1190,7 +1232,7 @@ describe("full reindex", () => {
     const next = (await tuned.reindex.run(resource, "manual")).unwrap();
     expect(await aliasTarget(alias)).toBe(`${alias}__${next?.buildId}`);
     const rebuilt = await cluster.client.collections(alias).retrieve();
-    expect(rebuilt).toMatchObject(sets);
+    expect(rebuilt).toMatchObject({ ...sets, curation_sets: [...sets.curation_sets, ...boosts] });
     expect(rebuilt.num_documents).toBeGreaterThan(0);
     const search = (q: string) =>
       cluster.client.collections<{ id: string }>(alias).documents().search({ q, query_by: "title" });
@@ -1418,6 +1460,116 @@ describe("full reindex", () => {
       curation_sets: ["partly_kept", "partly_gone"],
     });
     expect((await cluster.client.collections("partly_pages").documents().search({ q: "*" })).found).toBeGreaterThan(0);
+  });
+
+  it("writes the products' search & discovery boosts to the app's set before the swap and lists it after the merchant's sets", async () => {
+    const boosted = services({ namespace: "boosted" });
+    productsFile = "products-boosted";
+    const first = (await boosted.reindex.run("products", "startup")).unwrap();
+    const live = `boosted_products__${first?.buildId}`;
+    expect((await cluster.client.collections(live).retrieve()).curation_sets).toEqual(["boosted_boosts"]);
+    expect(await boostRules("boosted_boosts")).toEqual([
+      ["snowboard", "1,2"],
+      ["t shirt", "1"],
+    ]);
+
+    // the merchant listed the app's set first
+    await cluster.client.curationSets("boosted_merchant").upsert({ items: [] });
+    await cluster.client.collections(live).update({ curation_sets: ["boosted_boosts", "boosted_merchant"] });
+    productsFile = "products-boosted-later";
+    const next = (await boosted.reindex.run("products", "manual")).unwrap();
+    expect(await cluster.client.collections("boosted_products").retrieve()).toMatchObject({
+      name: `boosted_products__${next?.buildId}`,
+      curation_sets: ["boosted_merchant", "boosted_boosts"],
+    });
+    expect(await boostRules("boosted_boosts")).toEqual([["snowboard", "1"]]);
+  });
+
+  it("keeps out a product the export hides or a delete during the build removes, when a later read is older", async () => {
+    const hidden = services({ namespace: "hidden" });
+    // a product deleted before the export, which lists it no more
+    (await hidden.indexer.removeProducts(["99"])).unwrap();
+    onBulkRun = async (kind) => {
+      if (kind === "products") {
+        hidden.deleteLog.record("products", "4");
+        (await hidden.indexer.removeProducts(["4"])).unwrap();
+      }
+    };
+    productsFile = "products-boosted";
+    (await hidden.reindex.run("products", "manual")).unwrap();
+    expect(await fieldsIn("hidden_products", "product_id")).toEqual(["1", "2"]);
+    expect(await fieldsIn("hidden_removed", "id")).toEqual(["3", "4"]);
+
+    // reads from before the export and before the delete
+    for (const id of [3, 4]) {
+      edited.set(String(id), refetchNode(id, { title: "Before", price: "1.00", updatedAt: "2026-08-01T00:00:00Z" }));
+    }
+    expect((await hidden.refetch.products(["3", "4"])).unwrap()).toMatchObject({ written: 0, stale: 6 });
+    expect(await fieldsIn("hidden_products", "product_id")).toEqual(["1", "2"]);
+  });
+
+  it("rebuilds a products index built before the app's boosts, and lists their set on it", async () => {
+    const older = services({ namespace: "older" });
+    productsFile = "products-boosted";
+    const first = (await older.reindex.run("products", "startup")).unwrap();
+    // as the release before boosts left it, with no set and the schema hash of a collection that lists none
+    await cluster.client.collections(`older_products__${first?.buildId}`).update({ curation_sets: [] });
+    await cluster.client.curationSets("older_boosts").delete();
+    const stored = (await older.store.get("schema", stateIds.schema("products"))).unwrap();
+    await older.store.put("schema", stateIds.schema("products"), {
+      ...stored,
+      schemaHash: schemaHash(
+        schemaFor("products", "older_products", defaultIndexSettings, { primaryLocale: "en", metafields: [] }),
+      ),
+    });
+
+    expect((await older.reindex.drift()).unwrap()).toEqual([{ resource: "products", reason: "schema_change" }]);
+    (await older.reindex.run("products", "schema_change")).unwrap();
+    expect((await cluster.client.collections("older_products").retrieve()).curation_sets).toEqual(["older_boosts"]);
+    expect(await boostRules("older_boosts")).toEqual([
+      ["snowboard", "1,2"],
+      ["t shirt", "1"],
+    ]);
+    expect((await older.reindex.drift()).unwrap()).toEqual([]);
+  });
+
+  it("builds products and carries the boost set over with a key that holds only the admin key's actions", async () => {
+    const value = "keyed-admin";
+    await cluster.client.keys().create({
+      value,
+      description: "the admin key the readme defines",
+      actions: [...ADMIN_KEY_ACTIONS],
+      collections: [adminKeyCollectionsPattern("keyed")],
+    });
+    const keyed = services({
+      namespace: "keyed",
+      cluster: createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(value) }),
+    });
+    productsFile = "products-boosted";
+    (await keyed.reindex.run("products", "startup")).unwrap();
+    productsFile = "products-boosted-later";
+    (await keyed.reindex.run("products", "manual")).unwrap();
+    expect((await cluster.client.collections("keyed_products").retrieve()).curation_sets).toEqual(["keyed_boosts"]);
+    expect(await boostRules("keyed_boosts")).toEqual([["snowboard", "1"]]);
+  });
+
+  it("fails a products build before the export with an admin key from before the boost set", async () => {
+    const value = "unboosted-admin";
+    await cluster.client.keys().create({
+      value,
+      description: "the admin key before boosts",
+      actions: ["collections:*", "documents:*", "aliases:*", "synonym_sets:list", "curation_sets:list"],
+      collections: ["^unboosted_.*"],
+    });
+    const older = services({
+      namespace: "unboosted",
+      cluster: createCluster({ nodes: ts.nodes, nearestNode: null, apiKey: new Redacted(value) }),
+    });
+    const exports = operations.size;
+    const result = await older.reindex.run("products", "startup");
+    expect(result.isErr() && result.error).toMatchObject({ _tag: "TypesenseRequestError", status: 401 });
+    expect(operations.size).toBe(exports);
+    expect(await aliasTarget("unboosted_products")).toBeNull();
   });
 
   it("reads the sets again when one is deleted between the carry's read and its link", async () => {

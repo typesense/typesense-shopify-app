@@ -30,7 +30,7 @@ Search differs in these ways:
 - Field syntax such as `title:shirt`, and the `OR` operator, are searched as plain words.
 - Product cards are the app's own: an image, the title, the product type and vendor, and the price, with a compare-at price above it struck through. They show no sale or sold-out badge, no quick add and none of the theme's card settings. A developer can draw them instead, as [Replacing the card](#replacing-the-card) describes.
 - Gift cards are never indexed, so they show in no suggestion, no search result and no collection page that uses the Search results block.
-- Product boosts set in Search & Discovery have no effect.
+- Typesense matches a search to the terms of a Search & Discovery product boost, by the rules [Product boosts](#product-boosts) lists.
 - The autocomplete suggests no search terms. Shopify's [predictive search](https://shopify.dev/docs/storefronts/themes/navigation-search/search/predictive-search) can.
 - The search results list products only. Shopify's search page lists pages and blog posts too, unless the theme or Search & Discovery's settings limit the [resource types](https://shopify.dev/docs/storefronts/themes/navigation-search/search#query-parameters).
 - The search page adds a **Date, new to old** sort, by publish date, which Shopify's search page lacks.
@@ -107,11 +107,11 @@ The tool is one Node process: the embedded admin page, the webhook receiver and 
 
 ### Full reindex
 
-A full reindex reads a resource through a Shopify bulk export, writes it into a new collection and then points the resource's alias at that collection. Search reads the alias, so it never sees a half-built index. Before the alias moves, the new collection takes the synonym sets and curation sets attached to the old one that still exist. The old collection is dropped once the alias has moved. The export is staged on local disk and read back a page at a time, so memory holds file offsets and not the export. A reindex runs at the first start, when you choose **Reindex**, and when the index's schema or settings no longer match the tool's.
+A full reindex reads a resource through a Shopify bulk export, writes it into a new collection and then points the resource's alias at that collection. Search reads the alias, so it never sees a half-built index. Before the alias moves, the new collection takes the synonym sets and curation sets attached to the old one that still exist. A products build also writes the set of [Product boosts](#product-boosts) whole and lists it after them. The old collection is dropped once the alias has moved. The export is staged on local disk and read back a page at a time, so memory holds file offsets and not the export. A reindex runs at the first start, when you choose **Reindex**, and when the index's schema or settings no longer match the tool's.
 
 ### Webhooks and reconciles
 
-The tool treats a webhook as a note that something changed. A create or update queues the item's id, and the tool reads the item again from Shopify after 5 seconds without a new change, or 30 seconds after the first, by default. It never trusts the payload's other fields, and a late read never overwrites a newer document. A delete runs at once. When it fails, the tool answers with an error and Shopify sends it again.
+The tool treats a webhook as a note that something changed. A create or update queues the item's id, and the tool reads the item again from Shopify after 5 seconds without a new change, or 30 seconds after the first, by default. It never trusts the payload's other fields, and a late read never overwrites a newer document. A read of a product older than the newest the tool has seen for it changes nothing, even when that newest read found the product hidden or deleted. The tool keeps the newest `updatedAt` it has seen of each product whose documents it removed in `<namespace>_removed`. A read that finds the product deleted records that newest `updatedAt`, and only a `products/delete` records the time the tool learned of it. A delete runs at once. When it fails, the tool answers with an error and Shopify sends it again.
 
 Webhooks can be lost, and some changes send none: blog posts and pages, a variant metafield set through the API and an edit to a metaobject that products reference. Scheduled reconciles cover both. A changes reconcile reads what changed since the last run, and a full reconcile compares every indexed id with Shopify's. [Schedules](#schedules) gives the times and how long a lost change waits.
 
@@ -121,7 +121,7 @@ Each product carries its place in the store's best-selling order. Sales move tha
 
 ### Where state lives
 
-The tool has no database. Typesense holds the documents and a `<namespace>_meta` collection with the tool's own records: builds, reconcile bookmarks, schema hashes, the search key and the last delivery of each webhook topic. The app's metafields in Shopify hold the published storefront config. The config file and the environment hold the connection, the settings and the secrets.
+The tool has no database. Typesense holds the documents and a `<namespace>_meta` collection with the tool's own records: builds, reconcile bookmarks, schema hashes, the search key and the last delivery of each webhook topic. The record of removed products, which [Webhooks and reconciles](#webhooks-and-reconciles) describes, is the collection `<namespace>_removed`. The app's metafields in Shopify hold the published storefront config. The config file and the environment hold the connection, the settings and the secrets.
 
 Everything else lives in memory, and a restart loses it: the Shopify token, admin sessions, ids waiting to be read again and running builds. The tool requests a new token when it needs one, and the next admin page load signs in again. A reconcile or a rebuild repairs the rest. [Restarts and downtime](#restarts-and-downtime) lists the effects.
 
@@ -150,6 +150,7 @@ Each item is left out of the index when any rule in its row holds:
 - Blog posts and pages are indexed only with `settings.indexing.articles` and `settings.indexing.pages` on. Collections are indexed unless `settings.indexing.collections` is off.
 - A product with a future publish date enters the index the next time the tool reads it after that date. Shopify moves its `updatedAt` when it publishes it, so the next products changes reconcile reads it.
 - Descriptions, and the bodies of blog posts and pages, are indexed without markup and cut at 2,000 characters. Words past that point do not match.
+- Some keyboards type an accent apart from its letter, such as the Windows Vietnamese layout, which types `ở` as `ơ` and a separate hook. The tool indexes text and sends searches as they were typed. A search typed with its accents apart can miss text typed whole, and the reverse. Whether the two forms match is up to Typesense, and depends on the letters and the store's primary language.
 - A variant can be sold when its quantity is above 0, it continues selling when out of stock, or its stock is not tracked. A product is available when any variant left in the index can be sold.
 
 The status page's product lookup names every rule that keeps a given product out.
@@ -174,6 +175,11 @@ The tool needs an admin key limited to the actions it calls, with its collection
     "aliases:*",
     "synonym_sets:list",
     "curation_sets:list",
+    "curation_sets:upsert",
+    "curation_sets:delete",
+    "curation_sets/items:get",
+    "curation_sets/items:upsert",
+    "curation_sets/items:delete",
     "keys:create",
     "keys:delete",
     "keys:list",
@@ -186,22 +192,27 @@ The tool needs an admin key limited to the actions it calls, with its collection
 
 The same namespace goes in the config file's `namespace`, as [Configuration](#configuration) describes.
 
-| Action               | What the tool does with it                                                                                                                |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `collections:*`      | creates build collections and `<namespace>_meta`, reads their counts and fields, updates the sets they list, lists and deletes old builds |
-| `documents:*`        | imports, exports and deletes documents, and reads and writes its own records                                                              |
-| `aliases:*`          | reads, swaps, lists and deletes the aliases                                                                                               |
-| `synonym_sets:list`  | finds the synonym sets an index lists that no longer exist                                                                                |
-| `curation_sets:list` | finds the curation sets an index lists that no longer exist                                                                               |
-| `keys:create`        | mints the storefront's search key                                                                                                         |
-| `keys:get`           | checks that the search key still exists                                                                                                   |
-| `keys:list`          | finds duplicate search keys, and checks this key's rights for the status page                                                             |
-| `keys:delete`        | deletes duplicate search keys, and the search key on uninstall                                                                            |
-| `debug:list`         | reads the server version for the status page                                                                                              |
+| Action                       | What the tool does with it                                                                                                                |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `collections:*`              | creates build collections, `<namespace>_meta` and `<namespace>_removed`, reads their fields, updates the sets they list, drops old builds |
+| `documents:*`                | imports, exports and deletes documents, and reads and writes its own records                                                              |
+| `aliases:*`                  | reads, swaps, lists and deletes the aliases                                                                                               |
+| `synonym_sets:list`          | finds the synonym sets an index lists that no longer exist                                                                                |
+| `curation_sets:list`         | finds the curation sets an index lists that no longer exist                                                                               |
+| `curation_sets:upsert`       | writes `<namespace>_boosts` whole in each products build                                                                                  |
+| `curation_sets:delete`       | deletes `<namespace>_boosts` on uninstall                                                                                                 |
+| `curation_sets/items:get`    | reads the rules in `<namespace>_boosts` before a build or a product update changes them                                                   |
+| `curation_sets/items:upsert` | writes the rule of a term whose boosted products a product update changes                                                                 |
+| `curation_sets/items:delete` | deletes the rule of a term that no product is boosted for any more                                                                        |
+| `keys:create`                | mints the storefront's search key                                                                                                         |
+| `keys:get`                   | checks that the search key still exists                                                                                                   |
+| `keys:list`                  | finds duplicate search keys, and checks this key's rights for the status page                                                             |
+| `keys:delete`                | deletes duplicate search keys, and the search key on uninstall                                                                            |
+| `debug:list`                 | reads the server version for the status page                                                                                              |
 
 The status page names any action or collection the key lacks. It cannot check the bootstrap key, or a key whose first four characters another listed key shares.
 
-Typesense applies a key's collection pattern only to requests whose route names a collection, and to the list of collections. This key can therefore also list, create, repoint and delete any alias on the cluster, list every synonym set and curation set, and list and delete any key. Typesense does not limit a new key to the rights of the key that creates it, so `keys:create` can mint a key for every action on every collection. Treat this key like the bootstrap key and keep it in your secret store. If the cluster holds other data that this key must not reach, give the store a cluster of its own.
+Typesense applies a key's collection pattern only to requests whose route names a collection, and to the list of collections. This key can therefore also list, create, repoint and delete any alias on the cluster, list every synonym set, create, replace and delete any curation set and its rules, and list and delete any key. Typesense does not limit a new key to the rights of the key that creates it, so `keys:create` can mint a key for every action on every collection. Treat this key like the bootstrap key and keep it in your secret store. If the cluster holds other data that this key must not reach, give the store a cluster of its own.
 
 ### The storefront's key
 
@@ -403,7 +414,7 @@ The app block **Search results** has these settings:
 - It attaches to each input that **Search inputs** matches when its script runs. An input the theme adds later gets no autocomplete.
 - It searches from the first character, 200 milliseconds after the last keystroke, with one request to Typesense.
 - It lists up to 3 collections, 6 products, 2 pages and 2 blog posts, in that order, then a row that opens the search page for the terms. Pages and blog posts show only when indexed. With no match it shows "No results for" and the terms.
-- Products show one row per product, with an image, the highlighted title, the vendor and the price or price range. They follow **Sold-out products**, and leave out products that `seo.hidden` hides.
+- Products show one row per product, with an image, the highlighted title, the vendor and the price or price range. They follow **Sold-out products** and [Product boosts](#product-boosts), and leave out products that `seo.hidden` hides.
 - Products match on these fields, with these weights: `title` 8, `variant_title` 6, `vendor` 5, `product_type` 5, `tags` 4, `handle` 3, `sku` 3, `barcode` 3 and the description 1. Collections match on their title, handle and description, and pages and blog posts on their title.
 - The arrow keys move through the rows. Enter opens the marked row, or submits the theme's form when none is marked. Escape empties the input and closes the list, and the next Escape reaches the theme.
 - The theme's own predictive search never runs for these inputs. On Debut, with the theme's own product suggestions turned on, the clear button of the search page's field no longer follows typing.
@@ -437,6 +448,24 @@ With **Filters** set to **Search & Discovery**, a collection page reads the coll
 The search page sorts by **Relevance**, **Price, low to high**, **Price, high to low** or **Date, new to old**. The price sorts use each product's lowest price, and the date sort uses the publish date.
 
 A collection page lists the theme's sort options under Shopify's names in the page's language, and starts in the collection's default sort. Ties follow the manual order on a collection sorted manually, and the order products were created in elsewhere. A descending sort, and the best-selling sort, put tied products in the reverse of that order. In the date sorts a collection page uses the creation date. If the collection's default sort is one the index cannot serve, the page shows the theme's results.
+
+### Product boosts
+
+A product boosted in Search & Discovery comes first for its search terms while it can be sold, in the autocomplete and on the search page under **Relevance**. Products boosted for the same term keep their relevance order. The tool keeps curation rules for each term in the set `<namespace>_boosts`, and Typesense compares the search with the term.
+
+- The whole search must match the term. Extra spaces don't count, and a hyphen counts as a space. `snowboards`, `SNOWBOARD` and `Snowboard` match the term `Snowboard`, and `t shirt` and `T-SHIRT` match `t-shirt`. `tshirt` doesn't.
+- Typesense 30.2 folds letter case and accents in Basic Latin, Latin-1 Supplement, Latin Extended-A and fullwidth Latin, `Ŋ` aside, and in Turkish. `creme` and `CRÈME` match `crème`, `lodz` matches `Łódź`, and `ıstanbul` and `ISTANBUL` match `İstanbul`.
+- Elsewhere letter case and accents count, letter by letter. That includes most of Latin Extended-B and Latin Extended Additional, which hold the Vietnamese letters, `Ə` and `ẞ`, and all of Greek, Cyrillic and Armenian. The tool writes each term in lowercase, and a search must type each of these letters in lowercase with the term's accents. The letters around them still fold. `phở`, `PHở`, `əla`, `сноуборд` and `παπούτσια` match the terms `Phở`, `Əla`, `Сноуборд` and `Παπούτσια`, and `PHỞ`, `pho`, `ƏLA`, `Сноуборд` and `παπουτσια` don't. `Việt NAM` matches `Việt Nam`, and `VIỆT NAM` doesn't.
+- A term matches searches typed as the merchant typed it, and searches with its accents joined where Unicode's composed form (NFC) joins them, each with the folding above. `crème`, `CRÈME` and `creme` match the term `Crème` typed with its accent apart. NFC never joins some letters, such as `ज़` and `फ़` in Hindi, `য়` in Bengali, `שׁ` in Hebrew and Greek letters with an oxia. A search typed with one of these letters joined matches only a term typed the same way. A search typed with its accents apart, as the Windows Vietnamese layout types `ở`, can miss a term typed whole. `crème` and `phở` typed that way get no boost from the terms `Crème` and `Phở`.
+- A term with no letter or number, such as `&` or `🏂`, gets no rule. Neither does a term of modifier letters such as `ʼ` and `ˈ`, some of which Typesense drops.
+- A longer search such as `oxygen snowboard`, the start of a term such as `snow` and a misspelling such as `snowbaord` get no boost.
+- Typesense 30.2 stems the search and the term with its English stemmer, whatever the store's language. The stemmer goes past plurals, and a boost for `running` applies to `run`.
+- Terms that stem alike but are written differently, such as `Snowboard` and `snowboards`, get a rule each, and a search that matches both boosts the products of only one.
+- With **Sold-out products** set to **Show in place**, a search that matches a term lists sold-out products last. The setting lives in the app embed, which the tool's server does not read.
+- Under the price and date sorts the search page sends the curation tag `<namespace>_sorted`. Typesense then skips every rule without that tag, the boosts and your own rules alike. To keep one of your rules there, tag it `<namespace>_sorted`. Collection pages send no tag.
+- A rule of yours that matches the same search, in a set listed before `<namespace>_boosts`, stops the boost, unless its `stop_processing` is `false`. Then its pins apply and the boost orders the other products.
+
+Saving a boost changes the product's `updatedAt`, and the next products changes reconcile reads the product again at the latest, as [Schedules](#schedules) describes. A read of the product older than the newest the tool has seen leaves its boosts as they are. That holds when the late read finds the product hidden, and when the newest read hid or deleted it. Each products rebuild writes `<namespace>_boosts` again from Shopify. Edit boosts in Search & Discovery, not in the set.
 
 ### When Typesense cannot be reached
 
@@ -533,7 +562,7 @@ The hit holds these fields. Prices are in the store's currency, whatever the sho
 
 ## Synonyms and curations
 
-The tool adds no synonyms or curation rules of its own. Keep them in Typesense, in Typesense Cloud's dashboard or through the [synonyms](https://typesense.org/docs/30.2/api/synonyms.html) and [curation](https://typesense.org/docs/30.2/api/curation.html) API, and list them on the indexes the storefront searches. Products are indexed in the store's primary language, and rules and synonyms apply alike in every language and market.
+The tool adds no synonyms, and its only curation rules are the boosts in `<namespace>_boosts`, as [Product boosts](#product-boosts) describes. Keep your own in Typesense, in Typesense Cloud's dashboard or through the [synonyms](https://typesense.org/docs/30.2/api/synonyms.html) and [curation](https://typesense.org/docs/30.2/api/curation.html) API, and list them on the indexes the storefront searches. Products are indexed in the store's primary language, and rules and synonyms apply alike in every language and market.
 
 ### List a set on an index
 
@@ -551,7 +580,7 @@ curl -X PATCH "https://<host>/collections/<namespace>_products__1767225600000" \
   -d '{"synonym_sets": ["store-synonyms"]}'
 ```
 
-Typesense 30.2 applies an update sent to the alias, and a restart can undo it. Send `curation_sets` in an update of its own, as `{"curation_sets": ["product-rules"]}`. Typesense answers 404 to an update that names a set it does not have. With one list, nothing changes. With both, the synonym list has already changed when Typesense finds a wrong curation set name. Each list you send replaces the one the index had. Each rebuild carries both lists to its new collection. That collection has a new name, and your next update starts from the alias again.
+Typesense 30.2 applies an update sent to the alias, and a restart can undo it. Send `curation_sets` in an update of its own, as `{"curation_sets": ["product-rules"]}`. Typesense answers 404 to an update that names a set it does not have. With one list, nothing changes. With both, the synonym list has already changed when Typesense finds a wrong curation set name. Each list you send replaces the one the index had. Keep `<namespace>_boosts` last in the products index's `curation_sets`, because without it boosts stop until the next products rebuild. Each rebuild carries both lists to its new collection. That collection has a new name, and your next update starts from the alias again.
 
 A synonym set can go on all four indexes. Give the products index a curation set of its own. On another index, a rule that sorts by a product field fails the search, and a rule that replaces the query replaces it there too.
 
@@ -565,6 +594,7 @@ A synonym set can go on all four indexes. Give the products index a curation set
 ### Curation rules
 
 - Typesense reads the curation sets in the order the index lists them, and each set's rules in the order of their ids. The first rule that matches stops the rest, unless its `stop_processing` is `false`. When two rules pin products to the same position, the first one keeps it.
+- The products index lists `<namespace>_boosts` last. A rebuild puts it back last, after your sets.
 - A document's `id` is a variant's id, and the storefront shows one card for each product. A pinned product's card takes the smallest of its variants' positions in `includes`, and other products fill every position no card took. To pin products, put one variant of each at its card's position. Then list every other variant of those products after the last pinned card, each at a position of its own. For a three-variant product on card 1 and a two-variant product on card 2, that is one variant of each at 1 and 2, and the other three at 3, 4 and 5.
 - A pinned product with a variant left out of `includes`, or with two variants at one position, adds one to the count of results the storefront shows and pages by, and the last page can come up empty. When such a variant ranks before the pinned card, the product also shows twice.
 - Hiding a variant leaves the card up through another variant. To hide a product, list every one of its variants in `excludes`.
@@ -585,6 +615,7 @@ The tool creates none of them, and Typesense ignores a preset that does not exis
 To limit a rule to some of these places, tag it with them, using `autocomplete`, `search` and `collection_page`, as in `["search", "autocomplete"]`. Then have each place's preset send its tag, such as `"curation_tags": "search"` in `<namespace>_search`.
 
 - Once a preset sends `curation_tags`, only rules with one of its tags apply there. Rules with no tags, and rules tagged `*`, stop applying in that place.
+- Under the price and date sorts the search page sends `<namespace>_sorted` as `curation_tags`, which replaces the preset's, as [Product boosts](#product-boosts) describes.
 - With several tags in `curation_tags`, a matching rule tagged with exactly those tags stops every rule that holds only some of them.
 - A preset's `synonym_sets` adds to the sets the index lists.
 - Write `curation_tags` and `synonym_sets` as text, with the names separated by commas. A preset that holds a list saves, and then every search that names it fails. So does a preset whose `synonym_sets` names a deleted set, and the cluster check does not change presets.
@@ -744,7 +775,7 @@ Storefront search fails from step 2 until the restart in step 3, so run them bac
 1. Create an admin key for the new namespace, on the new cluster or the same one, as [Deployment](#deployment) step 2 shows. Keep the old admin key until step 5.
 2. In the config file, change `typesense.nodes` and `typesense.nearest_node`, and the `storefront` nodes if you set them, or change `namespace`.
 3. Run the container again with the new key in `TYPESENSE_ADMIN_API_KEY`, as [The container](#the-container) shows. The tool finds every index missing and builds each one, mints a search key and publishes the new config. Until the products build is done, storefront searches fail and shoppers see the theme's results. The status page then shows each build **done**.
-4. The new indexes list no synonym or curation sets, and step 5 deletes the old collections that list yours. On a new cluster, create your sets there first. Read `synonym_sets` and `curation_sets` from each old index with the old admin key, such as `GET /collections/<old namespace>_products`. List the same sets on each new index as [List a set on an index](#list-a-set-on-an-index) shows. Create your presets again as `<new namespace>_autocomplete`, `<new namespace>_search` and `<new namespace>_collection_page`, on the cluster the tool now uses.
+4. The new indexes list none of your synonym or curation sets, and step 5 deletes the old collections that list yours. On a new cluster, create your sets there first. Read `synonym_sets` and `curation_sets` from each old index with the old admin key, such as `GET /collections/<old namespace>_products`. List the same sets on each new index as [List a set on an index](#list-a-set-on-an-index) shows. Create your presets again as `<new namespace>_autocomplete`, `<new namespace>_search` and `<new namespace>_collection_page`, on the cluster the tool now uses.
 5. With the old admin key, on the old cluster or under the old namespace, delete the aliases and collections whose names start with `<old namespace>_` and the key described `typesense-shopify:<old namespace>:search`. The tool leaves them in place. Then delete the old admin key.
 
 Turning `settings.indexing.collections`, `settings.indexing.articles` or `settings.indexing.pages` off also leaves that index on the cluster, and the storefront's key can still search it. Delete its alias and collections by hand.
@@ -753,23 +784,25 @@ Turning `settings.indexing.collections`, `settings.indexing.articles` or `settin
 
 The tool deletes the store's data only while it runs, so keep the container running until the log shows the clean-up.
 
-1. Uninstall the app in the store's admin. With `cleanup_on_uninstall` on, the default, the tool deletes every alias and collection whose name starts with `<namespace>_`, and the search key, as soon as Shopify delivers `app/uninstalled`. With it off, Shopify sends `shop/redact` 48 hours later, and the tool deletes the same then. Neither delivery deletes anything while the Admin API still answers, as it does once the app is installed again. One that arrives after a reinstall leaves the store's search as it is. When the Admin API cannot be reached, is throttled or answers with a server error, the tool keeps the data and fails the delivery, and Shopify sends it again over the next 4 hours. If none of them removes the data, delete it by hand, as the paragraph below describes.
-2. With `LOG_LEVEL` at `info` or `debug`, wait until the log shows `store data removed`. At `warn` or `error` that line is not written, so wait until `GET /aliases` and `GET /collections` with the bootstrap key list nothing whose name starts with `<namespace>_`, and `GET /keys` lists no key described `typesense-shopify:<namespace>:search`. If `store data partly removed` keeps appearing, delete what is left by hand, as the paragraph below describes.
+1. Uninstall the app in the store's admin. With `cleanup_on_uninstall` on, the default, the tool deletes every alias and collection whose name starts with `<namespace>_`, `<namespace>_removed` included, the curation set `<namespace>_boosts` and the search key, as soon as Shopify delivers `app/uninstalled`. With it off, Shopify sends `shop/redact` 48 hours later, and the tool deletes the same then. Neither delivery deletes anything while the Admin API still answers, as it does once the app is installed again. One that arrives after a reinstall leaves the store's search as it is. When the Admin API cannot be reached, is throttled or answers with a server error, the tool keeps the data and fails the delivery, and Shopify sends it again over the next 4 hours. If none of them removes the data, delete it by hand, as the paragraph below describes.
+2. With `LOG_LEVEL` at `info` or `debug`, wait until the log shows `store data removed`. At `warn` or `error` that line is not written, so wait until `GET /aliases` and `GET /collections` with the bootstrap key list nothing whose name starts with `<namespace>_`, `GET /curation_sets/<namespace>_boosts` answers 404, and `GET /keys` lists no key described `typesense-shopify:<namespace>:search`. If `store data partly removed` keeps appearing, delete what is left by hand, as the paragraph below describes.
 3. Stop and remove the container.
 4. Delete the admin key with the bootstrap key. The tool never deletes it. `GET /keys` with the bootstrap key no longer lists it.
 
 An uninstall leaves the app embed and the blocks in the theme, and a reinstall uses them again.
 
-To remove the data without waiting for `shop/redact`, or while the app stays installed, stop the container first, then delete the same aliases, collections and key by hand. A later install or start builds everything again.
+To remove the data without waiting for `shop/redact`, or while the app stays installed, stop the container first, then delete the same aliases, collections, curation set and key by hand. A later install or start builds everything again.
 
 ## What it creates in Typesense
 
-| Name                                                                                           | What it is                                                                          |
-| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `<namespace>_products`, `<namespace>_collections`, `<namespace>_articles`, `<namespace>_pages` | the aliases the storefront searches                                                 |
-| `<alias>__<build id>`                                                                          | the collection a build writes, where the build id is its start time in milliseconds |
-| `<namespace>_meta`                                                                             | the tool's records. Do not edit it                                                  |
-| the key described `typesense-shopify:<namespace>:search`                                       | the parent of the storefront's scoped key                                           |
+| Name                                                                                           | What it is                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `<namespace>_products`, `<namespace>_collections`, `<namespace>_articles`, `<namespace>_pages` | the aliases the storefront searches                                                                           |
+| `<alias>__<build id>`                                                                          | the collection a build writes, where the build id is its start time in milliseconds                           |
+| `<namespace>_meta`                                                                             | the tool's records. Do not edit it                                                                            |
+| `<namespace>_removed`                                                                          | the [removed products](#webhooks-and-reconciles) record, rewritten by each products rebuild. Do not edit it   |
+| `<namespace>_boosts`                                                                           | the curation set of [Product boosts](#product-boosts), written again by each products rebuild. Do not edit it |
+| the key described `typesense-shopify:<namespace>:search`                                       | the parent of the storefront's scoped key                                                                     |
 
 The product collection holds one document per indexed variant. `id` is the variant's numeric Shopify id and `product_id` the product's, both as strings. Prices are numbers in the store's currency. The field families a developer filters on are:
 
@@ -789,9 +822,9 @@ A metaobject reference stores the metaobject's id, name and swatch, and a catego
 Run the new version of the tool before you release the new storefront. A new storefront can filter and sort on fields that only a rebuilt index has, and `pnpm deploy` releases it together with the app's scopes and webhooks.
 
 1. In your clone, run `git fetch --tags`, check out the new release's tag, run `pnpm install` and build the image as [The container](#the-container) shows. If you changed files in your clone, such as a locale file, commit them on a branch and merge the tag into it instead. `docker images` lists the new build.
-2. If the release adds actions to the definition in [The Typesense key](#the-typesense-key), create an admin key from the new definition as [Deployment](#deployment) step 2 shows, and use it in `TYPESENSE_ADMIN_API_KEY` in step 3. With the old key, what the tool does with those actions fails, such as the build of an index that lists a synonym or curation set.
+2. If the release adds actions to the definition in [The Typesense key](#the-typesense-key), create an admin key from the new definition as [Deployment](#deployment) step 2 shows, and use it in `TYPESENSE_ADMIN_API_KEY` in step 3. With the old key, what the tool does with those actions fails, such as the build of an index that lists a synonym or curation set. A key without `curation_sets/items:get` fails every products build.
 3. Stop and remove the old container with `docker stop` and `docker rm`, then start the new one with the same config file and environment, apart from a new admin key from step 2. Two containers at once cancel each other's bulk exports and drop each other's new collections. The new container publishes its storefront config at start. If the release changes that config's version, shoppers get the theme's own search from this step until step 5 releases the new storefront. Once the new container runs, the status page names any action its key lacks under **Configuration problems**. If you made a key in step 2, delete the old one as [Rotate the admin key](#rotate-the-admin-key) step 3 shows.
-4. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time.
+4. Wait for the rebuilds. At start, the tool compares each index with what this version needs and rebuilds the ones that differ, and search stays on the old index until the new one is ready. On the status page, a rebuilt index shows a running build and then **done** with a new time. A products rebuild also writes `<namespace>_removed` again from the export.
 
    If Products or Collections stays **failed** after its retries, read its error lines. When they name a scope that the release adds, go on, because step 6 grants it and step 7 rebuilds. From step 5 until that rebuild, the new storefront can show the theme's own results. Fix any other failure before going on, because a new storefront can fail against the old index.
 

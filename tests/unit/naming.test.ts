@@ -92,7 +92,7 @@ describe("admin key access", () => {
     const actions = naming.ADMIN_KEY_ACTIONS.filter((a) => a !== "debug:list" && !a.startsWith("keys:"));
     expect(
       naming.missingAdminAccess(
-        { actions: [...actions, "keys:*"], collections: ["^s1_(products|meta).*"] },
+        { actions: [...actions, "keys:*"], collections: ["^s1_(products|meta|removed).*"] },
         "s1",
         both,
       ),
@@ -100,7 +100,7 @@ describe("admin key access", () => {
     // a key that allows one build's collection fails the next build
     expect(
       naming.missingAdminAccess(
-        { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta)$", "^s1_.*__1$"] },
+        { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta|removed)$", "^s1_.*__1$"] },
         "s1",
         both,
       ),
@@ -108,13 +108,19 @@ describe("admin key access", () => {
   });
 
   it("asks for the collections of what is indexed only", () => {
-    const key = { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta).*"] };
+    const key = { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta|removed).*"] };
     expect(naming.missingAdminAccess(key, "s1", [...both, "pages"])).toEqual([
       "collection s1_pages",
       "collection s1_pages__1767225600000",
     ]);
-    expect(naming.missingAdminAccess({ ...key, collections: ["^s1_(products|meta).*"] }, "s1", ["products"])).toEqual(
-      [],
-    );
+    expect(
+      naming.missingAdminAccess({ ...key, collections: ["^s1_(products|meta|removed).*"] }, "s1", ["products"]),
+    ).toEqual([]);
+  });
+
+  it("asks for the record of removed products when products are indexed", () => {
+    const key = { actions: naming.ADMIN_KEY_ACTIONS, collections: ["^s1_(products|collections|meta).*"] };
+    expect(naming.missingAdminAccess(key, "s1", both)).toEqual(["collection s1_removed"]);
+    expect(naming.missingAdminAccess(key, "s1", ["collections"])).toEqual([]);
   });
 });

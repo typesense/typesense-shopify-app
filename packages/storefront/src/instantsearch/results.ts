@@ -141,6 +141,32 @@ const sortsFor = (
   };
 };
 
+interface IndexRequest {
+  readonly indexName: string;
+  readonly params?: object;
+}
+
+// typesense lets a matching curation rule's sort replace the request's, and shopify boosts under relevance alone. a
+// search that sends curation tags skips every rule without one of them, the app's boosts included, and a merchant's
+// rule tagged <namespace>_sorted still applies. the products alias is <namespace>_products
+export const withSortTag = (
+  client: InstantSearchOptions["searchClient"],
+  products: string,
+  relevance: string,
+): InstantSearchOptions["searchClient"] => {
+  const tag = `${products.slice(0, products.lastIndexOf("_"))}_sorted`;
+  return Object.assign({}, client, {
+    search: (requests: ReadonlyArray<IndexRequest>) =>
+      Reflect.apply(client.search, client, [
+        requests.map((request) =>
+          request.indexName === relevance
+            ? request
+            : { ...request, params: { ...request.params, ruleContexts: [tag] } },
+        ),
+      ]),
+  });
+};
+
 // a theme that draws the collection's description in the section the block hides would lose it, as impulse does
 const hiddenDescription = (html: string): HTMLElement | null => {
   if (!hidesHtml(document, html)) {
@@ -668,7 +694,8 @@ export const startResults = async ({
 
   const search = new InstantSearch<UiState, Route>({
     indexName,
-    searchClient,
+    searchClient:
+      collection === null ? withSortTag(searchClient, config.collections.products, indexName) : searchClient,
     routing: {
       router: history<Route>({
         parseURL: ({ location }) => parseURL(params, location),

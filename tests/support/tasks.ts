@@ -73,7 +73,9 @@ export const idleTaskDeps = (store: StateStore = memoryStore()): TasksDeps => ({
   },
   reconcile: { run: () => Promise.resolve(Result.ok(null)), running: () => [] },
   builds: createBuilds({ store, now: Date.now }),
-  cleanup: { removeStoreData: () => Promise.resolve(Result.ok({ aliases: 0, collections: 0, keys: 0 })) },
+  cleanup: {
+    removeStoreData: () => Promise.resolve(Result.ok({ aliases: 0, collections: 0, keys: 0, curationSets: 0 })),
+  },
   clusterStatus: {
     probe: () => Promise.resolve(Result.ok({ serverVersion: "30.2", healthy: true, probedAt: "2026-10-20T00:00:00Z" })),
     snapshot: () => ({ health: null, lastProbeAt: null, lastError: null }),

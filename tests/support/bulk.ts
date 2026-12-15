@@ -76,6 +76,7 @@ export const productLine = (id: number, padding = 0) => ({
   updatedAt: iso,
   onlineStorePublished: true,
   seoHidden: null,
+  searchBoosts: null,
   options: [{ name: "Size", position: 1, values: ["S", "M", "L"], linkedMetafield: null }],
   category: {
     id: "gid://shopify/TaxonomyCategory/sg-4-17",

@@ -95,7 +95,7 @@ export const createApp = ({ config, admin, fetch, log, now }: AppDeps): App => {
     now,
   });
 
-  const indexer = createIndexer({ cluster, namespace, queueRefetch });
+  const indexer = createIndexer({ cluster, namespace, queueRefetch, now });
   // the windows and reconcile share it, it runs one call at a time
   const refetch = createRefetch({ cluster, namespace, shopDetails, settings, catalog, writer, indexer, log, now });
   const reconcile = createReconcile({

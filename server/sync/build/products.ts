@@ -68,6 +68,7 @@ interface ProductDocumentFields
   readonly template_suffix?: string;
   readonly created_at: number;
   readonly updated_at: number;
+  readonly product_updated_at: number;
   readonly published_at?: number;
   readonly collections?: ReadonlyArray<string>;
   readonly category?: ProductCategory;
@@ -215,6 +216,7 @@ export const buildProductDocuments = (
     product_available: variants.some(canSell),
     ...(input.templateSuffix !== null ? { template_suffix: input.templateSuffix } : {}),
     product_created_at: epochSeconds(input.createdAt),
+    product_updated_at: epochSeconds(input.updatedAt),
     ...(input.publishedAt !== null ? { published_at: epochSeconds(input.publishedAt) } : {}),
     ...(productImage !== undefined ? { product_image: productImage } : {}),
     ...(category !== undefined ? { category } : {}),

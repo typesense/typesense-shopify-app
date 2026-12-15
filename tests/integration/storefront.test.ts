@@ -24,16 +24,19 @@ import { createShopDetails } from "@server/shopify/shopDetails";
 import { stateIds } from "@server/state/documents";
 import { createStateStore } from "@server/state/stateStore";
 import { createConfigPublisher, type StorefrontNodes } from "@server/storefront/configPublisher";
+import { groupBoosts, productBoosts } from "@server/sync/build/boosts";
 import type { ArticleDocument, CollectionDocument, PageDocument } from "@server/sync/build/content";
 import { buildProductDocuments } from "@server/sync/build/products";
+import { replaceBoosts } from "@server/sync/boostSet";
 import { articlesSchema, collectionsSchema, pagesSchema } from "@server/sync/schema/content";
 import { productsSchema } from "@server/sync/schema/products";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
 import { createSearchKeys } from "@server/typesense/keys";
 import { fixedNamespace } from "@server/typesense/namespace";
 import { createAdapter, optionNames } from "../../packages/storefront/src/instantsearch/adapter";
+import { collectionFilter, collectionSort } from "../../packages/storefront/src/instantsearch/collection";
 import { filtersFor, relevanceIndexName, sortIndexName } from "../../packages/storefront/src/instantsearch/filters";
-import { OPTION_LISTS } from "../../packages/storefront/src/instantsearch/results";
+import { OPTION_LISTS, withSortTag } from "../../packages/storefront/src/instantsearch/results";
 import { search } from "../../packages/storefront/src/search";
 import { startTypesense, type TypesenseHandle } from "../support/containers";
 
@@ -826,5 +829,385 @@ describe("storefront config", () => {
     const published = await shop.publisher.publish();
     expect(published.isErr() && published.error._tag).toBe("StorefrontConfigRejected");
     expect(published.isErr() && published.error.message).toBe("Value is too big");
+  });
+});
+
+const handleOf = (title: string) => title.toLowerCase().replaceAll(" ", "-");
+
+describe("search & discovery boosts", () => {
+  interface Listed {
+    readonly product: string;
+    readonly title: string;
+    readonly rank: number;
+    readonly price: number;
+    readonly type?: string;
+    readonly tags?: ReadonlyArray<string>;
+    readonly soldOut?: boolean;
+    readonly boosts?: ReadonlyArray<string>;
+  }
+
+  const COLLECTION = 841;
+
+  // equal text matches for snowboard and for t-shirt, ranked as best sellers
+  const LISTED: ReadonlyArray<Listed> = [
+    { product: "301", title: "Oxygen Snowboard", rank: 1, price: 30 },
+    { product: "302", title: "Videographer Snowboard", rank: 2, price: 50, tags: ["oxygen"], boosts: ["Snowboard"] },
+    { product: "303", title: "Liquid Snowboard", rank: 3, price: 40, boosts: ["snowboard"] },
+    { product: "304", title: "Spare Snowboard", rank: 4, price: 20, soldOut: true },
+    { product: "311", title: "Basic Tee", rank: 11, price: 15, type: "T-Shirt" },
+    { product: "312", title: "Translated Tee", rank: 12, price: 25, type: "T-Shirt", boosts: ["t-shirt"] },
+    { product: "313", title: "Striped Tee", rank: 13, price: 20, type: "T-Shirt" },
+    { product: "321", title: "Cafe Cup", rank: 21, price: 10, type: "Mugs" },
+    { product: "322", title: "Cafe Mug", rank: 22, price: 12, type: "Mugs", boosts: ["Café"] },
+    { product: "331", title: "Run Sock", rank: 31, price: 8, type: "Socks" },
+    { product: "332", title: "Run Shoe", rank: 32, price: 90, type: "Socks", boosts: ["running"] },
+  ];
+
+  // the catalog as a rebuild leaves it, the merchant's sets first and the app's boosts last
+  const boostedShop = async (
+    shopifyShopId: string,
+    merchantSets: ReadonlyArray<string> = [],
+    listedFor: (listed: Listed) => Listed = (listed) => listed,
+    primaryLocale = "en",
+  ) => {
+    const catalog = LISTED.map(listedFor);
+    const shop = publisherFor(shopifyShopId, { collections: false });
+    const ctx = {
+      shopCurrency: "USD",
+      primaryLocale,
+      now: Date.parse("2026-09-25T12:00:00Z"),
+      metafields: [],
+      metaobjects: new Map(),
+    };
+    const physical = `${shop.ns}_products__1`;
+    await cluster.client.collections().create(productsSchema(physical, defaultIndexSettings, ctx));
+    await cluster.client.aliases().upsert(`${shop.ns}_products`, { collection_name: physical });
+    const [base] = buildProductDocuments(
+      withBestSellingRank(productInput("single-default-variant"), null),
+      defaultIndexSettings,
+      ctx,
+    );
+    assert(base !== undefined, "the fixture is indexed");
+    const documents = catalog.map((listed) => ({
+      ...base,
+      id: `${listed.product}1`,
+      product_id: listed.product,
+      title: listed.title,
+      handle: handleOf(listed.title),
+      product_type: listed.type ?? "Snowboards",
+      tags: [...(listed.tags ?? [])],
+      price: listed.price,
+      variants_min_price: listed.price,
+      variants_max_price: listed.price,
+      best_selling_rank: listed.rank,
+      product_available: listed.soldOut !== true,
+      inventory_available: listed.soldOut !== true,
+      collection_ids: [String(COLLECTION)],
+    }));
+    await cluster.client.collections(physical).documents().import(documents, { action: "create" });
+    const boosts = `${shop.ns}_boosts`;
+    const boosted = groupBoosts(
+      catalog.map((listed) =>
+        productBoosts({
+          id: listed.product,
+          searchBoosts: listed.boosts === undefined ? null : JSON.stringify(listed.boosts),
+        }),
+      ),
+    );
+    (await replaceBoosts(cluster, boosts, boosted)).unwrap();
+    await cluster.client.collections(physical).update({ curation_sets: [...merchantSets, boosts] });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+    const suggested = async (q: string, soldOut: SoldOut = "last") => {
+      const outcome = await search(config, q, soldOut, new AbortController().signal);
+      assert(outcome.ok, "search failed");
+      return outcome.results.products.map((hit) => hit.document.handle);
+    };
+    const { searchClient } = createAdapter(config);
+    const products = config.collections.products;
+    const handles = async (client: typeof searchClient, indexName: string, params: Record<string, unknown>) => {
+      const answered: unknown = await Reflect.apply(client.search, client, [[{ indexName, params }]]);
+      const [result] = z
+        .object({ results: z.array(z.object({ hits: z.array(z.object({ handle: z.string() })) })) })
+        .parse(answered).results;
+      assert(result !== undefined, "no result");
+      return result.hits.map((hit) => hit.handle);
+    };
+    // searches as the results page does, under relevance or another sort
+    const listed = (q: string, soldOut: SoldOut = "last", sort: string | null = null) => {
+      const relevance = relevanceIndexName(products, soldOut);
+      return handles(
+        withSortTag(searchClient, products, relevance),
+        sort === null ? relevance : sortIndexName(products, sort),
+        {
+          query: q,
+          filters: searchableFilter(soldOut),
+          hitsPerPage: 24,
+        },
+      );
+    };
+    // a collection page sends no query and no curation tag
+    const collectionPage = (value: string) => {
+      const sort = collectionSort(value, null);
+      assert(sort !== null, "a sort the index serves");
+      return handles(searchClient, sortIndexName(products, sort), {
+        query: "",
+        filters: collectionFilter(COLLECTION),
+        hitsPerPage: 24,
+      });
+    };
+    return { ns: shop.ns, physical, suggested, listed, collectionPage };
+  };
+
+  const [oxygen, videographer, liquid, spare, basic, translated, striped, cup, mug, sock, shoe] = LISTED.map((l) =>
+    handleOf(l.title),
+  );
+
+  it("boosts the products for a query typesense matches to their term, as shopify matched them", async () => {
+    const shop = await boostedShop("990301");
+    const boosted = [videographer, liquid, oxygen, spare];
+    const plain = [oxygen, videographer, liquid, spare];
+    const tees = [translated, basic, striped];
+    const plainTees = [basic, translated, striped];
+
+    for (const q of ["snowboard", "Snowboard", "SNOWBOARD", "snowboards", " snowboard "]) {
+      expect([q, await shop.suggested(q)]).toEqual([q, boosted]);
+      expect([q, await shop.listed(q)]).toEqual([q, boosted]);
+    }
+    // a prefix, a misspelling and a longer query get no boost
+    for (const q of ["snow", "snowb", "snowbaord"]) {
+      expect([q, await shop.suggested(q)]).toEqual([q, plain]);
+    }
+    expect(await shop.suggested("oxygen snowboard")).toEqual([oxygen, videographer]);
+    for (const q of ["t-shirt", "T-SHIRT", "t shirt", "t-shirts"]) {
+      expect([q, await shop.suggested(q)]).toEqual([q, tees]);
+      expect([q, await shop.listed(q)]).toEqual([q, tees]);
+    }
+    expect(await shop.suggested("tshirt")).toEqual(plainTees);
+    // accents fold, and the english stemmer goes past plurals
+    for (const q of ["cafe", "café", "cafes"]) {
+      expect([q, await shop.suggested(q)]).toEqual([q, [mug, cup]]);
+    }
+    expect(await shop.suggested("run")).toEqual([shoe, sock]);
+  });
+
+  // typesense drops ten modifier letters, ʹ ʺ ʻ ʼ ʽ ˆ ˈ ˊ ˋ ˍ, and keeps every other letter and number
+  it("leaves a collection page in its sort when a term holds no letter or number typesense keeps", async () => {
+    const shop = await boostedShop("990306", [], (listed) =>
+      listed.product === "301"
+        ? {
+            ...listed,
+            boosts: ["&", "+", "#", "!!", "’", "!!!", "ʹ", "ʺ", "ʻ", "ʼ", "ʽ", "ˆ", "ˈ", "ˊ", "ˋ", "ˍ", "ʻʼ", "ʼ!"],
+          }
+        : listed,
+    );
+    const unboosted = await boostedShop("990307", [], ({ boosts: _boosts, ...listed }) => listed);
+    for (const sort of ["price-ascending", "created-descending", "title-ascending"]) {
+      expect([sort, await shop.collectionPage(sort)]).toEqual([sort, await unboosted.collectionPage(sort)]);
+    }
+    expect(await shop.listed("snowboard")).toEqual([videographer, liquid, oxygen, spare]);
+  });
+
+  // each term with the searches that boost its product and those that don't, from runs on typesense 30.2 on 2026-12-14
+  const SPELLINGS: ReadonlyArray<readonly [string, ReadonlyArray<string>, ReadonlyArray<string>]> = [
+    ["İstanbul", ["istanbul", "İstanbul", "ISTANBUL", "Istanbul", "ıstanbul"], []],
+    ["Crème", ["crème", "CRÈME", "creme", "Creme"], ["cre\u0300me"]],
+    ["Łódź", ["łódź", "ŁÓDŹ", "lodz"], []],
+    ["Ŋoma", ["ŋoma"], ["ŊOMA", "noma"]],
+    ["Straße", ["straße", "STRASSE", "strasse"], ["STRAẞE"]],
+    ["Șosea", ["șosea", "ȘOSEA", "sosea"], []],
+    ["Ｓｌｅｄ", ["ｓｌｅｄ", "sled", "SLED"], []],
+    ["Phở", ["phở", "Phở", "PHở"], ["PHỞ", "pho", "pho\u031b\u0309", "ph\u01a1\u0309"]],
+    ["Việt Nam", ["việt nam", "Việt NAM"], ["VIỆT NAM", "viet nam"]],
+    ["Əla", ["əla"], ["ƏLA", "ela"]],
+    ["Παπούτσια", ["παπούτσια"], ["Παπούτσια", "ΠΑΠΟΎΤΣΙΑ", "παπουτσια"]],
+    ["Сноуборд", ["сноуборд"], ["Сноуборд", "СНОУБОРД"]],
+    ["Սարեր", ["սարեր"], ["Սարեր", "ՍԱՐԵՐ"]],
+    ["\u091c\u093c\u093e\u0930\u093e", ["\u091c\u093c\u093e\u0930\u093e"], ["\u095b\u093e\u0930\u093e"]],
+  ];
+
+  it("folds case and accents where typesense does, and boosts other letters typed in lowercase with their accents", async () => {
+    const searches = SPELLINGS.flatMap(([, boosting, plain]) => [...boosting, ...plain]);
+    const shop = await boostedShop("990308", [], ({ boosts: _boosts, ...listed }) =>
+      listed.title.endsWith("Snowboard")
+        ? {
+            ...listed,
+            tags: [...(listed.tags ?? []), ...searches],
+            ...(listed.product === "303" ? { boosts: SPELLINGS.map(([term]) => term) } : {}),
+          }
+        : listed,
+    );
+    const boosted = [liquid, oxygen, videographer, spare];
+    const plain = [oxygen, videographer, liquid, spare];
+    for (const [term, boosting, others] of SPELLINGS) {
+      for (const q of boosting) {
+        expect([term, q, await shop.suggested(q)]).toEqual([term, q, boosted]);
+        expect([term, q, await shop.listed(q)]).toEqual([term, q, boosted]);
+      }
+      for (const q of others) {
+        expect([term, q, await shop.suggested(q)]).toEqual([term, q, plain]);
+      }
+    }
+  });
+
+  // nfc would rewrite each of these terms
+  it("boosts a search typed as the merchant typed the term", async () => {
+    const terms = ["\uf914", "\u0958\u093f\u0932\u093e", "\ufb2a\u05dc\u05d5\u05dd", "Cre\u0300me"];
+    const shop = await boostedShop("990309", [], ({ boosts: _boosts, ...listed }) =>
+      listed.title.endsWith("Snowboard")
+        ? { ...listed, tags: terms, ...(listed.product === "303" ? { boosts: terms } : {}) }
+        : listed,
+    );
+    for (const q of terms) {
+      expect([q, (await shop.suggested(q))[0], (await shop.listed(q))[0]]).toEqual([q, liquid, liquid]);
+    }
+  });
+
+  it("boosts a term typed with its accents apart for the searches its composed form gets", async () => {
+    const searches: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+      ["Cre\u0300me", ["cre\u0300me", "cr\u00e8me", "CR\u00c8ME", "creme", "Creme"]],
+      ["I\u0307stanbul", ["I\u0307stanbul", "\u0130stanbul", "istanbul", "ISTANBUL", "\u0131stanbul"]],
+    ];
+    const shop = await boostedShop("990310", [], ({ boosts: _boosts, ...listed }) =>
+      listed.title.endsWith("Snowboard")
+        ? {
+            ...listed,
+            tags: searches.flatMap(([, qs]) => qs),
+            ...(listed.product === "303" ? { boosts: searches.map(([term]) => term) } : {}),
+          }
+        : listed,
+    );
+    for (const [term, qs] of searches) {
+      for (const q of qs) {
+        expect([term, q, (await shop.suggested(q))[0], (await shop.listed(q))[0]]).toEqual([term, q, liquid, liquid]);
+      }
+    }
+  });
+
+  it("boosts every product boosted for one word, typed whole for one and apart for the other", async () => {
+    const shop = await boostedShop("990311", [], ({ boosts: _boosts, ...listed }) =>
+      listed.title.endsWith("Snowboard")
+        ? {
+            ...listed,
+            tags: ["Se\u00f1orita"],
+            ...(listed.product === "302" ? { boosts: ["Se\u00f1orita"] } : {}),
+            ...(listed.product === "303" ? { boosts: ["Sen\u0303orita"] } : {}),
+          }
+        : listed,
+    );
+    for (const q of ["se\u00f1orita", "sen\u0303orita", "senorita"]) {
+      expect([q, await shop.suggested(q)]).toEqual([q, [videographer, liquid, oxygen, spare]]);
+      expect([q, await shop.listed(q)]).toEqual([q, [videographer, liquid, oxygen, spare]]);
+    }
+  });
+
+  // a title typed with its accents apart and a search typed whole, and the reverse, from runs on typesense 30.2. ko
+  // decomposes the title field
+  const FORMS: ReadonlyArray<readonly [string, string, boolean]> = [
+    ["en", "Ph\u1edf", false],
+    ["en", "Se\u00f1orita", true],
+    ["ko", "Ph\u1edf", true],
+  ];
+
+  it("finds a title typed in the other form depending on the letters and the store's language", async () => {
+    let shopId = 990320;
+    for (const [locale, word, found] of FORMS) {
+      for (const [stored, sent] of [
+        ["NFC", "NFD"],
+        ["NFD", "NFC"],
+      ] as const) {
+        const title = `${word.normalize(stored)} Bowl`;
+        const shop = await boostedShop(
+          String(shopId++),
+          [],
+          ({ boosts: _boosts, ...listed }) => (listed.product === "303" ? { ...listed, title } : listed),
+          locale,
+        );
+        const q = word.normalize(sent);
+        const row = [locale, word, stored];
+        expect([...row, (await shop.suggested(q)).includes(handleOf(title))]).toEqual([...row, found]);
+        expect([...row, (await shop.listed(q)).includes(handleOf(title))]).toEqual([...row, found]);
+      }
+    }
+  });
+
+  it("boosts the products of one of two terms that stem alike but are written apart", async () => {
+    const shop = await boostedShop("990305", [], (listed) =>
+      listed.product === "303" ? { ...listed, boosts: ["snowboards"] } : listed,
+    );
+    for (const q of ["snowboard", "snowboards"]) {
+      const [first, ...rest] = await shop.suggested(q);
+      expect([q, rest]).toEqual([q, [oxygen, first === videographer ? liquid : videographer, spare]]);
+    }
+  });
+
+  it("lists two products boosted for one term in relevance order, and a sold-out one with the others", async () => {
+    const shop = await boostedShop("990302");
+    await cluster.client
+      .collections(shop.physical)
+      .documents("3021")
+      .update({ product_available: false, inventory_available: false });
+
+    // under show in place the rule's sort still lists sold-out products last
+    for (const soldOut of ["last", "show"] as const) {
+      expect(await shop.suggested("snowboard", soldOut)).toEqual([liquid, oxygen, videographer, spare]);
+      expect(await shop.listed("snowboard", soldOut)).toEqual([liquid, oxygen, videographer, spare]);
+    }
+    expect(await shop.suggested("snowboard", "hide")).toEqual([liquid, oxygen]);
+    expect(await shop.listed("snowboard", "hide")).toEqual([liquid, oxygen]);
+  });
+
+  it("boosts nothing on the results page under another sort, where only the merchant's rules tagged for it apply", async () => {
+    await cluster.client.curationSets("m990303").upsert({
+      items: [
+        { id: "tees-first", rule: { query: "snowboard", match: "exact" }, includes: [{ id: "3111", position: 1 }] },
+        {
+          id: "sorted-tee-first",
+          rule: { query: "snowboard", match: "exact", tags: ["s990303_sorted"] },
+          includes: [{ id: "3131", position: 1 }],
+        },
+      ],
+    });
+    const shop = await boostedShop("990303", ["m990303"]);
+
+    // price sorts keep sold-out products in place
+    expect(await shop.listed("snowboard", "last", "variants_min_price:asc")).toEqual([
+      striped,
+      spare,
+      oxygen,
+      liquid,
+      videographer,
+    ]);
+    expect(await shop.listed("snowboard", "last", "variants_min_price:desc")).toEqual([
+      striped,
+      videographer,
+      liquid,
+      oxygen,
+      spare,
+    ]);
+    expect(await shop.listed("snowboard")).toEqual([basic, oxygen, videographer, liquid, spare]);
+  });
+
+  it("applies the merchant's rules for the query before the boost, which a rule that stops processing turns off", async () => {
+    await cluster.client.curationSets("m990304").upsert({
+      items: [
+        {
+          id: "tee-first",
+          rule: { query: "snowboard", match: "exact" },
+          includes: [{ id: "3111", position: 1 }],
+          stop_processing: false,
+        },
+      ],
+    });
+    const shop = await boostedShop("990304", ["m990304"]);
+    expect(await shop.suggested("snowboard")).toEqual([basic, videographer, liquid, oxygen, spare]);
+    expect(await shop.listed("snowboard")).toEqual([basic, videographer, liquid, oxygen, spare]);
+
+    await cluster.client.curationSets("m990304").upsert({
+      items: [
+        { id: "tee-first", rule: { query: "snowboard", match: "exact" }, includes: [{ id: "3111", position: 1 }] },
+      ],
+    });
+    expect(await shop.suggested("snowboard")).toEqual([basic, oxygen, videographer, liquid, spare]);
   });
 });

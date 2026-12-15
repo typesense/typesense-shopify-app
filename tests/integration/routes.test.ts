@@ -12,8 +12,12 @@ import { defaultIndexSettings } from "@server/domain/indexSettings";
 import { Redacted } from "@server/lib/redacted";
 import { ShopifyAuthError } from "@server/shopify/errors";
 import { type FakeResponses, fakeShopifyAdmin, shopDetailsResponse } from "@server/shopify/fakeAdmin";
+import { replaceBoosts } from "@server/sync/boostSet";
+import { replaceRemoved } from "@server/sync/removedProducts";
+import { groupBoosts, productBoosts } from "@server/sync/build/boosts";
 import { schemaFor } from "@server/sync/fullReindex";
 import { createCluster, type TypesenseCluster } from "@server/typesense/cluster";
+import { ADMIN_KEY_ACTIONS, adminKeyCollectionsPattern } from "@server/typesense/naming";
 import { action as statusAction, loader as statusLoader } from "../../app/routes/app._index";
 import { action as webhookAction } from "../../app/routes/webhooks.$topic";
 import type * as ShopifyServer from "../../app/shopify.server";
@@ -216,6 +220,17 @@ const setup = async (overrides: Partial<ToolConfig> = {}) => {
   shared.app = app;
 };
 
+const setupWithReadmeKey = async () => {
+  const value = `readme-${randomUUID()}`;
+  await cluster.client.keys().create({
+    value,
+    description: "the admin key the readme defines",
+    actions: [...ADMIN_KEY_ACTIONS],
+    collections: [adminKeyCollectionsPattern(`s${880_006_000 + shops + 1}`)],
+  });
+  await setup({ typesenseAdminApiKey: new Redacted(value) });
+};
+
 const docsIn = async (collection: string): Promise<Array<Record<string, unknown>>> =>
   (await cluster.client.collections(collection).documents().export())
     .split("\n")
@@ -266,11 +281,63 @@ const delivery = (
 
 const receive = (request: Request) => webhookAction(args(request));
 
+// the product's search & discovery boost terms as shopify has them now, and its products/update
+const boosted = (id: number, terms: ReadonlyArray<string> | null) => {
+  store.products.set(String(id), {
+    ...productNode(id),
+    searchBoosts: terms === null ? null : { value: JSON.stringify(terms) },
+  });
+  return receive(delivery("products/update", { id }));
+};
+
+// product 11 as shopify reads it at a time, with its boost terms and the variants it still has
+const readAt = (
+  updatedAt: string,
+  terms: ReadonlyArray<string>,
+  variants: ReadonlyArray<number>,
+  variantsAt: string | null = null,
+) => ({
+  ...productNode(11),
+  updatedAt,
+  searchBoosts: { value: JSON.stringify(terms) },
+  variants: {
+    pageInfo: page,
+    nodes: variants.map((index) => {
+      const { __parentId: _, ...variant } = variantLine(11, index);
+      return { ...variant, ...(variantsAt === null ? {} : { updatedAt: variantsAt }), media: { nodes: [] } };
+    }),
+  },
+});
+
+const at = (iso: string) => Date.parse(iso) / 1000;
+
+const product11 = async () =>
+  (await docsIn(`${shop.ns}_products`)).map((doc) => [doc.id, doc.title, doc.product_updated_at]);
+
+const rulesIn = async (set: string) =>
+  (await cluster.client.curationSets(set).items().retrieve()).map((item) => [
+    item.rule.query,
+    item.sort_by?.match(/product_id:\[([^\]]*)\]/)?.[1],
+  ]);
+
 const unset = () => undefined;
 
 const settledWithin = { timeout: 5_000, interval: 50 };
 
+const refetched = (times: number) =>
+  vi.waitFor(
+    () => expect(shop.entries.filter((entry) => entry.msg === "products refetched")).toHaveLength(times),
+    settledWithin,
+  );
+
 const errors = () => shop.entries.filter((entry) => entry.level === "error").map((entry) => entry.msg);
+
+// product 11 as shopify reads it, its products/update and the test's nth refetch
+const refetchAs = async (times: number, product: object) => {
+  store.products.set("11", product);
+  expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+  await refetched(times);
+};
 
 beforeAll(async () => {
   ts = await startTypesense();
@@ -341,6 +408,296 @@ describe("webhook route", () => {
       expect(await idsIn(`${shop.ns}_collections`)).toEqual(["501"]);
     }, settledWithin);
     expect(errors()).toEqual([]);
+  });
+
+  // saving a boost in search & discovery moved the product's updatedAt, and deleting it deleted the metafield, checked
+  // on the dev store on 2026-12-11
+  it("writes a product's search & discovery boosts to the app's set from its products/update, and deletes a rule no product keeps", async () => {
+    await setupWithReadmeKey();
+    const { ns } = shop;
+    // as the first products build leaves it
+    (await replaceBoosts(cluster, `${ns}_boosts`, new Map())).unwrap();
+    const rules = async () =>
+      (await cluster.client.curationSets(`${ns}_boosts`).items().retrieve())
+        .map((item) => [item.rule.query ?? "", item.sort_by?.match(/product_id:\[([^\]]*)\]/)?.[1]] as const)
+        .toSorted(([a], [b]) => a.localeCompare(b));
+
+    expect((await boosted(11, ["Snowboard"])).status).toBe(200);
+    expect((await boosted(12, ["snowboard", "t-shirt"])).status).toBe(200);
+    await vi.waitFor(
+      async () =>
+        expect(await rules()).toEqual([
+          ["snowboard", "11,12"],
+          ["t shirt", "12"],
+        ]),
+      settledWithin,
+    );
+
+    expect((await boosted(12, null)).status).toBe(200);
+    await vi.waitFor(async () => expect(await rules()).toEqual([["snowboard", "11"]]), settledWithin);
+
+    expect((await boosted(11, ["T-Shirt"])).status).toBe(200);
+    await vi.waitFor(async () => expect(await rules()).toEqual([["t shirt", "11"]]), settledWithin);
+    expect(errors()).toEqual([]);
+  });
+
+  it("leaves a product's boosts as they are when a refetch reads it older than the index has it", async () => {
+    await setup();
+    const set = `${shop.ns}_boosts`;
+    (
+      await replaceBoosts(cluster, set, groupBoosts([productBoosts({ id: "11", searchBoosts: '["snowboard"]' })]))
+    ).unwrap();
+    const newer = Date.parse("2100-01-01T00:00:00Z") / 1000;
+    await seed(`${shop.ns}_products`, [
+      storedVariant("1101", "11", { title: "Newer", updated_at: newer }),
+      storedVariant("1102", "11", { title: "Newer", updated_at: newer }),
+    ]);
+
+    expect((await boosted(11, ["ski"])).status).toBe(200);
+    await vi.waitFor(
+      () => expect(shop.entries.some((entry) => entry.msg === "products refetched")).toBe(true),
+      settledWithin,
+    );
+    expect((await docsIn(`${shop.ns}_products`)).map((doc) => [doc.id, doc.title])).toEqual([
+      ["1101", "Newer"],
+      ["1102", "Newer"],
+    ]);
+    const rules = (await cluster.client.curationSets(set).items().retrieve()).map((item) => [
+      item.rule.query,
+      item.sort_by?.match(/product_id:\[([^\]]*)\]/)?.[1],
+    ]);
+    expect(rules).toEqual([["snowboard", "11"]]);
+    expect(errors()).toEqual([]);
+  });
+
+  it("leaves a product's boosts as they are when a late read lists a variant the index has since dropped", async () => {
+    await setup();
+    const set = `${shop.ns}_boosts`;
+    (
+      await replaceBoosts(cluster, set, groupBoosts([productBoosts({ id: "11", searchBoosts: '["snowboard"]' })]))
+    ).unwrap();
+    const newer = Date.parse("2100-01-01T00:00:00Z") / 1000;
+    await seed(`${shop.ns}_products`, [storedVariant("1101", "11", { title: "Newer", updated_at: newer })]);
+
+    expect((await boosted(11, ["ski"])).status).toBe(200);
+    await vi.waitFor(
+      () => expect(shop.entries.some((entry) => entry.msg === "products refetched")).toBe(true),
+      settledWithin,
+    );
+    expect(await rulesIn(set)).toEqual([["snowboard", "11"]]);
+    expect(errors()).toEqual([]);
+  });
+
+  describe("a read from before a boost edit, which moves the product's updatedAt and not its variants'", () => {
+    it("leaves the product's boosts and documents as the newer read wrote them, however often the late read comes", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      store.products.set("11", readAt("2026-12-14T10:00:00Z", ["snowboard"], [1, 2]));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(1);
+      expect(await rulesIn(set)).toEqual([["snowboard", "11"]]);
+
+      store.products.set("11", { ...readAt("2026-12-14T09:00:00Z", ["ski"], [1, 2]), title: "Before" });
+      for (const times of [2, 3]) {
+        expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+        await refetched(times);
+        expect(await rulesIn(set)).toEqual([["snowboard", "11"]]);
+        expect(await product11()).toEqual([
+          ["1101", "Product 11", at("2026-12-14T10:00:00Z")],
+          ["1102", "Product 11", at("2026-12-14T10:00:00Z")],
+        ]);
+      }
+      expect(errors()).toEqual([]);
+    });
+
+    it("leaves the boosts to a second late read that is newer than the first", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      store.products.set("11", readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(1);
+
+      for (const [times, read] of [
+        [2, readAt("2026-12-14T09:00:00Z", ["ski"], [1, 2])],
+        [3, readAt("2026-12-14T10:00:00Z", ["boots"], [1, 2])],
+      ] as const) {
+        store.products.set("11", read);
+        expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+        await refetched(times);
+        expect(await rulesIn(set)).toEqual([["snowboard", "11"]]);
+      }
+      expect(errors()).toEqual([]);
+    });
+
+    it("follows a newer read that comes after a late one", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      for (const [times, read] of [
+        [1, readAt("2026-12-14T10:00:00Z", ["snowboard"], [1, 2])],
+        [2, readAt("2026-12-14T09:00:00Z", ["ski"], [1, 2])],
+        [3, { ...readAt("2026-12-14T11:00:00Z", ["boots"], [1, 2]), title: "After" }],
+      ] as const) {
+        store.products.set("11", read);
+        expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+        await refetched(times);
+      }
+      expect(await rulesIn(set)).toEqual([["boots", "11"]]);
+      expect(await product11()).toEqual([
+        ["1101", "After", at("2026-12-14T11:00:00Z")],
+        ["1102", "After", at("2026-12-14T11:00:00Z")],
+      ]);
+      expect(errors()).toEqual([]);
+    });
+
+    it("leaves the boosts when the late read still lists a variant the newer read deleted", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      store.products.set("11", readAt("2026-12-14T10:00:00Z", ["snowboard"], [1], "2026-12-14T10:00:00Z"));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(1);
+
+      store.products.set("11", readAt("2026-12-14T09:00:00Z", ["ski"], [1, 2], "2026-12-14T09:00:00Z"));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(2);
+      expect(await rulesIn(set)).toEqual([["snowboard", "11"]]);
+      expect(await idsIn(`${shop.ns}_products`)).toEqual(["1101"]);
+      expect(errors()).toEqual([]);
+    });
+
+    it("follows a read of the same moment, as a second edit within one second writes", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      store.products.set("11", readAt("2026-12-14T10:00:00Z", ["snowboard"], [1, 2]));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(1);
+
+      store.products.set("11", readAt("2026-12-14T10:00:00Z", ["ski"], [1, 2]));
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(2);
+      expect(await rulesIn(set)).toEqual([["ski", "11"]]);
+      expect(errors()).toEqual([]);
+    });
+  });
+
+  describe("a read that finds the product hidden", () => {
+    for (const [label, hidden] of [
+      ["a draft", { status: "DRAFT" }],
+      ["unpublished", { onlineStorePublished: false }],
+    ] as const) {
+      it(`leaves the documents and the boosts when a late read finds the product ${label}, and so does a later late read`, async () => {
+        await setup();
+        const set = `${shop.ns}_boosts`;
+        (await replaceBoosts(cluster, set, new Map())).unwrap();
+        const newest = [
+          ["1101", "Product 11", at("2026-12-14T12:00:00Z")],
+          ["1102", "Product 11", at("2026-12-14T12:00:00Z")],
+        ];
+        await refetchAs(1, readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+        await refetchAs(2, { ...readAt("2026-12-14T09:00:00Z", ["snowboard"], [1, 2]), ...hidden });
+        expect([await product11(), await rulesIn(set)]).toEqual([newest, [["snowboard", "11"]]]);
+        await refetchAs(3, { ...readAt("2026-12-14T10:00:00Z", ["boots"], [1, 2]), title: "Before" });
+        expect([await product11(), await rulesIn(set)]).toEqual([newest, [["snowboard", "11"]]]);
+        expect(errors()).toEqual([]);
+      });
+
+      it(`keeps a product the newest read found ${label} out of the index and the boosts, when a late read finds it shown`, async () => {
+        await setupWithReadmeKey();
+        const set = `${shop.ns}_boosts`;
+        (await replaceBoosts(cluster, set, new Map())).unwrap();
+        await refetchAs(1, readAt("2026-12-14T10:00:00Z", ["snowboard"], [1, 2]));
+        await refetchAs(2, { ...readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]), ...hidden });
+        expect([await product11(), await rulesIn(set)]).toEqual([[], []]);
+        await refetchAs(3, { ...readAt("2026-12-14T09:00:00Z", ["ski"], [1, 2]), title: "Before" });
+        expect([await product11(), await rulesIn(set)]).toEqual([[], []]);
+        expect(errors()).toEqual([]);
+      });
+    }
+
+    // shopify can still answer a refetch sent before the delete with the product
+    it("keeps a deleted product out of the index when a late read finds it, and its boosts as the delete left them", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      await refetchAs(1, readAt("2026-06-01T10:00:00Z", ["snowboard"], [1, 2]));
+      expect((await receive(delivery("products/delete", { id: 11 }))).status).toBe(200);
+      expect(await product11()).toEqual([]);
+      await refetchAs(2, { ...readAt("2026-06-01T10:00:00Z", ["ski"], [1, 2]), title: "Before" });
+      expect([await product11(), await rulesIn(set)]).toEqual([[], [["snowboard", "11"]]]);
+      expect(errors()).toEqual([]);
+    });
+
+    it("shows the product again on a read from the moment it was hidden or later", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      await refetchAs(1, { ...readAt("2026-12-14T11:00:00Z", ["snowboard"], [1, 2]), status: "DRAFT" });
+      await refetchAs(2, { ...readAt("2026-12-14T11:00:00Z", ["boots"], [1, 2]), title: "Shown" });
+      expect([await product11(), await rulesIn(set)]).toEqual([
+        [
+          ["1101", "Shown", at("2026-12-14T11:00:00Z")],
+          ["1102", "Shown", at("2026-12-14T11:00:00Z")],
+        ],
+        [["boots", "11"]],
+      ]);
+      await refetchAs(3, { ...readAt("2026-12-14T12:00:00Z", ["boots"], [1, 2]), onlineStorePublished: false });
+      await refetchAs(4, { ...readAt("2026-12-14T13:00:00Z", ["wax"], [1]), title: "Again" });
+      expect([await product11(), await rulesIn(set)]).toEqual([
+        [["1101", "Again", at("2026-12-14T13:00:00Z")]],
+        [["wax", "11"]],
+      ]);
+      expect(errors()).toEqual([]);
+    });
+
+    it("keeps a hidden product out while a products build rewrites the record, when a late read finds it shown", async () => {
+      await setup();
+      await refetchAs(1, readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+      await refetchAs(2, { ...readAt("2026-12-14T13:00:00Z", ["snowboard"], [1, 2]), status: "DRAFT" });
+      expect(await product11()).toEqual([]);
+      // enough products hidden that the rewrite takes a while
+      const record = new Map([["11", at("2026-12-14T13:00:00Z")]]);
+      for (let i = 0; i < 60_000; i++) {
+        record.set(String(900_000 + i), at("2026-12-14T13:00:00Z"));
+      }
+      const rewrite = { done: false };
+      const rewritten = replaceRemoved(cluster, `${shop.ns}_removed`, record).finally(() => {
+        rewrite.done = true;
+      });
+      store.products.set("11", readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+      const shown: Array<unknown> = [];
+      let reads = 0;
+      while (!rewrite.done) {
+        (await shop.app.tasks.run("sync.refetch", { resource: "products", ids: ["11"] })).unwrap();
+        reads += 1;
+        shown.push(...(await product11()));
+      }
+      (await rewritten).unwrap();
+      expect([reads > 0, shown, await product11()]).toEqual([true, [], []]);
+      expect(errors()).toEqual([]);
+    }, 60_000);
+
+    // a read sent before the product's create can answer null for it
+    it("indexes a product again on its next read, after one read answered null for it", async () => {
+      await setup();
+      const set = `${shop.ns}_boosts`;
+      (await replaceBoosts(cluster, set, new Map())).unwrap();
+      const shown = [
+        ["1101", "Product 11", at("2026-12-14T12:00:00Z")],
+        ["1102", "Product 11", at("2026-12-14T12:00:00Z")],
+      ];
+      await refetchAs(1, readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+      store.products.delete("11");
+      expect((await receive(delivery("products/update", { id: 11 }))).status).toBe(200);
+      await refetched(2);
+      expect([await product11(), await rulesIn(set)]).toEqual([[], []]);
+      await refetchAs(3, readAt("2026-12-14T12:00:00Z", ["snowboard"], [1, 2]));
+      expect([await product11(), await rulesIn(set)]).toEqual([shown, [["snowboard", "11"]]]);
+      expect(errors()).toEqual([]);
+    });
   });
 
   it("removes a deleted collection and refetches the products that listed it", async () => {

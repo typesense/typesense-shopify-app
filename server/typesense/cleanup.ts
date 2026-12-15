@@ -2,20 +2,22 @@ import { Result } from "better-result";
 import type { Namespace } from "../domain/connection";
 import type { DecodeFailed } from "../lib/errors";
 import type { Logger } from "../lib/log";
-import { ignoreNotFound, type TypesenseCluster } from "./cluster";
+import { absentOnNotFound, ignoreNotFound, type TypesenseCluster } from "./cluster";
 import { CleanupIncomplete, type TypesenseRequestError } from "./errors";
 import { deleteKey, listKeys } from "./keys";
 import { namespaceFor } from "./namespace";
-import { belongsToShop, searchKeyDescription } from "./naming";
+import { belongsToShop, resourceName, searchKeyDescription } from "./naming";
 
 export interface CleanupReport {
   readonly aliases: number;
   readonly collections: number;
   readonly keys: number;
+  readonly curationSets: number;
 }
 
 export interface Cleanup {
-  // every <ns>_ alias and collection and the minted search key, never the admin key it runs with.
+  // every <ns>_ alias and collection, the minted search key and the boost set, never the admin key it runs with or a
+  // merchant's set.
   // the shop id comes from the webhook, an uninstalled app cannot read it from the admin api
   removeStoreData(shopifyShopId: string): Promise<Result<CleanupReport, CleanupIncomplete>>;
 }
@@ -79,7 +81,14 @@ export const createCleanup = ({ cluster, namespace, log }: CleanupDeps): Cleanup
       (key) => deleteKey(cluster, key.id),
       failures,
     );
-    const report = { aliases, collections, keys };
+    const boosts = await cluster
+      .request("curationSets.delete", (c) => c.curationSets(resourceName(ns, "boosts")).delete())
+      .then(absentOnNotFound);
+    if (boosts.isErr()) {
+      failures.push(boosts.error);
+    }
+    const curationSets = boosts.isOk() && boosts.value !== null ? 1 : 0;
+    const report = { aliases, collections, keys, curationSets };
     if (failures.length > 0) {
       log.warn("store data partly removed", { ns, ...report, failures: failures.map((f) => f.message) });
       return Result.err(
