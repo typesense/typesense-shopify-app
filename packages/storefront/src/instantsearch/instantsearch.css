@@ -553,9 +553,11 @@
   text-align: center;
 }
 
+/* the nine items of a page stay in one row. each item keeps 2.5em, and a narrow phone shrinks them rather than
+   moving "»" to a line of its own. a theme's list item margin is reset, as the item's spacing is the list's */
 .ts-results .ais-Pagination-list {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   gap: 0.25em;
   margin: 2.5em 0 0;
@@ -563,9 +565,16 @@
   list-style: none;
 }
 
+.ts-results .ais-Pagination-item {
+  flex: 0 1 2.5em;
+  min-width: 0;
+  margin: 0;
+}
+
 .ts-results .ais-Pagination-link {
   display: block;
-  min-width: 2.5em;
+  width: 100%;
+  min-width: 0;
   padding: 0.5em;
   border-radius: 0.25em;
   color: inherit;
