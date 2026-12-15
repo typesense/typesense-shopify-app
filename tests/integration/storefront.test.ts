@@ -600,6 +600,49 @@ describe("storefront config", () => {
     expect([hidden.nbHits, hidden.facets["vendor"]]).toEqual([1, { Summit: 1 }]);
   });
 
+  it("lists best sellers first among equal matches and unranked products last, in the autocomplete and on the results page", async () => {
+    const shop = publisherFor("990221");
+    const products = `${shop.ns}_products`;
+    const unranked = await seedCatalog(shop.ns);
+    // copies of the unranked product, added after it with rank 1 before rank 3. typesense breaks ties newest first
+    const copies = [1, 3].flatMap((rank) =>
+      unranked.map((document) => ({
+        ...document,
+        id: `${rank}${document.id}`,
+        product_id: `${rank}${document.product_id}`,
+        handle: `ranked-${rank}`,
+        best_selling_rank: rank,
+      })),
+    );
+    await cluster.client.collections(products).documents().import(copies, { action: "create" });
+    expect((await shop.publisher.publish()).isOk()).toBe(true);
+    const config = shop.config(0);
+
+    const matched = await cluster.client
+      .collections(products)
+      .documents()
+      .search({ q: "summit", query_by: config.query.query_by.join(","), group_by: "product_id", group_limit: 1 });
+    const scores = matched.grouped_hits?.map((group) => group.hits[0]?.text_match_info?.score);
+    expect(scores).toHaveLength(3);
+    expect(new Set(scores).size).toBe(1);
+
+    const searchWith = searcherFor(config, ["vendor", "price"]);
+    for (const soldOut of ["last", "hide", "show"] as const) {
+      const suggested = await search(config, "summit", soldOut, new AbortController().signal);
+      assert(suggested.ok, "search failed");
+      expect(suggested.results.products.map((hit) => hit.document.handle)).toEqual([
+        "ranked-1",
+        "ranked-3",
+        "alpine-jacket",
+      ]);
+      const results = await searchWith(
+        { query: "summit", filters: searchableFilter(soldOut) },
+        relevanceIndexName(products, soldOut),
+      );
+      expect(results.hits.map((hit) => hit.handle)).toEqual(["ranked-1", "ranked-3", "alpine-jacket"]);
+    }
+  });
+
   // shopify kept a product whose only navy variant was sold out in place under a navy filter, checked on the dev store
   // on 2026-11-13
   it("keeps a product with a variant that can be sold, under a filter only its sold-out variant matches", async () => {

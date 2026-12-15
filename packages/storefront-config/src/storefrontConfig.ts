@@ -145,7 +145,7 @@ export type StorefrontSortFields = Pick<StorefrontProduct, "title" | "variants_m
 // shopify's search leaves out what seo.hidden hides, its collection pages still show it
 export const SEARCHABLE_FILTER = "seo_hidden:false" satisfies `${keyof StorefrontFilterFields}:false`;
 
-// typesense sorts by it after the text match when a search gives no sort_by
+// the products collection's default_sorting_field. a storefront older than best_selling_rank sorts on it
 export const DEFAULT_SORTING_FIELD = "recently_ordered_count" satisfies keyof StorefrontSortFields;
 
 // the app embed's setting for products none of whose indexed variants can be sold, on the search page and in the
@@ -158,10 +158,12 @@ const AVAILABLE = "product_available" satisfies keyof StorefrontFilterFields;
 export const searchableFilter = (soldOut: SoldOut): string =>
   soldOut === "hide" ? `${SEARCHABLE_FILTER} && ${AVAILABLE}:true` : SEARCHABLE_FILTER;
 
+const RANK = "best_selling_rank" satisfies keyof StorefrontSortFields;
+
 // shopify lists sold-out products last when it ranks by relevance and kept them in place sorted by price, low to high,
-// checked on the dev store on 2026-11-13. null leaves typesense's own order
-export const relevanceSort = (soldOut: SoldOut): string | null =>
-  soldOut === "last" ? `${AVAILABLE}:desc,_text_match:desc,${DEFAULT_SORTING_FIELD}:desc` : null;
+// checked on the dev store on 2026-11-13. equal matches list best sellers first
+export const relevanceSort = (soldOut: SoldOut): string =>
+  soldOut === "last" ? `${AVAILABLE}:desc,_text_match:desc,${RANK}:asc` : `_text_match:desc,${RANK}:asc`;
 
 export type StorefrontCollection = {
   readonly id: string;

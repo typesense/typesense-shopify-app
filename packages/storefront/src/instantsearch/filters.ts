@@ -214,8 +214,5 @@ export const ownFilters = (
 
 export const sortIndexName = (indexName: string, sortBy: string): string => `${indexName}/sort/${sortBy}`;
 
-// the search page's relevance, typesense's own order unless sold-out products go last
-export const relevanceIndexName = (indexName: string, soldOut: SoldOut): string => {
-  const sort = relevanceSort(soldOut);
-  return sort === null ? indexName : sortIndexName(indexName, sort);
-};
+export const relevanceIndexName = (indexName: string, soldOut: SoldOut): string =>
+  sortIndexName(indexName, relevanceSort(soldOut));

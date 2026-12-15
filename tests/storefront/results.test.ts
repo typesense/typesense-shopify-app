@@ -558,7 +558,7 @@ describe("results page", () => {
     await start({ searchClient: client });
     await shown(".ts-results__card");
     expect(seen[0]?.[0]).toMatchObject({
-      indexName: "s1_products/sort/product_available:desc,_text_match:desc,recently_ordered_count:desc",
+      indexName: "s1_products/sort/product_available:desc,_text_match:desc,best_selling_rank:asc",
       params: { filters: "seo_hidden:false" },
     });
     expect(sortOptions()).toEqual(["Relevance", "Price, low to high"]);
@@ -572,7 +572,7 @@ describe("results page", () => {
     await vi.waitFor(() => expect(seen.at(-1)?.[0]?.indexName).toBe("s1_products/sort/variants_min_price:asc"));
     await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("sort_by")).toBe("price-ascending"));
 
-    select.value = "s1_products/sort/product_available:desc,_text_match:desc,recently_ordered_count:desc";
+    select.value = "s1_products/sort/product_available:desc,_text_match:desc,best_selling_rank:asc";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await vi.waitFor(() => expect(new URLSearchParams(window.location.search).has("sort_by")).toBe(false));
   });
@@ -584,7 +584,10 @@ describe("results page", () => {
     await shown(".ts-results__card");
     const requests = seen.flat();
     expect(requests.map((request) => [request.indexName, request.params?.filters])).toEqual(
-      requests.map(() => ["s1_products", "seo_hidden:false && product_available:true"]),
+      requests.map(() => [
+        "s1_products/sort/_text_match:desc,best_selling_rank:asc",
+        "seo_hidden:false && product_available:true",
+      ]),
     );
 
     const select = document.querySelector<HTMLSelectElement>(".ais-SortBy-select");
@@ -613,11 +616,14 @@ describe("results page", () => {
     expect(seen[0]?.[0]?.params?.facetFilters).toEqual([["options.color:Navy"]]);
   });
 
-  it("keeps sold-out products in typesense's order when the app embed says so", async () => {
+  it("keeps sold-out products in place when the app embed says so", async () => {
     const { client, seen } = scriptedClient([ok]);
     await start({ searchClient: client, page: testPage({ sold_out: "show" }) });
     await shown(".ts-results__card");
-    expect(seen[0]?.[0]).toMatchObject({ indexName: "s1_products", params: { filters: "seo_hidden:false" } });
+    expect(seen[0]?.[0]).toMatchObject({
+      indexName: "s1_products/sort/_text_match:desc,best_selling_rank:asc",
+      params: { filters: "seo_hidden:false" },
+    });
   });
 
   it("sends typesense the filter joined to the refinements, through the adapter", async () => {

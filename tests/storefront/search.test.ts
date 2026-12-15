@@ -102,7 +102,7 @@ describe("storefront search", () => {
           query_by_weights: "2,1",
           per_page: 6,
           filter_by: "seo_hidden:false",
-          sort_by: "product_available:desc,_text_match:desc,recently_ordered_count:desc",
+          sort_by: "product_available:desc,_text_match:desc,best_selling_rank:asc",
           include_fields: "id,handle,title,vendor,price,variants_min_price,variants_max_price,image,product_image",
           highlight_fields: "title",
           highlight_full_fields: "title",
@@ -140,13 +140,14 @@ describe("storefront search", () => {
     });
   });
 
-  it("hides sold-out products, or leaves them in typesense's order, as the app embed says", () => {
+  it("hides sold-out products, or keeps them in place, best sellers first among equal matches", () => {
     const [hidden] = searchesFor(testConfig(), "jack", "hide").searches;
-    expect(hidden).toMatchObject({ filter_by: "seo_hidden:false && product_available:true" });
-    expect(hidden).not.toHaveProperty("sort_by");
+    expect(hidden).toMatchObject({
+      filter_by: "seo_hidden:false && product_available:true",
+      sort_by: "_text_match:desc,best_selling_rank:asc",
+    });
     const [mixed] = searchesFor(testConfig(), "jack", "show").searches;
-    expect(mixed).toMatchObject({ filter_by: "seo_hidden:false" });
-    expect(mixed).not.toHaveProperty("sort_by");
+    expect(mixed).toMatchObject({ filter_by: "seo_hidden:false", sort_by: "_text_match:desc,best_selling_rank:asc" });
   });
 
   it("asks for variants and leaves collections, pages and blog posts out when the config says so", () => {

@@ -67,8 +67,6 @@ const COLLECTIONS_QUERY_BY = "title,handle,body_html_safe";
 
 const highlighted = { highlight_fields: "title", highlight_full_fields: "title" };
 
-const sortedBy = (sort: string | null) => (sort === null ? {} : { sort_by: sort });
-
 // a search the config asks for, with the section its answer fills
 type SectionSearch = readonly [
   Section,
@@ -112,7 +110,7 @@ const sectionSearches = (config: StorefrontConfig, q: string, soldOut: SoldOut):
       query_by_weights: config.query.query_by_weights.join(","),
       per_page: config.autocomplete.hits_per_page.products,
       filter_by: searchableFilter(soldOut),
-      ...sortedBy(relevanceSort(soldOut)),
+      sort_by: relevanceSort(soldOut),
       include_fields: Object.keys(PRODUCT_FIELDS).join(","),
       ...highlighted,
       ...(config.show_products ? { group_by: "product_id", group_limit: 1 } : {}),
