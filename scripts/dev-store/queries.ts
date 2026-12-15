@@ -340,7 +340,7 @@ export const MetafieldDefinitionCreate = z.object({
 // the values stay on the products, which clean deletes anyway
 export const MetafieldDefinitionDeleteMutation = `#graphql
   mutation devStoreMetafieldDefinitionDelete($id: ID!) {
-    metafieldDefinitionDelete(id: $id, deleteAllAssociatedMetafields: false) {
+    metafieldDefinitionDelete(id: $id, deleteAllAssociatedMetafields: true) {
       deletedDefinitionId
       userErrors { field message }
     }
