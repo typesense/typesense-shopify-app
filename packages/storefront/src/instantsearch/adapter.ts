@@ -23,6 +23,7 @@ const adapterOptions = (
 ) => ({
   facetableFieldsWithSpecialCharacters: listFields,
   server: {
+    cacheSearchResultsForSeconds: 0,
     apiKey: config.connection.search_api_key,
     nodes: [...config.connection.nodes],
     ...(config.connection.nearest_node === undefined ? {} : { nearestNode: config.connection.nearest_node }),
@@ -97,6 +98,22 @@ const recordParents = (parents: Map<string, Map<string, FacetParent>>, answer: F
   }
 };
 
+// a search's answer for two minutes, keyed on the search without its analytics flag and without the tab's id. the
+// answer does not depend on either, and the flag is set on the first search of a query, which counts it, so a
+// shopper who goes back to a page the tab showed sends nothing and adds no count
+const CACHE_MS = 120_000;
+
+const sorted = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(sorted)
+    : typeof value === "object" && value !== null
+      ? Object.fromEntries(
+          Object.keys(value)
+            .toSorted()
+            .map((key) => [key, sorted(Reflect.get(value, key))]),
+        )
+      : value;
+
 // the client's overloads take no one wrapper, and the adapter calls the method through the object
 const wrapSearches = (
   client: SearchClient,
@@ -105,41 +122,48 @@ const wrapSearches = (
 ): void => {
   const { multiSearch } = client;
   const perform = multiSearch.perform.bind(multiSearch);
+  const answers = new Map<string, { readonly at: number; readonly answer: FacetedAnswer }>();
   Reflect.set(
     multiSearch,
     "perform",
     async (requests: FilteredSearches, common?: object, ...rest: ReadonlyArray<unknown>): Promise<unknown> => {
+      const searches = requests.searches.map((search) =>
+        search.filter_by === undefined
+          ? search
+          : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) },
+      );
+      // the kind is read for every search, a hit included, so the query is counted once in the tab
+      const flagged = searches.map((search) =>
+        search.enable_analytics === undefined
+          ? { enable_analytics: enableAnalytics(tracking.kind(search.q ?? "*")), ...search }
+          : search,
+      );
+      const sharedParams = Object.entries(common ?? {}).filter(([name]) => name !== USER_ID);
+      const key = JSON.stringify(sorted({ searches, sharedParams: Object.fromEntries(sharedParams) }));
+      const known = answers.get(key);
+      if (known !== undefined && Date.now() - known.at < CACHE_MS) {
+        recordParents(parents, known.answer);
+        return known.answer;
+      }
       const answer: FacetedAnswer = await Reflect.apply(perform, undefined, [
-        {
-          ...requests,
-          searches: requests.searches.map((search) => {
-            const fixed =
-              search.filter_by === undefined
-                ? search
-                : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) };
-            return search.enable_analytics === undefined
-              ? { enable_analytics: enableAnalytics(tracking.kind(search.q ?? "*")), ...fixed }
-              : fixed;
-          }),
-        },
+        { ...requests, searches: flagged },
         { [USER_ID]: tracking.user, ...common },
         ...rest,
       ]);
+      answers.set(key, { at: Date.now(), answer });
       recordParents(parents, answer);
       return answer;
     },
   );
 };
 
-// the adapter, the parent typesense gave each value of the parent fields, and a call that names the list fields whose
-// values keep their colons. the adapter writes each search from a fixed list of parameters, so the analytics flag is
-// set on the search it sends to typesense
-// the tab's id, and the results page kind for that shopper
 const tabTracking = (): Tracking => {
   const user = tabUserId();
   return { user, kind: resultsKind(user) };
 };
 
+// the adapter, the parent typesense gave each value of the parent fields, and a call that names the list fields whose
+// values keep their colons
 export const createAdapter = (
   config: StorefrontConfig,
   parentFields: ReadonlyArray<string> = [],

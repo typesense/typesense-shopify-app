@@ -162,6 +162,37 @@ describe("analytics on the results page", () => {
   });
 });
 
+describe("the results cache", () => {
+  const user = "tab-cache";
+
+  it("sends nothing when the shopper goes back to a search the tab already showed", async () => {
+    const adapter = createAdapter(testConfig(), [], undefined, { user, kind: resultsKind(user) });
+    const sent = answered(adapter.typesenseClient);
+    await resultsSearch(adapter, { query: "jacket" });
+    await resultsSearch(adapter, { query: "jacket", page: 1 });
+    await resultsSearch(adapter, { query: "jacket" });
+    expect(sent).toHaveLength(2);
+    expect(sent.map(({ searches }) => searches[0]?.["enable_analytics"])).toEqual([true, false]);
+  });
+
+  it("sends a search again once two minutes have passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const adapter = createAdapter(testConfig(), [], undefined, { user, kind: resultsKind(user) });
+      const sent = answered(adapter.typesenseClient);
+      await resultsSearch(adapter, { query: "jacket" });
+      vi.setSystemTime(Date.now() + 119_000);
+      await resultsSearch(adapter, { query: "jacket" });
+      expect(sent).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 2_000);
+      await resultsSearch(adapter, { query: "jacket" });
+      expect(sent).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the theme's results", () => {
   it("are taken out of the page once its own show, with the style that hid them", () => {
     document.body.innerHTML = `
