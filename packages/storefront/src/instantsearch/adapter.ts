@@ -2,6 +2,7 @@ import type { StorefrontConfig } from "@typesense-shopify/storefront-config";
 import TypesenseInstantSearchAdapter from "typesense-instantsearch-adapter";
 import type { DocumentSchema, SearchResponseFacetCountSchema } from "typesense/lib/Typesense/Documents";
 import type SearchClient from "typesense/lib/Typesense/SearchClient";
+import { enableAnalytics, resultsKind, type SearchKind, tabUserId, USER_ID } from "../analytics";
 import { PRODUCT_FIELDS } from "../search";
 import type { CollectionPage } from "./page";
 
@@ -49,7 +50,17 @@ const NUMBER = /^\d+(\.\d+)?(e[+-]?\d+)?$/i;
 const plainHyphen = (_: string, rest: string): string => (NUMBER.test(rest) ? `-${rest}` : `\`-${rest}\``);
 
 interface FilteredSearches {
-  readonly searches: ReadonlyArray<{ readonly filter_by?: string }>;
+  readonly searches: ReadonlyArray<{
+    readonly q?: string;
+    readonly filter_by?: string;
+    readonly enable_analytics?: boolean;
+  }>;
+}
+
+// who a search is for, and each query's kind for the results page. a search that names its own analytics flag keeps it
+export interface Tracking {
+  readonly user: string;
+  readonly kind: (q: string) => SearchKind;
 }
 
 // a facet value's parent in typesense's answer, the metaobject, taxonomy value or category the value is the id of
@@ -87,22 +98,31 @@ const recordParents = (parents: Map<string, Map<string, FacetParent>>, answer: F
 };
 
 // the client's overloads take no one wrapper, and the adapter calls the method through the object
-const wrapSearches = (client: SearchClient, parents: Map<string, Map<string, FacetParent>>): void => {
+const wrapSearches = (
+  client: SearchClient,
+  parents: Map<string, Map<string, FacetParent>>,
+  tracking: Tracking,
+): void => {
   const { multiSearch } = client;
   const perform = multiSearch.perform.bind(multiSearch);
   Reflect.set(
     multiSearch,
     "perform",
-    async (requests: FilteredSearches, ...rest: ReadonlyArray<unknown>): Promise<unknown> => {
+    async (requests: FilteredSearches, common?: object, ...rest: ReadonlyArray<unknown>): Promise<unknown> => {
       const answer: FacetedAnswer = await Reflect.apply(perform, undefined, [
         {
           ...requests,
-          searches: requests.searches.map((search) =>
-            search.filter_by === undefined
-              ? search
-              : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) },
-          ),
+          searches: requests.searches.map((search) => {
+            const fixed =
+              search.filter_by === undefined
+                ? search
+                : { ...search, filter_by: search.filter_by.replace(ESCAPED, plainHyphen) };
+            return search.enable_analytics === undefined
+              ? { enable_analytics: enableAnalytics(tracking.kind(search.q ?? "*")), ...fixed }
+              : fixed;
+          }),
         },
+        { [USER_ID]: tracking.user, ...common },
         ...rest,
       ]);
       recordParents(parents, answer);
@@ -112,11 +132,19 @@ const wrapSearches = (client: SearchClient, parents: Map<string, Map<string, Fac
 };
 
 // the adapter, the parent typesense gave each value of the parent fields, and a call that names the list fields whose
-// values keep their colons
+// values keep their colons. the adapter writes each search from a fixed list of parameters, so the analytics flag is
+// set on the search it sends to typesense
+// the tab's id, and the results page kind for that shopper
+const tabTracking = (): Tracking => {
+  const user = tabUserId();
+  return { user, kind: resultsKind(user) };
+};
+
 export const createAdapter = (
   config: StorefrontConfig,
   parentFields: ReadonlyArray<string> = [],
   preset: string = config.presets.search,
+  tracking: Tracking = tabTracking(),
 ): TypesenseInstantSearchAdapter & {
   readonly facetParent: FacetParentOf;
   readonly keepColons: (fields: ReadonlyArray<string>) => void;
@@ -125,7 +153,7 @@ export const createAdapter = (
   const listFields: Array<string> = [];
   const adapter = new TypesenseInstantSearchAdapter(adapterOptions(config, listFields, parentFields, preset));
   const parents = new Map<string, Map<string, FacetParent>>();
-  wrapSearches(adapter.typesenseClient, parents);
+  wrapSearches(adapter.typesenseClient, parents, tracking);
   return Object.assign(adapter, {
     facetParent: (attribute: string, value: string) => parents.get(attribute)?.get(value),
     keepColons: (fields: ReadonlyArray<string>) => {
@@ -140,22 +168,27 @@ export const optionNames = async (
   config: StorefrontConfig,
   limit: number,
   filterBy: string | null,
+  user: string = tabUserId(),
 ): Promise<ReadonlyArray<string>> => {
   const {
     results: [result],
-  } = await client.multiSearch.perform<[{ readonly option_names: ReadonlyArray<string> }]>({
-    searches: [
-      {
-        collection: config.collections.products,
-        q: "*",
-        facet_by: "option_names",
-        ...(filterBy === null ? {} : { filter_by: filterBy }),
-        max_facet_values: limit,
-        per_page: 0,
-        ...grouped(config),
-      },
-    ],
-  });
+  } = await client.multiSearch.perform<[{ readonly option_names: ReadonlyArray<string> }]>(
+    {
+      searches: [
+        {
+          collection: config.collections.products,
+          q: "*",
+          facet_by: "option_names",
+          ...(filterBy === null ? {} : { filter_by: filterBy }),
+          max_facet_values: limit,
+          per_page: 0,
+          ...grouped(config),
+          enable_analytics: enableAnalytics("probe"),
+        },
+      ],
+    },
+    { [USER_ID]: user },
+  );
   if (result === undefined || "error" in result) {
     throw new Error(`typesense answered ${JSON.stringify(result)}`);
   }
@@ -176,6 +209,7 @@ export const heldValues = async (
   config: StorefrontConfig,
   wanted: ReadonlyMap<string, ReadonlyArray<string>>,
   filterBy: string | null,
+  user: string = tabUserId(),
 ): Promise<Held> => {
   // typesense takes at most this many searches in one request, and a backtick would end the value in a filter. a value
   // past them counts as not held
@@ -187,14 +221,18 @@ export const heldValues = async (
     return { ok: true, held: new Map() };
   }
   try {
-    const { results } = await client.multiSearch.perform<Array<Record<string, unknown>>>({
-      searches: asked.map(({ attribute, value }) => ({
-        collection: config.collections.products,
-        q: "*",
-        filter_by: [...(filterBy === null ? [] : [filterBy]), `${attribute}:=[\`${value}\`]`].join(" && "),
-        per_page: 0,
-      })),
-    });
+    const { results } = await client.multiSearch.perform<Array<Record<string, unknown>>>(
+      {
+        searches: asked.map(({ attribute, value }) => ({
+          collection: config.collections.products,
+          q: "*",
+          filter_by: [...(filterBy === null ? [] : [filterBy]), `${attribute}:=[\`${value}\`]`].join(" && "),
+          per_page: 0,
+          enable_analytics: enableAnalytics("probe"),
+        })),
+      },
+      { [USER_ID]: user },
+    );
     const held = new Map<string, Set<string>>();
     for (const [i, { attribute, value }] of asked.entries()) {
       const result = results[i];

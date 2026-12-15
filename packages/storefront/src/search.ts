@@ -10,6 +10,7 @@ import {
   type StorefrontPage,
   type StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
+import { enableAnalytics, tabUserId, USER_ID } from "./analytics";
 import type { SearchResponse } from "typesense/lib/Typesense/Documents";
 import type { MultiSearchRequestSchema, MultiSearchRequestWithPresetSchema } from "typesense/lib/Typesense/Types";
 
@@ -104,7 +105,7 @@ const byTitle = (
     : [];
 };
 
-const sectionSearches = (config: StorefrontConfig, q: string, soldOut: SoldOut): ReadonlyArray<SectionSearch> => [
+const searchSections = (config: StorefrontConfig, q: string, soldOut: SoldOut): ReadonlyArray<SectionSearch> => [
   [
     "products",
     {
@@ -119,6 +120,8 @@ const sectionSearches = (config: StorefrontConfig, q: string, soldOut: SoldOut):
       include_fields: Object.keys(PRODUCT_FIELDS).join(","),
       ...highlighted,
       ...(config.show_products ? { group_by: "product_id", group_limit: 1 } : {}),
+      // typing counts once on the typesense side, however many keystrokes it takes
+      enable_analytics: enableAnalytics("autocomplete"),
     },
   ],
   ...(config.index.collections
@@ -141,7 +144,7 @@ const sectionSearches = (config: StorefrontConfig, q: string, soldOut: SoldOut):
 ];
 
 export const searchesFor = (config: StorefrontConfig, q: string, soldOut: SoldOut) => ({
-  searches: sectionSearches(config, q, soldOut).map(([, params]) => params),
+  searches: searchSections(config, q, soldOut).map(([, params]) => params),
 });
 
 type SearchResult<T extends Documents[Section]> = SearchResponse<T> | { readonly code: number; readonly error: string };
@@ -192,18 +195,19 @@ const urlOf = (node: StorefrontNode): string => `${node.protocol}://${node.host}
 // typesense's search client gives a node as long on the results page
 const NODE_TIMEOUT_MS = 5_000;
 
-// as typesense's search client does, the key goes in the query string and the body as text/plain, which spares the
-// browser a cors preflight. the nearest node is tried first, and a node that does not answer within 5 seconds or
-// answers 5xx hands the request to the next one
+// as typesense's search client does, the key and the tab's id go in the query string and the body as text/plain, which
+// spares the browser a cors preflight. the nearest node is tried first, and a node that does not answer within 5
+// seconds or answers 5xx hands the request to the next one
 export const search = async (
   config: StorefrontConfig,
   q: string,
   soldOut: SoldOut,
   signal: AbortSignal,
+  user: string = tabUserId(),
 ): Promise<SearchOutcome> => {
   const { nodes, nearest_node, search_api_key } = config.connection;
-  const query = new URLSearchParams({ "x-typesense-api-key": search_api_key });
-  const sent = sectionSearches(config, q, soldOut);
+  const query = new URLSearchParams({ "x-typesense-api-key": search_api_key, [USER_ID]: user });
+  const sent = searchSections(config, q, soldOut);
   const body = JSON.stringify({ searches: sent.map(([, params]) => params) });
   let outcome = failed("no typesense node");
   for (const node of nearest_node === undefined ? nodes : [nearest_node, ...nodes]) {

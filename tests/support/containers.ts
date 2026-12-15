@@ -15,11 +15,17 @@ export interface TypesenseHandle {
   stop(): Promise<void>;
 }
 
-export const startTypesense = async (): Promise<TypesenseHandle> => {
+// analytics is off unless a test asks for it, and then the flush waits for the test's own POST /analytics/flush
+export const startTypesense = async ({
+  analytics = false,
+}: { readonly analytics?: boolean } = {}): Promise<TypesenseHandle> => {
   const image = process.env.TYPESENSE_TEST_IMAGE ?? "typesense/typesense:30.2";
+  const analyticsFlags = analytics
+    ? ["--enable-search-analytics=true", "--analytics-dir=/tmp/ts/analytics", "--analytics-flush-interval=3600"]
+    : [];
   const container = await new GenericContainer(image)
     .withExposedPorts(8108)
-    .withCommand(["--data-dir", "/tmp/ts", "--api-key", TYPESENSE_API_KEY, "--enable-cors"])
+    .withCommand(["--data-dir", "/tmp/ts", "--api-key", TYPESENSE_API_KEY, "--enable-cors", ...analyticsFlags])
     .withTmpFs({ "/tmp/ts": "rw" })
     .withWaitStrategy(Wait.forHttp("/health", 8108).forStatusCode(200))
     .start();

@@ -4,7 +4,8 @@ import type {
   StorefrontPage,
   StorefrontProduct,
 } from "@typesense-shopify/storefront-config";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { search, searchesFor } from "../../packages/storefront/src/search";
 import { testConfig } from "./support";
 
@@ -112,6 +113,7 @@ describe("storefront search", () => {
           highlight_full_fields: "title",
           group_by: "product_id",
           group_limit: 1,
+          enable_analytics: true,
         },
         {
           collection: "s1_collections",
@@ -185,12 +187,30 @@ describe("storefront search", () => {
     ]);
   });
 
+  it("sends the tab's id in the query string, and asks Typesense to count only the products search", async () => {
+    const calls = stubFetch(() => json(answered));
+    await search(testConfig(), "jack", "last", signal(), "tab-b");
+    expect(calls[0]?.url.searchParams.get("x-typesense-user-id")).toBe("tab-b");
+    const sent = calls[0]?.init?.body;
+    assert(typeof sent === "string", "the body is text");
+    const body = z.object({ searches: z.array(z.record(z.string(), z.unknown())) }).parse(JSON.parse(sent));
+    expect(body.searches.map((params) => params["enable_analytics"])).toEqual([true, undefined, undefined, undefined]);
+    expect(body.searches.map((params) => params["x-typesense-user-id"])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("sends the key in the query string and the body as text", async () => {
     const calls = stubFetch(() => json(answered));
     await search(testConfig(), "jack", "last", signal());
     expect(calls).toHaveLength(1);
     const [call] = calls;
-    expect(call?.url.href).toBe("https://a.example.com/multi_search?x-typesense-api-key=scoped%2Bkey%2F%3D");
+    expect(`${call?.url.origin}${call?.url.pathname}`).toBe("https://a.example.com/multi_search");
+    expect(call?.url.searchParams.get("x-typesense-api-key")).toBe("scoped+key/=");
+    expect(call?.url.searchParams.get("x-typesense-user-id")).toMatch(/^[0-9a-f]{24}$/);
     expect(call?.init?.method).toBe("POST");
     expect(call?.init?.headers).toBeUndefined();
     expect(call?.init?.body).toBe(JSON.stringify(searchesFor(testConfig(), "jack", "last")));

@@ -1,5 +1,13 @@
+import type SearchClient from "typesense/lib/Typesense/SearchClient";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAdapter, optionNames, resultsPreset } from "../../packages/storefront/src/instantsearch/adapter";
+import { z } from "zod";
+import { resultsKind, type SearchKind, USER_ID } from "../../packages/storefront/src/analytics";
+import {
+  createAdapter,
+  heldValues,
+  optionNames,
+  resultsPreset,
+} from "../../packages/storefront/src/instantsearch/adapter";
 import {
   HIDE_ELEMENT_ID,
   RESULTS_ELEMENT_ID,
@@ -68,6 +76,89 @@ describe("option names", () => {
     expect(perform.mock.calls[0]?.[0]).toMatchObject({
       searches: [{ facet_by: "option_names", filter_by: "collection_ids:=[501]" }],
     });
+  });
+});
+
+const Body = z.object({ searches: z.array(z.record(z.string(), z.unknown())) });
+
+// the searches an adapter sends, as typesense receives them: each request's body and its query-string parameters,
+// answered with no hits
+interface Sent {
+  readonly searches: Array<Record<string, unknown>>;
+  readonly params: Record<string, unknown>;
+}
+
+const answered = (client: SearchClient): Array<Sent> => {
+  const sent: Array<Sent> = [];
+  const configuration: { axiosAdapter?: unknown } = Reflect.get(client, "configuration");
+  configuration.axiosAdapter = async (config: { data: unknown; params?: Record<string, unknown> }) => {
+    const body = Body.parse(JSON.parse(String(config.data)));
+    sent.push({ searches: body.searches, params: config.params ?? {} });
+    const data = { results: body.searches.map(() => ({ found: 0, hits: [], facet_counts: [] })) };
+    return { data, status: 200, statusText: "OK", headers: {}, config, request: {} };
+  };
+  return sent;
+};
+
+// one results page search through the adapter's search client
+const resultsSearch = (client: ReturnType<typeof createAdapter>, params: Record<string, unknown>) =>
+  Reflect.apply(client.searchClient.search, client.searchClient, [
+    [{ indexName: testConfig().collections.products, params: { query: "", ...params } }],
+  ]);
+
+describe("analytics on the results page", () => {
+  const user = "tab-a";
+
+  it("counts a query's first search, and its refinements, sorts and pages add nothing", async () => {
+    const adapter = createAdapter(testConfig(), [], undefined, { user, kind: resultsKind(user) });
+    const sent = answered(adapter.typesenseClient);
+    await resultsSearch(adapter, { query: "jacket" });
+    await resultsSearch(adapter, { query: "jacket", facetFilters: [["vendor:Summit"]] });
+    await resultsSearch(adapter, { query: "jacket", page: 1 });
+    await resultsSearch(adapter, { query: "boots" });
+    expect(
+      sent.map(({ searches, params }) => ({
+        q: searches[0]?.["q"],
+        enable_analytics: searches[0]?.["enable_analytics"],
+        user: params[USER_ID],
+      })),
+    ).toEqual([
+      { q: "jacket", enable_analytics: true, user },
+      { q: "jacket", enable_analytics: false, user },
+      { q: "jacket", enable_analytics: false, user },
+      { q: "boots", enable_analytics: true, user },
+    ]);
+  });
+
+  it("sends no count from a collection page's searches", async () => {
+    const adapter = createAdapter(testConfig(), [], undefined, { user, kind: (): SearchKind => "collection" });
+    const sent = answered(adapter.typesenseClient);
+    await resultsSearch(adapter, { query: "jacket" });
+    expect(sent[0]?.searches[0]).toMatchObject({ enable_analytics: false });
+    expect(sent[0]?.params[USER_ID]).toBe(user);
+  });
+
+  it("sends the no-query search as a probe that counts nothing", async () => {
+    const adapter = createAdapter(testConfig(), [], undefined, { user, kind: resultsKind(user) });
+    const sent = answered(adapter.typesenseClient);
+    await resultsSearch(adapter, {});
+    expect(sent[0]?.searches[0]).toMatchObject({ q: "*", enable_analytics: false });
+  });
+
+  it("sends the option and held-value probes without a count, with the tab's id", async () => {
+    const { typesenseClient } = createAdapter(testConfig());
+    const sent = answered(typesenseClient);
+    await optionNames(typesenseClient, testConfig(), 5, null, user);
+    await heldValues(typesenseClient, testConfig(), new Map([["options.color", ["Blue"]]]), null, user);
+    expect(
+      sent.map(({ searches, params }) => ({
+        enable_analytics: searches[0]?.["enable_analytics"],
+        user: params[USER_ID],
+      })),
+    ).toEqual([
+      { enable_analytics: false, user },
+      { enable_analytics: false, user },
+    ]);
   });
 });
 
