@@ -347,15 +347,15 @@
 /* the store's words run in their own direction and line up with the page. chrome reads only the prefixed
    match-parent */
 .ts-results .ais-RefinementList-labelText,
-.ts-results__title,
-.ts-results__vendor {
+.ts-results__title {
   text-align: -webkit-match-parent;
   text-align: match-parent;
 }
 
 .ts-results .ais-RefinementList-count,
 .ts-results__stats,
-.ts-results__vendor,
+.ts-results__meta,
+.ts-results__price s,
 .ts-results__empty {
   color: var(--ts-muted, color-mix(in srgb, currentColor 60%, transparent));
 }
@@ -521,13 +521,26 @@
   font-weight: bolder;
 }
 
-.ts-results__vendor {
+.ts-results__meta {
   font-size: 0.85em;
 }
 
 /* a price in another currency arrives after its card and takes the line kept for it */
 .ts-results__price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5em;
   min-height: 1lh;
+}
+
+.ts-results__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .ts-results__empty {

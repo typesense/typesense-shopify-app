@@ -1,10 +1,12 @@
 import "./autocomplete.css";
 import { attachAutocomplete } from "./autocomplete";
 import { textOf } from "./format";
+import { installHooks } from "./hooks";
 import { readPage } from "./page";
 import { priceSource } from "./prices";
 import { search } from "./search";
 
+installHooks();
 const page = readPage(document);
 if (page !== null) {
   const context = {

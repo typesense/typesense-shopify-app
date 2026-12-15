@@ -24,11 +24,13 @@ import {
   sortBy,
   stats,
 } from "instantsearch.js/es/widgets";
+import { Component, type ComponentChildren } from "preact";
 import { backgroundOf, el } from "../dom";
 import { formatMoney, sizedImage, textOf, withTerms } from "../format";
+import { HOOK_REGISTERED, type ProductTemplate, productTemplate } from "../hooks";
 import type { Page } from "../page";
 import type { PriceSource } from "../prices";
-import { productImage, productPrice, productUrl } from "../product";
+import { productImage, productPrice, productUrl, struckPrice } from "../product";
 import { collectionFilter, collectionSort } from "./collection";
 import {
   liquidFilters,
@@ -52,6 +54,25 @@ import {
   type RouteParams,
 } from "./routing";
 import { keepInView } from "./sticky";
+
+interface HookCardProps {
+  readonly card: ComponentChildren;
+  readonly report: (error: unknown) => void;
+}
+
+// a throw while instantsearch's preact draws a hook's markup stops at its card, which then draws the app's
+class HookCard extends Component<HookCardProps, { readonly failed: boolean }> {
+  override state = { failed: false };
+
+  override componentDidCatch(error: unknown): void {
+    this.props.report(error);
+    this.setState({ failed: true });
+  }
+
+  override render(): ComponentChildren {
+    return this.state.failed ? this.props.card : this.props.children;
+  }
+}
 
 // option lists the results page shows at most
 export const OPTION_LISTS = 10;
@@ -612,6 +633,39 @@ export const startResults = async ({
     );
   };
 
+  // every render draws the cards again, and a hook's throw logs once for each product. a product's card shows another
+  // of its variants after a search or a variant filter
+  const thrown = new WeakMap<ProductTemplate, Set<string>>();
+
+  // a card's price, and the compare-at price it strikes. the storefront api's prices fill the line again in place, as a
+  // render would replace the card
+  const fillPrice = (line: HTMLElement, hit: StorefrontProduct): void => {
+    const known = prices.of(hit) ?? null;
+    const product = standsForProduct();
+    const struck = known === null ? null : struckPrice(known, product);
+    // a range could end above the struck price, and dawn's card writes from and the lowest price there
+    const from = known !== null && struck !== null && product && known.min !== known.max;
+    line.replaceChildren(
+      from
+        ? el(
+            "span",
+            { dir: "auto", ...own },
+            ...strings.from_price
+              .split("[price]")
+              .flatMap((words, index) =>
+                index === 0 ? [words] : [el("bdi", {}, formatMoney(known.min, moneyFormat)), words],
+              ),
+          )
+        : el("bdi", {}, productPrice(known, product, moneyFormat)),
+      ...(struck === null
+        ? []
+        : [
+            el("span", { class: "ts-results__label", ...own }, strings.regular_price),
+            el("s", {}, el("bdi", {}, formatMoney(struck, moneyFormat))),
+          ]),
+    );
+  };
+
   const search = new InstantSearch<UiState, Route>({
     indexName,
     searchClient,
@@ -659,7 +713,7 @@ export const startResults = async ({
         item: (hit, { html, components }) => {
           const product = standsForProduct();
           const image = productImage(hit, product);
-          return html`<a class="ts-results__card" href=${productUrl(hit, rootUrl, product)}>
+          const card = html`<a class="ts-results__card" href=${productUrl(hit, rootUrl, product)}>
             ${
               image === undefined
                 ? html`<span class="ts-results__image"></span>`
@@ -671,11 +725,38 @@ export const startResults = async ({
                   />`
             }
             <span class="ts-results__title" dir="auto">${components.Highlight({ attribute: "title", hit })}</span>
-            <span class="ts-results__vendor" dir="auto">${hit.vendor}</span>
-            <span class="ts-results__price">
-              <bdi data-variant=${hit.id}>${productPrice(prices.of(hit), product, moneyFormat)}</bdi>
+            <span class="ts-results__meta">
+              ${hit.product_type === "" ? "" : html`<span dir="auto">${hit.product_type}</span>`}${
+                hit.product_type === "" || hit.vendor === "" ? "" : html`<span aria-hidden="true"> · </span>`
+              }<span class="ts-results__vendor" dir="auto">${hit.vendor}</span>
             </span>
+            <span
+              class="ts-results__price"
+              data-variant=${hit.id}
+              ref=${(line: HTMLElement | null) => line !== null && fillPrice(line, hit)}
+            ></span>
           </a>`;
+          const hook = productTemplate();
+          if (hook === undefined) {
+            return card;
+          }
+          const report = (error: unknown) => {
+            const handles = thrown.get(hook) ?? new Set<string>();
+            if (!handles.has(hit.handle)) {
+              console.error(error);
+            }
+            thrown.set(hook, handles.add(hit.handle));
+          };
+          try {
+            const markup = hook(card, hit, html, components, () => undefined);
+            if (typeof markup === "string") {
+              return markup;
+            }
+            return html`<${HookCard} card=${card} report=${report}>${markup}</${HookCard}>`;
+          } catch (error) {
+            report(error);
+            return card;
+          }
         },
         empty: ({ query }, { html }) => {
           // the shopper's words, in the page's language rather than the locale file's
@@ -696,6 +777,9 @@ export const startResults = async ({
   let failed = false;
   // a render without new results, as show more's, leaves the page where it is
   let lastResults: unknown = null;
+  // a hook registered after the first render draws the cards again
+  const redraw = () => search.scheduleRender(false);
+  document.addEventListener(HOOK_REGISTERED, redraw);
   const pricing = new AbortController();
   search.on("render", () => {
     const hitsShown = search.mainIndex.getResults()?.hits ?? [];
@@ -711,10 +795,10 @@ export const startResults = async ({
       }
       // a render would replace every card, and the one a keyboard has reached would lose its focus
       const byId = new Map(hitsShown.map((hit) => [hit.id, hit]));
-      for (const price of hitsBox.querySelectorAll<HTMLElement>(".ts-results__price > bdi[data-variant]")) {
-        const hit = byId.get(price.dataset["variant"]);
+      for (const line of hitsBox.querySelectorAll<HTMLElement>(".ts-results__price[data-variant]")) {
+        const hit = byId.get(line.dataset["variant"]);
         if (hit !== undefined) {
-          price.textContent = productPrice(prices.of(hit), standsForProduct(), moneyFormat);
+          fillPrice(line, hit);
         }
       }
     });
@@ -750,6 +834,7 @@ export const startResults = async ({
     }
   });
   const dispose = () => {
+    document.removeEventListener(HOOK_REGISTERED, redraw);
     pricing.abort();
     search.dispose();
     sticky.dispose();

@@ -174,6 +174,10 @@ const seedProducts = async (ns: string) => {
     });
 };
 
+// each document's compare-at price by its id
+const compareAtPrices = (documents: ReadonlyArray<{ readonly id: string; readonly compare_at_price?: number }>) =>
+  Object.fromEntries(documents.map((document) => [document.id, document.compare_at_price]));
+
 const productInput = (fixture: string) =>
   normalizeProduct(
     rawFromRefetch(
@@ -446,6 +450,7 @@ describe("storefront config", () => {
     const outcome = await search(config, "jack", "last", new AbortController().signal);
     assert(outcome.ok, "search failed");
     const [first] = documents;
+    const shown = documents.find((document) => document.id === outcome.results.products[0]?.document.id);
     expect(outcome.results.products).toEqual([
       {
         document: {
@@ -453,9 +458,13 @@ describe("storefront config", () => {
           handle: "alpine-jacket",
           title: "Alpine Jacket",
           vendor: "Summit",
+          product_type: "Jackets",
           price: expect.any(Number),
+          compare_at_price: shown?.compare_at_price,
           variants_min_price: first?.variants_min_price,
           variants_max_price: first?.variants_max_price,
+          variants_compare_at_price_min: 120,
+          variants_compare_at_price_max: 150,
           image: expect.any(String),
           product_image: first?.product_image,
         },
@@ -485,6 +494,8 @@ describe("storefront config", () => {
     expect(variants.results.products.map((hit) => hit.document.id).toSorted()).toEqual(
       documents.map((document) => document.id).toSorted(),
     );
+    // the fixture's variants at 120 and 99.50 have compare-at prices of 150 and 120, the other two none
+    expect(compareAtPrices(variants.results.products.map((hit) => hit.document))).toEqual({ "2001": 150, "2003": 120 });
   });
 
   it("lets the results page facet, filter and sort the catalog with the published metafields", async () => {

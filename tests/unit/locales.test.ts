@@ -147,8 +147,8 @@ describe("the extension's locale files", () => {
     expect(countedTexts(shipped)).toEqual(["results.show_results", "results.count"]);
   });
 
-  // the browser reads strings.count and strings.show_results as objects of forms, strings.filters_count with a count and
-  // strings.language from both blocks
+  // the browser reads strings.count and strings.show_results as objects of forms, strings.filters_count with a count,
+  // strings.from_price with a price and strings.language from both blocks
   it("go into the page under the names the browser reads", () => {
     const results = readBlock("instantsearch.liquid");
     for (const text of countedTexts(shipped)) {
@@ -156,6 +156,7 @@ describe("the extension's locale files", () => {
       expect(results).toMatch(new RegExp(`"${text.split(".").at(-1)}": \\{${lines}\\s*\\}`));
     }
     expect(results).toContain(`"filters_count": {{ 'results.filters_count' | t: number: '[count]' | json }}`);
+    expect(results).toContain(`"from_price": {{ 'results.from_price' | t: price: '[price]' | json }}`);
     for (const name of ["search.liquid", "instantsearch.liquid"]) {
       expect(readBlock(name)).toContain(`"language": {{ 'language' | t | json }}`);
     }

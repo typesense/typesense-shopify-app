@@ -89,6 +89,8 @@ export const testResultsPage = (overrides: Partial<ResultsPage> = {}): ResultsPa
     out_of_stock: "Out of stock",
     yes: "Yes",
     no: "No",
+    from_price: "From [price]",
+    regular_price: "Regular price",
     facets: { vendor: "Vendor", price: "Price", availability: "Availability", category: "Category" },
     sort_orders: { "price-ascending": "Price, low to high" },
   },
@@ -113,10 +115,26 @@ export const testCollection = (overrides: Partial<CollectionPage> = {}): Collect
   ...overrides,
 });
 
-// a variant as the storefront api answers it, its amounts as decimal strings
-export const priceNode = (price: string, min = price, max = price) => ({
+interface CompareAtAmounts {
+  readonly compareAt?: string | null;
+  readonly compareAtMin?: string;
+  readonly compareAtMax?: string;
+}
+
+// a variant as the storefront api answers it, its amounts as decimal strings. shopify's docs leave out what the
+// compare-at range holds when no variant has a compare-at price
+export const priceNode = (
+  price: string,
+  min = price,
+  max = price,
+  { compareAt = null, compareAtMin = "0.0", compareAtMax = "0.0" }: CompareAtAmounts = {},
+) => ({
   price: { amount: price },
-  product: { priceRange: { minVariantPrice: { amount: min }, maxVariantPrice: { amount: max } } },
+  compareAtPrice: compareAt === null ? null : { amount: compareAt },
+  product: {
+    priceRange: { minVariantPrice: { amount: min }, maxVariantPrice: { amount: max } },
+    compareAtPriceRange: { minVariantPrice: { amount: compareAtMin }, maxVariantPrice: { amount: compareAtMax } },
+  },
 });
 
 // a market in its own currency, as the dev store's germany sets fixed prices and rounds converted ones

@@ -159,6 +159,8 @@
         "out_of_stock": {{ 'results.out_of_stock' | t | json }},
         "yes": {{ 'results.yes' | t | json }},
         "no": {{ 'results.no' | t | json }},
+        "from_price": {{ 'results.from_price' | t: price: '[price]' | json }},
+        "regular_price": {{ 'results.regular_price' | t | json }},
         "facets": {
           "vendor": {{ 'results.facets.vendor' | t | json }},
           "product_type": {{ 'results.facets.product_type' | t | json }},

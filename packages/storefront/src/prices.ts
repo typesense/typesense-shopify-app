@@ -8,6 +8,10 @@ export interface Prices {
   // the lowest and highest of the product's variants
   readonly min: number;
   readonly max: number;
+  // the prices shopify strikes through, none where the merchant set none
+  readonly compareAt?: number;
+  readonly compareAtMin?: number;
+  readonly compareAtMax?: number;
 }
 
 export class PricesFailed extends Error {
@@ -30,7 +34,14 @@ export interface PriceSource {
 // fixed prices, adjustments and rounding included, checked against the product page on the dev store on 2026-11-17
 const QUERY = `query typesensePrices($ids: [ID!]!, $country: CountryCode!) @inContext(country: $country) {
   nodes(ids: $ids) {
-    ... on ProductVariant { price { amount } product { priceRange { minVariantPrice { amount } maxVariantPrice { amount } } } }
+    ... on ProductVariant {
+      price { amount }
+      compareAtPrice { amount }
+      product {
+        priceRange { minVariantPrice { amount } maxVariantPrice { amount } }
+        compareAtPriceRange { minVariantPrice { amount } maxVariantPrice { amount } }
+      }
+    }
   }
 }`;
 
@@ -39,29 +50,52 @@ interface Money {
   readonly amount?: unknown;
 }
 
+interface PriceRange {
+  readonly minVariantPrice?: Money;
+  readonly maxVariantPrice?: Money;
+}
+
 interface PriceNode {
   readonly price?: Money;
-  readonly product?: { readonly priceRange?: { readonly minVariantPrice?: Money; readonly maxVariantPrice?: Money } };
+  readonly compareAtPrice?: Money | null;
+  readonly product?: { readonly priceRange?: PriceRange; readonly compareAtPriceRange?: PriceRange };
 }
 
 interface PricesBody {
   readonly data?: { readonly nodes?: unknown };
 }
 
-const amountOf = (money: Money | undefined): number =>
+const amountOf = (money: Money | null | undefined): number =>
   typeof money?.amount === "string" ? Number(money.amount) : Number.NaN;
+
+// shopify's docs leave out what the compare-at range holds when no variant has a compare-at price, and 0 strikes
+// nothing
+const orNone = (amount: number): number | undefined => (amount > 0 ? amount : undefined);
 
 // null for a variant the online store does not sell, undefined for an answer that is not a variant's prices
 const pricesOf = (node: PriceNode | null | undefined): Prices | null | undefined => {
   if (node === null) {
     return null;
   }
-  const prices = {
+  const amounts = {
     price: amountOf(node?.price),
     min: amountOf(node?.product?.priceRange?.minVariantPrice),
     max: amountOf(node?.product?.priceRange?.maxVariantPrice),
+    // shopify answers null for a variant without one
+    compareAt: node?.compareAtPrice === null ? 0 : amountOf(node?.compareAtPrice),
+    compareAtMin: amountOf(node?.product?.compareAtPriceRange?.minVariantPrice),
+    compareAtMax: amountOf(node?.product?.compareAtPriceRange?.maxVariantPrice),
   };
-  return Object.values(prices).every(Number.isFinite) ? prices : undefined;
+  if (!Object.values(amounts).every(Number.isFinite)) {
+    return undefined;
+  }
+  const { compareAt, compareAtMin, compareAtMax, ...prices } = amounts;
+  return {
+    ...prices,
+    compareAt: orNone(compareAt),
+    compareAtMin: orNone(compareAtMin),
+    compareAtMax: orNone(compareAtMax),
+  };
 };
 
 const failed = (message: string, cause?: unknown): PricesOutcome => ({
@@ -77,7 +111,14 @@ export const priceSource = ({
   if (currency === base_currency) {
     return {
       local: false,
-      of: (product) => ({ price: product.price, min: product.variants_min_price, max: product.variants_max_price }),
+      of: (product) => ({
+        price: product.price,
+        min: product.variants_min_price,
+        max: product.variants_max_price,
+        compareAt: product.compare_at_price,
+        compareAtMin: product.variants_compare_at_price_min,
+        compareAtMax: product.variants_compare_at_price_max,
+      }),
       load: () => Promise.resolve({ ok: true, learnt: false }),
     };
   }

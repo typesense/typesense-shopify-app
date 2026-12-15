@@ -92,9 +92,14 @@ export type StorefrontProduct = {
   readonly handle: string;
   readonly title: string;
   readonly vendor: string;
+  readonly product_type: string;
   readonly price: number;
   readonly variants_min_price: number;
   readonly variants_max_price: number;
+  // left out where the merchant set none
+  readonly compare_at_price?: number;
+  readonly variants_compare_at_price_min?: number;
+  readonly variants_compare_at_price_max?: number;
   readonly image?: string;
   readonly product_image?: string;
 };

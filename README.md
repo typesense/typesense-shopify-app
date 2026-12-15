@@ -28,7 +28,7 @@ Search differs in these ways:
 
 - Search matches the words a shopper types. It does not find related words or concepts.
 - Field syntax such as `title:shirt`, and the `OR` operator, are searched as plain words.
-- Product cards are the app's own: an image, the title, the vendor and the price. They show no compare-at price, no sale or sold-out badge, no quick add and none of the theme's card settings.
+- Product cards are the app's own: an image, the title, the product type and vendor, and the price, with a compare-at price above it struck through. They show no sale or sold-out badge, no quick add and none of the theme's card settings. A developer can draw them instead, as [Replacing the card](#replacing-the-card) describes.
 - Gift cards are never indexed, so they show in no suggestion, no search result and no collection page that uses the Search results block.
 - Product boosts set in Search & Discovery have no effect.
 - The autocomplete suggests no search terms. Shopify's [predictive search](https://shopify.dev/docs/storefronts/themes/navigation-search/search/predictive-search) can.
@@ -76,6 +76,7 @@ The tool reads the catalog the way Algolia's Shopify app does in several places.
 | `[hidden]` in a title                                                        | Leaves the product, variant, collection, blog post or page out of the index                                                                                                                                                                                                    |
 | Named tags, such as `color:red`, `weight:number:250` and `[Size:S]color:red` | Typed fields in the index for your own queries, when `settings.indexing.namedTags` is on. The storefront does not search or filter them, and a tag that becomes a named tag leaves search and the Tags filter. [docs/configuration.md](docs/configuration.md) gives the syntax |
 | Main, secondary, muted and highlight colors                                  | The app embed's four color settings                                                                                                                                                                                                                                            |
+| The `beforeInstantSearchProductTemplate` hook                                | The same hook on `typesenseShopify.hooks`, as [Replacing the card](#replacing-the-card) describes                                                                                                                                                                              |
 | Facets set up in Algolia's app                                               | The store's Search & Discovery filters, or the block's own set. There is no facet editor                                                                                                                                                                                       |
 | Sort replicas                                                                | Sorts on one collection, with no replicas                                                                                                                                                                                                                                      |
 | Collection pages                                                             | Keep Shopify's order, manual and best-selling included                                                                                                                                                                                                                         |
@@ -84,7 +85,7 @@ The tool reads the catalog the way Algolia's Shopify app does in several places.
 
 These have no counterpart yet:
 
-- a hooks API for storefront code
+- the other storefront hooks, and the `algoliaShopify.helpers` and `translations` that Algolia's hook examples call
 - query suggestions
 - click and conversion events, and analytics
 - recommendations
@@ -382,7 +383,7 @@ The app embed **Search** has these settings, in the theme editor's order:
 | **Sold-out products** | **Show last**                             | Where the autocomplete and the search page put a product none of whose indexed variants can be sold. **Show last** lists it after the others when sorted by relevance, and leaves it in place under the other sorts. **Hide** leaves it out, and out of the filter counts. **Show in place** leaves it where it ranks |
 | **Main color**        | the theme's                               | Suggestion headings and the row that opens all results, the button that shows the filtered results, checked filters, the price slider and the current page                                                                                                                                                            |
 | **Secondary color**   | the theme's                               | Text                                                                                                                                                                                                                                                                                                                  |
-| **Muted color**       | the theme's                               | Vendors, counts and no-results messages                                                                                                                                                                                                                                                                               |
+| **Muted color**       | the theme's                               | Vendors, product types, compare-at prices, counts and no-results messages                                                                                                                                                                                                                                             |
 | **Highlight color**   | the theme's                               | Words that match the search                                                                                                                                                                                                                                                                                           |
 
 Collection pages keep sold-out products in place whatever **Sold-out products** says. Set it to match Search & Discovery's out-of-stock setting, because the app cannot read that.
@@ -413,7 +414,8 @@ The block runs on the search page, and on a collection page when collections are
 
 On the search template the block hides every other section, the theme's search box included, and draws its own box. On a collection template it hides only the section directly before its own, and the header, the footer and the other sections stay. A collection description that the theme draws only inside the hidden section, as Impulse does, shows above the results. Once Typesense first answers, the block removes the hidden theme results from the page, which stops theme scripts that keep loading more of them.
 
-- A card shows the product's image, the highlighted title, the vendor and the price. A page holds 24 products, with numbered pages, two on each side of the current one.
+- A card shows the product's image, the highlighted title, the product type and vendor, and the price. A page holds 24 products, with numbered pages, two on each side of the current one.
+- A compare-at price above the price follows it struck through. A card that stands for a product strikes the lowest of its variants' compare-at prices when that is above the lowest of their prices, as [Dawn's card](https://github.com/Shopify/dawn/blob/main/snippets/price.liquid) strikes Liquid's [`product.compare_at_price`](https://shopify.dev/docs/api/liquid/objects/product) against `product.price`. The two can belong to different variants. When a product's card strikes a price and its variants' prices differ, it shows "From" and the lowest price, as Dawn's does. With nothing struck it shows the lowest and the highest price. A card for a variant strikes the variant's own compare-at price. Horizon's own card strikes the compare-at price of the selected or first available variant against that variant's price, and it can differ from ours.
 - The URL keeps Shopify's own parameters, such as `q`, `page`, `sort_by` and `filter.v.price.gte`.
 - A collection page also shows the products that `seo.hidden` hides from search, as Shopify's does.
 
@@ -456,6 +458,7 @@ The autocomplete tries the nearest node first and then each node in order. It mo
 In a market whose currency is not the store's, the autocomplete and the search results show each product at the price its product page shows there, fixed prices and rounding included. The shopper's browser asks Shopify's Storefront API for those prices on the store's own domain, without a token. On a store with a password, that works once the visitor has entered the password. Each price shows a moment after the results, and stays empty if the request fails.
 
 - A product's price range there spans all its variants, `[hidden]` ones included, as the theme's product cards do.
+- The compare-at prices on the search results come from the Storefront API too.
 - Shopify's search shows no price filter in such a market, and neither do the search results.
 - The price sorts follow the store's own prices. Where a market sets fixed prices, a sort by price can put a product out of order against the price it shows.
 - A market that keeps the store's currency but sets its own prices, through an adjustment or fixed prices, shows the store's prices.
@@ -475,7 +478,7 @@ To add a language, or to change the wording in one:
 
 1. Copy `extensions/theme-app/locales/en.default.json` to a file named after Shopify's code for the language, such as `fr.json` for French or `pt-BR.json` for Portuguese (Brazil). To change an existing language, open its file instead.
 2. Set `language` in it to that code.
-3. Translate each text. Keep `{{ terms }}`, the words the shopper typed, and `{{ number }}`, a count. A plural form that covers one number, such as Polish `one` or Arabic `two`, may leave `{{ number }}` out.
+3. Translate each text. Keep the placeholders. `{{ terms }}` is the words the shopper typed, `{{ number }}` a count and `{{ price }}` a price. A plural form that covers one number, such as Polish `one` or Arabic `two`, may leave `{{ number }}` out.
 4. `count` and `show_results` have one key per plural form, from `count_zero` to `count_other`. Translate the forms the language uses in the [CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html), such as `one`, `many` and `other` for French. Delete the others, or translate them too for browsers with older plural rules. The English file keeps all six, because Shopify's theme check wants a key for each one the blocks print.
 5. Run `pnpm test`. It names each of these problems:
    - a key the file lacks or should not have
@@ -484,6 +487,49 @@ To add a language, or to change the wording in one:
    - a `language` other than the file's code
    - a file named after a code that Shopify never serves, or that Node's `Intl` has no plural rules for
 6. Release the app with `pnpm deploy`. The storefront shows the new text in that language.
+
+### Replacing the card
+
+A developer can draw the search results' cards, on the search page and on collection pages, through the `beforeInstantSearchProductTemplate` hook. It takes the arguments of [Algolia's hook of that name](https://www.algolia.com/doc/integration/shopify/building-search-ui/instantsearch-hooks#beforeinstantsearchproducttemplate) and registers the same way, on `typesenseShopify.hooks` once the app sends `typesense.hooks.initialize`. A hook written for Algolia's app runs once it reads only the fields listed below and calls neither `algoliaShopify.helpers` nor `translations`.
+
+Put the hook in a file in the theme's assets, such as `typesense_custom_hooks.js`, and load it from `theme.liquid` as [Algolia's guide](https://www.algolia.com/doc/integration/shopify/building-search-ui/frontend-custom-events#add-custom-hooks) loads its hooks file:
+
+```js
+document.addEventListener("typesense.hooks.initialize", () => {
+  typesenseShopify.hooks.registerHook(
+    "beforeInstantSearchProductTemplate",
+    (defaultTemplate, hit, html, components) => {
+      if (hit.product_type === "") {
+        return defaultTemplate;
+      }
+      return html`<a href="${Shopify.routes.root}products/${hit.handle}">
+        <p>${components.Highlight({ attribute: "title", hit })}</p>
+        <p>${hit.product_type}</p>
+      </a>`;
+    },
+  );
+});
+```
+
+- `defaultTemplate` is the app's card. Returning it keeps the card, with the shopper's prices in another currency.
+- `html` and `components` are what InstantSearch gives its own templates. `components.Highlight` marks the matched words.
+- A fifth argument stands in for Algolia's `trackSearchAttribution` and does nothing.
+- The app sends `typesense.hooks.initialize` once, when its own script runs. A script that loads later misses it and calls `typesenseShopify.hooks.registerHook` directly.
+- A hook registered after the results show draws them again.
+- When the hook throws, or a component in the markup it returns throws while InstantSearch draws it, that product gets the app's card and the other cards stay the hook's. The error goes to the browser's console once for each product.
+
+The hit holds these fields. Prices are in the store's currency, whatever the shopper pays in.
+
+| Field                                                            | What it holds                                                                                    |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `id`, `objectID`                                                 | the variant's id                                                                                 |
+| `handle`, `title`, `vendor`, `product_type`                      | the product's                                                                                    |
+| `price`, `compare_at_price`                                      | the variant's price and compare-at price. `compare_at_price` is left out where none is set       |
+| `variants_min_price`, `variants_max_price`                       | the lowest and highest price of the product's variants                                           |
+| `variants_compare_at_price_min`, `variants_compare_at_price_max` | the lowest and highest compare-at price among the variants, left out where none has one          |
+| `image`                                                          | the variant's image, or the product's where the variant has none. Left out where neither has one |
+| `product_image`                                                  | the product's image, left out where it has none                                                  |
+| `_highlightResult.title`                                         | the title with the matched words marked, which `components.Highlight` reads                      |
 
 ## Synonyms and curations
 

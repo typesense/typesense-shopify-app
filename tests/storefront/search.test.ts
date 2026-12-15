@@ -46,6 +46,7 @@ const product: StorefrontProduct = {
   handle: "alpine-jacket",
   title: "Alpine Jacket",
   vendor: "Summit",
+  product_type: "Jackets",
   price: 120,
   variants_min_price: 120,
   variants_max_price: 135,
@@ -103,7 +104,9 @@ describe("storefront search", () => {
           per_page: 6,
           filter_by: "seo_hidden:false",
           sort_by: "product_available:desc,_text_match:desc,best_selling_rank:asc",
-          include_fields: "id,handle,title,vendor,price,variants_min_price,variants_max_price,image,product_image",
+          include_fields:
+            "id,handle,title,vendor,product_type,price,compare_at_price,variants_min_price,variants_max_price," +
+            "variants_compare_at_price_min,variants_compare_at_price_max,image,product_image",
           highlight_fields: "title",
           highlight_full_fields: "title",
           group_by: "product_id",

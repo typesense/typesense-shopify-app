@@ -5,6 +5,7 @@ import { parentFields } from "../../packages/storefront/src/instantsearch/filter
 import { HIDE_ELEMENT_ID } from "../../packages/storefront/src/instantsearch/page";
 import type { LiquidFilter, LiquidFilterValue, PluralForms } from "../../packages/storefront/src/instantsearch/page";
 import { OPTION_LISTS, startResults, type ResultsContext } from "../../packages/storefront/src/instantsearch/results";
+import type { ProductTemplate } from "../../packages/storefront/src/hooks";
 import { priceSource } from "../../packages/storefront/src/prices";
 import { germany, heldPrices, priceNode, testCollection, testConfig, testPage, testResultsPage } from "./support";
 
@@ -24,6 +25,7 @@ const jacket = {
   handle: "alpine-jacket",
   title: "Alpine Jacket",
   vendor: "Summit",
+  product_type: "Jackets",
   price: 99.5,
   variants_min_price: 99.5,
   variants_max_price: 120,
@@ -880,6 +882,436 @@ describe("results page", () => {
     });
     expect(await shown(".ais-Panel-header")).toEqual(["Vendor", "Availability", "Category"]);
     expect(optionNames).not.toHaveBeenCalled();
+  });
+});
+
+// answers every search with these hits
+const showing =
+  (...hits: ReadonlyArray<typeof jacket>): Reply =>
+  (requests) =>
+    Promise.resolve(JSON.stringify({ results: requests.map((request) => ({ ...answer(request), hits })) }));
+
+// a product on sale in the store's currency, its variants at 99.50 and 120 with compare-at prices from 140 to 160
+const onSale = {
+  ...jacket,
+  compare_at_price: 150,
+  variants_compare_at_price_min: 140,
+  variants_compare_at_price_max: 160,
+};
+
+// each part of the first card's price line as it reads
+const priceLine = async () => {
+  await shown(".ts-results__price > *");
+  return [...(document.querySelector(".ts-results__price")?.children ?? [])].map((part) => [
+    part.localName,
+    part.textContent,
+  ]);
+};
+
+describe("cards", () => {
+  it("strike a one-variant product's compare-at price after its price", async () => {
+    const single = {
+      ...jacket,
+      price: 75,
+      variants_min_price: 75,
+      variants_max_price: 75,
+      compare_at_price: 100,
+      variants_compare_at_price_min: 100,
+      variants_compare_at_price_max: 100,
+    };
+    await start({ searchClient: scriptedClient([showing(single)]).client });
+    expect(await priceLine()).toEqual([
+      ["bdi", "$75.00"],
+      ["span", "Regular price"],
+      ["s", "$100.00"],
+    ]);
+  });
+
+  it("name the struck price for a screen reader in the text's language", async () => {
+    await start({ searchClient: scriptedClient([showing(onSale)]).client });
+    await priceLine();
+    const label = document.querySelector(".ts-results__price .ts-results__label");
+    expect(label?.textContent).toBe("Regular price");
+    expect(label?.getAttribute("lang")).toBe("en");
+    expect(label?.nextElementSibling?.localName).toBe("s");
+  });
+
+  it("show from and a product's lowest price before its variants' lowest compare-at price when their prices differ", async () => {
+    await start({ searchClient: scriptedClient([showing(onSale)]).client });
+    expect(await priceLine()).toEqual([
+      ["span", "From $99.50"],
+      ["span", "Regular price"],
+      ["s", "$140.00"],
+    ]);
+    const from = document.querySelector(".ts-results__price > span");
+    expect(from?.getAttribute("lang")).toBe("en");
+    expect(from?.querySelector("bdi")?.textContent).toBe("$99.50");
+  });
+
+  it("put the lowest price where the text's language writes it", async () => {
+    const strings = { ...testResultsPage().strings, from_price: "[price] から" };
+    await start({
+      results: testResultsPage({ filter_source: "app", strings }),
+      searchClient: scriptedClient([showing(onSale)]).client,
+    });
+    expect((await priceLine())[0]).toEqual(["span", "$99.50 から"]);
+  });
+
+  it("show a variant a filter picked with its own compare-at price", async () => {
+    window.history.replaceState({}, "", "/search?q=jack&filter.v.option.color=Blue");
+    await start({ searchClient: scriptedClient([showing(onSale)]).client });
+    expect(await priceLine()).toEqual([
+      ["bdi", "$99.50"],
+      ["span", "Regular price"],
+      ["s", "$150.00"],
+    ]);
+  });
+
+  it("show the price alone for a product with no compare-at price", async () => {
+    await start();
+    expect(await priceLine()).toEqual([["bdi", "$99.50 – $120.00"]]);
+  });
+
+  it("show the price alone when the compare-at price is not above it", async () => {
+    const below = {
+      ...jacket,
+      compare_at_price: 90,
+      variants_compare_at_price_min: 90,
+      variants_compare_at_price_max: 99.5,
+    };
+    await start({ searchClient: scriptedClient([showing(below)]).client });
+    expect(await priceLine()).toEqual([["bdi", "$99.50 – $120.00"]]);
+  });
+
+  // the index's compare-at prices are in the store's currency
+  it("strike the storefront api's compare-at price once it arrives, in another currency", async () => {
+    const asked = heldPrices();
+    await start({ page: germany(), searchClient: scriptedClient([showing(onSale)]).client });
+    expect(await priceLine()).toEqual([["bdi", ""]]);
+    asked[0]?.answer({
+      data: {
+        nodes: [
+          priceNode("89.5", "89.5", "107.95", { compareAt: "120.0", compareAtMin: "119.9", compareAtMax: "130.0" }),
+        ],
+      },
+    });
+    await vi.waitFor(async () =>
+      expect(await priceLine()).toEqual([
+        ["span", "From €89,50"],
+        ["span", "Regular price"],
+        ["s", "€119,90"],
+      ]),
+    );
+  });
+
+  it("strike the storefront api's compare-at price after the one price of a product whose prices do not differ, in another currency", async () => {
+    const asked = heldPrices();
+    const onePrice = { ...onSale, variants_max_price: 99.5 };
+    await start({ page: germany(), searchClient: scriptedClient([showing(onePrice)]).client });
+    await priceLine();
+    asked[0]?.answer({
+      data: {
+        nodes: [
+          priceNode("89.5", "89.5", "89.5", { compareAt: "120.0", compareAtMin: "119.9", compareAtMax: "130.0" }),
+        ],
+      },
+    });
+    await vi.waitFor(async () =>
+      expect(await priceLine()).toEqual([
+        ["bdi", "€89,50"],
+        ["span", "Regular price"],
+        ["s", "€119,90"],
+      ]),
+    );
+  });
+
+  it("show the product type beside the vendor, each in its own direction", async () => {
+    await start();
+    await shown(".ts-results__card");
+    const meta = document.querySelector(".ts-results__meta");
+    expect([...(meta?.querySelectorAll('[dir="auto"]') ?? [])].map((part) => part.textContent)).toEqual([
+      "Jackets",
+      "Summit",
+    ]);
+    expect(meta?.textContent).toBe("Jackets · Summit");
+  });
+
+  it("show the vendor alone for a product with no type", async () => {
+    await start({ searchClient: scriptedClient([showing({ ...jacket, product_type: "" })]).client });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__meta")?.textContent).toBe("Summit");
+  });
+
+  it("show the type alone for a product with no vendor", async () => {
+    await start({ searchClient: scriptedClient([showing({ ...jacket, vendor: "" })]).client });
+    await shown(".ts-results__card");
+    expect(document.querySelector(".ts-results__meta")?.textContent).toBe("Jackets");
+  });
+});
+
+const boots = { ...jacket, objectID: "31", id: "31", handle: "trail-boots", title: "Trail Boots" };
+
+// the storefront entry, which takes a developer's hooks. it runs once per import
+const runEntry = async () => {
+  vi.resetModules();
+  await import("../../packages/storefront/src/index");
+};
+
+// as algolia's docs register a hook, once the app sends its event
+const registerOnInitialize = (hook: ProductTemplate) =>
+  document.addEventListener(
+    "typesense.hooks.initialize",
+    () => window.typesenseShopify?.hooks.registerHook("beforeInstantSearchProductTemplate", hook),
+    { once: true },
+  );
+
+const ownCard: ProductTemplate = (_, hit, html) => html`<p class="own-card">${hit.title}</p>`;
+
+// a component in a hook's markup that throws while instantsearch draws it
+const Broken = ({ handle }: { readonly handle: string }): never => {
+  throw new Error(`no such field on ${handle}`);
+};
+
+describe("the card hook", () => {
+  afterEach(() => {
+    delete window.typesenseShopify;
+  });
+
+  it("draws every card with a hook registered before the results page starts", async () => {
+    registerOnInitialize(ownCard);
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    expect(await shown(".own-card")).toEqual(["Alpine Jacket", "Trail Boots"]);
+    expect(document.querySelector(".ts-results__card")).toBeNull();
+  });
+
+  it("draws the cards again with a hook registered after the results page shows them", async () => {
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".ts-results__card");
+    registerOnInitialize(ownCard);
+    await runEntry();
+    expect(await shown(".own-card")).toEqual(["Alpine Jacket", "Trail Boots"]);
+    expect(document.querySelector(".ts-results__card")).toBeNull();
+  });
+
+  it("sends the initialize event once, and a script that loads later registers its hook directly", async () => {
+    await runEntry();
+    const lateListener = vi.fn<() => void>();
+    document.addEventListener("typesense.hooks.initialize", lateListener);
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".ts-results__card");
+    window.typesenseShopify?.hooks.registerHook("beforeInstantSearchProductTemplate", ownCard);
+    expect(await shown(".own-card")).toEqual(["Alpine Jacket", "Trail Boots"]);
+    expect(lateListener).not.toHaveBeenCalled();
+    document.removeEventListener("typesense.hooks.initialize", lateListener);
+  });
+
+  it("gives the hook the default card, the hit, html, components and a function for algolia's click events", async () => {
+    const calls: Array<Parameters<ProductTemplate>> = [];
+    registerOnInitialize((...args) => {
+      calls.push(args);
+      return args[0];
+    });
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(onSale)]).client });
+    expect(await shown(".ts-results__price > :first-child")).toEqual(["From $99.50"]);
+    const [, hit, html, components, trackSearchAttribution] = calls[0] ?? [];
+    expect(hit).toMatchObject({
+      objectID: "21",
+      handle: "alpine-jacket",
+      title: "Alpine Jacket",
+      vendor: "Summit",
+      product_type: "Jackets",
+      price: 99.5,
+      compare_at_price: 150,
+      variants_min_price: 99.5,
+      variants_max_price: 120,
+      variants_compare_at_price_min: 140,
+      variants_compare_at_price_max: 160,
+    });
+    expect(typeof html).toBe("function");
+    expect(typeof components?.Highlight).toBe("function");
+    // algolia's docs call it on a click, and it must not throw there
+    expect(typeof trackSearchAttribution).toBe("function");
+  });
+
+  it("fills in the shopper's prices on a default card the hook returns, and gives it the store's, in another currency", async () => {
+    const asked = heldPrices();
+    const hits: Array<Parameters<ProductTemplate>[1]> = [];
+    registerOnInitialize((defaultCard, hit) => {
+      hits.push(hit);
+      return defaultCard;
+    });
+    await runEntry();
+    await start({ page: germany(), searchClient: scriptedClient([showing(onSale)]).client });
+    await shown(".ts-results__card");
+    asked[0]?.answer({
+      data: {
+        nodes: [
+          priceNode("89.5", "89.5", "107.95", { compareAt: "120.0", compareAtMin: "119.9", compareAtMax: "130.0" }),
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(document.querySelector(".ts-results__price")?.textContent).toBe("From €89,50Regular price€119,90"),
+    );
+    expect(hits.at(-1)).toMatchObject({ price: 99.5, compare_at_price: 150, variants_compare_at_price_min: 140 });
+  });
+
+  it("draws the default card for a hit whose hook throws, with one console error", async () => {
+    const broken = new Error("no such field");
+    registerOnInitialize((defaultCard, hit, html) => {
+      if (hit.handle === "alpine-jacket") {
+        throw broken;
+      }
+      return html`<p class="own-card">${hit.title}</p>`;
+    });
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    expect(await shown(".own-card")).toEqual(["Trail Boots"]);
+    expect([...document.querySelectorAll(".ts-results__card")].map((card) => card.getAttribute("href"))).toEqual([
+      "/products/alpine-jacket",
+    ]);
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(broken);
+  });
+
+  it("draws the default card for a product whose hook markup throws while it draws", async () => {
+    registerOnInitialize(
+      (_, hit, html) => html`<p class="own-card">${hit.title}<${Broken} handle=${hit.handle} /></p>`,
+    );
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket)]).client });
+    expect(await shown(".ais-Hits-item > .ts-results__card")).toHaveLength(1);
+    expect(document.querySelector(".ts-results__card")?.getAttribute("href")).toBe("/products/alpine-jacket");
+    expect(document.querySelector(".own-card")).toBeNull();
+  });
+
+  it("draws the other products' cards through the hook when one card's markup throws while it draws", async () => {
+    registerOnInitialize((_, hit, html) =>
+      hit.handle === "alpine-jacket"
+        ? html`<p class="own-card">${hit.title}<${Broken} handle=${hit.handle} /></p>`
+        : html`<p class="own-card">${hit.title}</p>`,
+    );
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".ais-Hits-item > .ts-results__card");
+    expect([...document.querySelectorAll(".ais-Hits-item")].map((item) => item.firstElementChild?.className)).toEqual([
+      "ts-results__card",
+      "own-card",
+    ]);
+    expect(await shown(".own-card")).toEqual(["Trail Boots"]);
+  });
+
+  it("logs a throw while a card's hook markup draws once for each product, however often the cards are drawn again", async () => {
+    registerOnInitialize((_, hit, html) => html`<p class="own-card"><${Broken} handle=${hit.handle} /></p>`);
+    await runEntry();
+    const { client, seen } = scriptedClient([showing(jacket, boots)]);
+    await start({ searchClient: client });
+    await shown(".ais-Hits-item > .ts-results__card");
+    type("jacke");
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(document.querySelectorAll(".ais-Hits-item > .ts-results__card")).toHaveLength(2);
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      [new Error("no such field on alpine-jacket")],
+      [new Error("no such field on trail-boots")],
+    ]);
+  });
+
+  it("draws the markup a hook returns as it is", async () => {
+    registerOnInitialize(ownCard);
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".own-card");
+    expect([...document.querySelectorAll(".ais-Hits-item")].map((item) => item.innerHTML)).toEqual([
+      '<p class="own-card">Alpine Jacket</p>',
+      '<p class="own-card">Trail Boots</p>',
+    ]);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("draws the html a hook returns as a string", async () => {
+    registerOnInitialize((_, hit) => `<p class="own-card">${hit.title}</p>`);
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".own-card");
+    expect([...document.querySelectorAll(".ais-Hits-item")].map((item) => item.innerHTML)).toEqual([
+      '<p class="own-card">Alpine Jacket</p>',
+      '<p class="own-card">Trail Boots</p>',
+    ]);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("draws a later hook's cards for products whose earlier hook's markup threw while it drew", async () => {
+    registerOnInitialize((_, hit, html) => html`<p class="own-card"><${Broken} handle=${hit.handle} /></p>`);
+    await runEntry();
+    await start({ searchClient: scriptedClient([showing(jacket, boots)]).client });
+    await shown(".ais-Hits-item > .ts-results__card");
+    window.typesenseShopify?.hooks.registerHook("beforeInstantSearchProductTemplate", ownCard);
+    expect(await shown(".own-card")).toEqual(["Alpine Jacket", "Trail Boots"]);
+    expect(document.querySelector(".ts-results__card")).toBeNull();
+  });
+
+  it("logs a hook's throw for a card once, however often the card is drawn again", async () => {
+    const broken = new Error("no such field");
+    registerOnInitialize(() => {
+      throw broken;
+    });
+    await runEntry();
+    const { client, seen } = scriptedClient([showing(jacket), () => new Promise<string>(() => undefined)]);
+    await start({ searchClient: client });
+    await shown(".ts-results__card");
+    window.typesenseShopify?.hooks.registerHook("beforeInstantSearchConfigurationOptions", () => undefined);
+    type("jacke");
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(document.querySelectorAll(".ts-results__card")).toHaveLength(1);
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(broken);
+  });
+
+  it("logs a hook's throw for a product's card once, whichever variant leads it", async () => {
+    const broken = new Error("no such field");
+    registerOnInitialize(() => {
+      throw broken;
+    });
+    await runEntry();
+    const red = { ...jacket, objectID: "22", id: "22" };
+    const { client, seen } = scriptedClient([showing(jacket), showing(red)]);
+    await start({ searchClient: client });
+    await shown(".ts-results__card");
+    type("red");
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await vi.waitFor(() => expect(document.querySelector("[data-variant='22']")).not.toBeNull());
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(broken);
+  });
+
+  it("logs a hook's throw for a product's card once when a variant filter changes the variant it shows", async () => {
+    const broken = new Error("no such field");
+    registerOnInitialize(() => {
+      throw broken;
+    });
+    await runEntry();
+    const blue = { ...jacket, objectID: "22", id: "22" };
+    const later: Reply = (requests) =>
+      new Promise((resolve) => setTimeout(() => resolve(showing(blue)(requests)), 300));
+    const { client, seen } = scriptedClient([showing(jacket), later]);
+    await start({ searchClient: client });
+    await shown(".ts-results__card");
+    document.querySelector<HTMLInputElement>('.ais-RefinementList-checkbox[value="Blue"]')?.click();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await vi.waitFor(() => expect(document.querySelector("[data-variant='22']")).not.toBeNull());
+    expect(document.querySelector(".ts-results__card")?.getAttribute("href")).toBe(
+      "/products/alpine-jacket?variant=22",
+    );
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(broken);
+  });
+
+  it("draws a collection page's cards too", async () => {
+    window.history.replaceState({}, "", "/collections/coats");
+    registerOnInitialize(ownCard);
+    await runEntry();
+    await start({ results: onCollection(), searchClient: scriptedClient([showing(jacket)]).client });
+    expect(await shown(".own-card")).toEqual(["Alpine Jacket"]);
   });
 });
 

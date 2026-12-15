@@ -98,6 +98,10 @@ export interface ResultsPage {
     readonly out_of_stock: string;
     readonly yes: string;
     readonly no: string;
+    // a product card's lowest price where its variants' prices differ and it strikes one, with [price] for it
+    readonly from_price: string;
+    // what a screen reader says before a struck-through compare-at price
+    readonly regular_price: string;
     // by facet name and by sort key. one without a label shows its name
     readonly facets: Readonly<Record<string, string>> & { readonly availability: string; readonly category: string };
     readonly sort_orders: Readonly<Record<string, string>>;

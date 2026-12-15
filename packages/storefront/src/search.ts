@@ -45,9 +45,13 @@ export const PRODUCT_FIELDS: Record<keyof StorefrontProduct, true> = {
   handle: true,
   title: true,
   vendor: true,
+  product_type: true,
   price: true,
+  compare_at_price: true,
   variants_min_price: true,
   variants_max_price: true,
+  variants_compare_at_price_min: true,
+  variants_compare_at_price_max: true,
   image: true,
   product_image: true,
 };

@@ -6,6 +6,7 @@
   "dependencies": {
     "@typesense-shopify/storefront-config": "workspace:*",
     "instantsearch.js": "^4.120.0",
+    "preact": "^10.10.0",
     "typesense-instantsearch-adapter": "^3.0.2"
   },
   "devDependencies": {

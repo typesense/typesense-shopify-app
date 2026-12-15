@@ -38,6 +38,8 @@
     "out_of_stock": "Out of stock",
     "yes": "Yes",
     "no": "No",
+    "from_price": "From {{ price }}",
+    "regular_price": "Regular price",
     "facets": {
       "vendor": "Vendor",
       "product_type": "Product type",
